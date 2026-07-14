@@ -1,0 +1,7 @@
+textbooks/
+parsed/
+chroma_db/
+.env
+node_modules/
+__pycache__/
+*.pyc

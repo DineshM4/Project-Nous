@@ -1,0 +1,2435 @@
+{
+  "schema_version": 1,
+  "date_america_new_york": "2026-11-30",
+  "platform": "macOS 26.6.2 arm64, 16 GiB RAM, Python 3.13.7",
+  "source_manifest": "docs/phase0/pilot-manifest.json",
+  "models": [
+    {
+      "repo_id": "docling-project/docling-layout-heron",
+      "ref": "main",
+      "resolved_revision": "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8",
+      "weight_path_in_snapshot": "model.safetensors",
+      "bytes": 171658996,
+      "sha256": "00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c"
+    },
+    {
+      "repo_id": "docling-project/docling-models",
+      "ref": "v2.3.0",
+      "resolved_revision": "fc0f2d45e2218ea24bce5045f58a389aed16dc23",
+      "weight_path_in_snapshot": "model_artifacts/tableformer/fast/tableformer_fast.safetensors",
+      "bytes": 145453276,
+      "sha256": "3119563aab5a7c96fda4d621119b63fd8806272b86c30936d15507616422f718"
+    }
+  ],
+  "measurement_notes": [
+    "Single runs with cached model weights; not statistical latency estimates.",
+    "Elapsed seconds include fresh interpreter startup, imports, conversion, export, and monitor polling.",
+    "Worker ru_maxrss is the macOS process high-water mark in bytes. Sampled process-tree RSS is separate and may miss short peaks, particularly for sub-second PyMuPDF runs.",
+    "RETRO full-document Docling attempt stopped at 1800 MiB policy; complete output came from five fresh page-range workers.",
+    "Original run paths are retained as historical command evidence; reproduce with scripts/phase0/parser_probe.py and repository-relative output paths."
+  ],
+  "runs": [
+    {
+      "run": "nous-docling-2112.04426v3-full-1",
+      "artifact_directory": "parsed/phase0/nous-docling-2112.04426v3-full-1",
+      "metrics": {
+        "status": "stopped",
+        "reason": "rss_limit",
+        "returncode": -15,
+        "elapsed_seconds": 17.653391083702445,
+        "sampled_tree_peak_rss_mib": 1802.859375,
+        "minimum_available_mib": 6656.359375,
+        "samples": 86,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 300.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2112.04426v3",
+          "--output",
+          "/private/tmp/nous-docling-2112.04426v3-full-1",
+          "--timeout",
+          "300.0",
+          "--tables"
+        ]
+      },
+      "worker_result": null
+    },
+    {
+      "run": "nous-docling-2310.11511v1-full-1",
+      "artifact_directory": "parsed/phase0/nous-docling-2310.11511v1-full-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 12.236593708395958,
+        "sampled_tree_peak_rss_mib": 1614.21875,
+        "minimum_available_mib": 6694.9375,
+        "samples": 59,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 300.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2310.11511v1",
+          "--output",
+          "/private/tmp/nous-docling-2310.11511v1-full-1",
+          "--timeout",
+          "300.0",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2310.11511v1",
+        "sha256": "d9eaa1398abac0df67a9d0933a5bf8b6d9d83d2e72da2a486073cd842dd52978",
+        "page_range": [
+          1,
+          30
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.5685921250842512,
+        "conversion_export_seconds": 10.122372583020478,
+        "worker_seconds": 11.69096470810473,
+        "block_count": 274,
+        "text_characters": 112049,
+        "pages_with_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30
+        ],
+        "ru_maxrss_bytes_darwin": 1673396224,
+        "config": {
+          "document_timeout": 300.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-docling-2403.14403v2-full-1",
+      "artifact_directory": "parsed/phase0/nous-docling-2403.14403v2-full-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 11.807374416850507,
+        "sampled_tree_peak_rss_mib": 1596.03125,
+        "minimum_available_mib": 6718.1875,
+        "samples": 57,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 300.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2403.14403v2",
+          "--output",
+          "/private/tmp/nous-docling-2403.14403v2-full-1",
+          "--timeout",
+          "300.0",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2403.14403v2",
+        "sha256": "12d262c682626c26a98bdafc7ec5dc6af3fae8247d26d4f2c712b1599dafce62",
+        "page_range": [
+          1,
+          15
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.53904516575858,
+        "conversion_export_seconds": 9.722650750074536,
+        "worker_seconds": 11.261695915833116,
+        "block_count": 174,
+        "text_characters": 87778,
+        "pages_with_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "ru_maxrss_bytes_darwin": 1654292480,
+        "config": {
+          "document_timeout": 300.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-docling-adaptive-smoke-1",
+      "artifact_directory": "parsed/phase0/nous-docling-adaptive-smoke-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 10.409898792393506,
+        "sampled_tree_peak_rss_mib": 1143.375,
+        "minimum_available_mib": 3194.015625,
+        "samples": 50,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 180.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2403.14403v2",
+          "--output",
+          "/private/tmp/nous-docling-adaptive-smoke-1",
+          "--timeout",
+          "180.0",
+          "--pages",
+          "4:5"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2403.14403v2",
+        "sha256": "12d262c682626c26a98bdafc7ec5dc6af3fae8247d26d4f2c712b1599dafce62",
+        "page_range": [
+          4,
+          5
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 6.717414542101324,
+        "conversion_export_seconds": 2.9202258330769837,
+        "worker_seconds": 9.637640375178307,
+        "block_count": 25,
+        "text_characters": 9573,
+        "pages_with_blocks": [
+          4,
+          5
+        ],
+        "ru_maxrss_bytes_darwin": 1167048704,
+        "config": {
+          "document_timeout": 180.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": false,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-docling-final-script-smoke-1",
+      "artifact_directory": "parsed/phase0/nous-docling-final-script-smoke-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 3.736689042299986,
+        "sampled_tree_peak_rss_mib": 1309.890625,
+        "minimum_available_mib": 6437.265625,
+        "samples": 18,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 180.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2403.14403v2",
+          "--output",
+          "/private/tmp/nous-docling-final-script-smoke-1",
+          "--timeout",
+          "180.0",
+          "--pages",
+          "4:4",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2403.14403v2",
+        "sha256": "12d262c682626c26a98bdafc7ec5dc6af3fae8247d26d4f2c712b1599dafce62",
+        "page_range": [
+          4,
+          4
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.5872727078385651,
+        "conversion_export_seconds": 1.458482916932553,
+        "worker_seconds": 3.045755624771118,
+        "block_count": 14,
+        "text_characters": 4794,
+        "pages_with_blocks": [
+          4
+        ],
+        "ru_maxrss_bytes_darwin": 1354252288,
+        "config": {
+          "document_timeout": 180.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null,
+              "torch_dtype": null,
+              "compile_model": true
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0,
+            "engine_options": {
+              "engine_type": "auto_inline",
+              "prefer_vllm": false
+            },
+            "model_spec": {
+              "name": "SmolVLM-256M-Instruct",
+              "default_repo_id": "HuggingFaceTB/SmolVLM-256M-Instruct",
+              "revision": "main",
+              "prompt": "Describe this image in a few sentences.",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "mlx": {
+                  "repo_id": "moot20/SmolVLM-256M-Instruct-MLX",
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {}
+                },
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": "bfloat16",
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext"
+                  }
+                }
+              },
+              "api_overrides": {
+                "api_lmstudio": {
+                  "params": {
+                    "model": "smolvlm-256m-instruct"
+                  }
+                }
+              },
+              "trust_remote_code": false,
+              "stop_strings": [],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "prompt": "Describe this image in a few sentences.",
+            "generation_config": {
+              "max_new_tokens": 200,
+              "do_sample": false
+            }
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {
+            "do_cell_matching": true,
+            "mode": "fast"
+          },
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true,
+            "engine_options": {
+              "engine_type": "transformers",
+              "score_threshold": 0.3,
+              "torch_dtype": null,
+              "compile_model": false
+            },
+            "model_spec": {
+              "name": "layout_heron",
+              "repo_id": "docling-project/docling-layout-heron",
+              "revision": "main",
+              "engine_overrides": {
+                "onnxruntime": {
+                  "repo_id": "docling-project/docling-layout-heron-onnx",
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "model_filename": "model.onnx"
+                  }
+                }
+              }
+            }
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline",
+              "prefer_vllm": false
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0,
+          "probe_table_mode": "fast",
+          "cached_model_revisions": {
+            "docling-layout-heron": "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8",
+            "docling-models-v2.3.0": "fc0f2d45e2218ea24bce5045f58a389aed16dc23"
+          }
+        }
+      }
+    },
+    {
+      "run": "nous-docling-retro-batch-1-10-1",
+      "artifact_directory": "parsed/phase0/nous-docling-retro-batch-1-10-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 6.434155417140573,
+        "sampled_tree_peak_rss_mib": 1524.171875,
+        "minimum_available_mib": 6683.15625,
+        "samples": 31,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 180.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2112.04426v3",
+          "--output",
+          "/private/tmp/nous-docling-retro-batch-1-10-1",
+          "--timeout",
+          "180.0",
+          "--pages",
+          "1:10",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2112.04426v3",
+        "sha256": "1b3e89b589b73d51ca76cb7d98f22fa5438f8b13e05363613bc6b3199f9777f4",
+        "page_range": [
+          1,
+          10
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.57003004103899,
+        "conversion_export_seconds": 4.177817500196397,
+        "worker_seconds": 5.747847541235387,
+        "block_count": 71,
+        "text_characters": 34638,
+        "pages_with_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "ru_maxrss_bytes_darwin": 1579253760,
+        "config": {
+          "document_timeout": 180.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-docling-retro-batch-11-20-1",
+      "artifact_directory": "parsed/phase0/nous-docling-retro-batch-11-20-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 9.150072582997382,
+        "sampled_tree_peak_rss_mib": 1530.28125,
+        "minimum_available_mib": 6617.796875,
+        "samples": 44,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 180.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2112.04426v3",
+          "--output",
+          "/private/tmp/nous-docling-retro-batch-11-20-1",
+          "--timeout",
+          "180.0",
+          "--pages",
+          "11:20",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2112.04426v3",
+        "sha256": "1b3e89b589b73d51ca76cb7d98f22fa5438f8b13e05363613bc6b3199f9777f4",
+        "page_range": [
+          11,
+          20
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.5855720001272857,
+        "conversion_export_seconds": 7.0688435840420425,
+        "worker_seconds": 8.654415584169328,
+        "block_count": 78,
+        "text_characters": 103174,
+        "pages_with_blocks": [
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20
+        ],
+        "ru_maxrss_bytes_darwin": 1585315840,
+        "config": {
+          "document_timeout": 180.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-docling-retro-batch-21-30-1",
+      "artifact_directory": "parsed/phase0/nous-docling-retro-batch-21-30-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 7.253670874983072,
+        "sampled_tree_peak_rss_mib": 1449.234375,
+        "minimum_available_mib": 6703.0,
+        "samples": 35,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 180.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2112.04426v3",
+          "--output",
+          "/private/tmp/nous-docling-retro-batch-21-30-1",
+          "--timeout",
+          "180.0",
+          "--pages",
+          "21:30",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2112.04426v3",
+        "sha256": "1b3e89b589b73d51ca76cb7d98f22fa5438f8b13e05363613bc6b3199f9777f4",
+        "page_range": [
+          21,
+          30
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.6020248751156032,
+        "conversion_export_seconds": 4.994646708946675,
+        "worker_seconds": 6.596671584062278,
+        "block_count": 91,
+        "text_characters": 28875,
+        "pages_with_blocks": [
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30
+        ],
+        "ru_maxrss_bytes_darwin": 1500332032,
+        "config": {
+          "document_timeout": 180.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-docling-retro-batch-31-40-1",
+      "artifact_directory": "parsed/phase0/nous-docling-retro-batch-31-40-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 9.551335500087589,
+        "sampled_tree_peak_rss_mib": 1783.8125,
+        "minimum_available_mib": 6560.421875,
+        "samples": 46,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 180.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2112.04426v3",
+          "--output",
+          "/private/tmp/nous-docling-retro-batch-31-40-1",
+          "--timeout",
+          "180.0",
+          "--pages",
+          "31:40",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2112.04426v3",
+        "sha256": "1b3e89b589b73d51ca76cb7d98f22fa5438f8b13e05363613bc6b3199f9777f4",
+        "page_range": [
+          31,
+          40
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.6411891249008477,
+        "conversion_export_seconds": 7.254935500212014,
+        "worker_seconds": 8.896124625112861,
+        "block_count": 62,
+        "text_characters": 54531,
+        "pages_with_blocks": [
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40
+        ],
+        "ru_maxrss_bytes_darwin": 1851244544,
+        "config": {
+          "document_timeout": 180.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-docling-retro-batch-41-43-1",
+      "artifact_directory": "parsed/phase0/nous-docling-retro-batch-41-43-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 5.801881041843444,
+        "sampled_tree_peak_rss_mib": 1415.046875,
+        "minimum_available_mib": 6810.421875,
+        "samples": 28,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 180.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2112.04426v3",
+          "--output",
+          "/private/tmp/nous-docling-retro-batch-41-43-1",
+          "--timeout",
+          "180.0",
+          "--pages",
+          "41:43",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2112.04426v3",
+        "sha256": "1b3e89b589b73d51ca76cb7d98f22fa5438f8b13e05363613bc6b3199f9777f4",
+        "page_range": [
+          41,
+          43
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.6131062917411327,
+        "conversion_export_seconds": 3.606983750127256,
+        "worker_seconds": 5.220090041868389,
+        "block_count": 9,
+        "text_characters": 32151,
+        "pages_with_blocks": [
+          41,
+          42,
+          43
+        ],
+        "ru_maxrss_bytes_darwin": 1464549376,
+        "config": {
+          "document_timeout": 180.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-docling-selfrag-tables-smoke-1",
+      "artifact_directory": "parsed/phase0/nous-docling-selfrag-tables-smoke-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 4.356957582756877,
+        "sampled_tree_peak_rss_mib": 1445.734375,
+        "minimum_available_mib": 6834.546875,
+        "samples": 21,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 180.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "docling",
+          "--paper",
+          "2310.11511v1",
+          "--output",
+          "/private/tmp/nous-docling-selfrag-tables-smoke-1",
+          "--timeout",
+          "180.0",
+          "--pages",
+          "4:5",
+          "--tables"
+        ]
+      },
+      "worker_result": {
+        "parser": "docling",
+        "parser_version": "2.118.0",
+        "paper": "2310.11511v1",
+        "sha256": "d9eaa1398abac0df67a9d0933a5bf8b6d9d83d2e72da2a486073cd842dd52978",
+        "page_range": [
+          4,
+          5
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 1.7030585408210754,
+        "conversion_export_seconds": 1.995469834189862,
+        "worker_seconds": 3.6985283750109375,
+        "block_count": 19,
+        "text_characters": 8298,
+        "pages_with_blocks": [
+          4,
+          5
+        ],
+        "ru_maxrss_bytes_darwin": 1516912640,
+        "config": {
+          "document_timeout": 180.0,
+          "accelerator_options": {
+            "num_threads": 2,
+            "device": "cpu",
+            "cuda_use_flash_attention2": false
+          },
+          "enable_remote_services": false,
+          "allow_external_plugins": false,
+          "artifacts_path": null,
+          "do_picture_classification": false,
+          "picture_classification_options": {
+            "engine_options": {
+              "engine_type": "transformers",
+              "top_k": null
+            },
+            "model_spec": {
+              "name": "document_figure_classifier_v2",
+              "repo_id": "docling-project/DocumentFigureClassifier-v2.5",
+              "revision": "main",
+              "engine_overrides": {}
+            }
+          },
+          "do_picture_description": false,
+          "picture_description_options": {
+            "batch_size": 8,
+            "scale": 2.0,
+            "picture_area_threshold": 0.05,
+            "classification_allow": null,
+            "classification_deny": null,
+            "classification_min_confidence": 0.0
+          },
+          "do_chart_extraction": false,
+          "chart_extraction_options": {
+            "kind": "chart_extraction",
+            "model": "granite-vision-v4",
+            "chart2csv": true,
+            "chart2code": false,
+            "chart2summary": false
+          },
+          "images_scale": 1.0,
+          "generate_page_images": false,
+          "generate_picture_images": false,
+          "do_table_structure": true,
+          "do_ocr": false,
+          "do_code_enrichment": false,
+          "do_formula_enrichment": false,
+          "force_backend_text": false,
+          "table_structure_options": {},
+          "ocr_options": {
+            "mode": "default",
+            "lang": [],
+            "scale": 3.0,
+            "force_full_page_ocr": false
+          },
+          "layout_options": {
+            "keep_empty_clusters": false,
+            "skip_cell_assignment": false,
+            "create_orphan_clusters": true
+          },
+          "code_formula_options": {
+            "engine_options": {
+              "engine_type": "auto_inline"
+            },
+            "model_spec": {
+              "name": "CodeFormulaV2",
+              "default_repo_id": "docling-project/CodeFormulaV2",
+              "revision": "main",
+              "prompt": "",
+              "response_format": "plaintext",
+              "supported_engines": null,
+              "engine_overrides": {
+                "transformers": {
+                  "repo_id": null,
+                  "revision": null,
+                  "torch_dtype": null,
+                  "extra_config": {
+                    "transformers_model_type": "automodel-imagetexttotext",
+                    "extra_generation_config": {
+                      "skip_special_tokens": false
+                    },
+                    "torch_dtype": "bfloat16"
+                  }
+                }
+              },
+              "api_overrides": {},
+              "trust_remote_code": false,
+              "stop_strings": [
+                "</doctag>",
+                "<end_of_utterance>"
+              ],
+              "temperature": 0.0,
+              "max_new_tokens": 4096,
+              "extra_generation_config": {}
+            },
+            "scale": 2.0,
+            "max_size": null,
+            "extract_code": true,
+            "extract_formulas": true
+          },
+          "generate_table_images": false,
+          "generate_parsed_pages": false,
+          "heading_hierarchy_options": {
+            "enabled": false,
+            "use_bookmarks": true,
+            "use_numbering": true,
+            "use_style": true,
+            "numbering_schemes": null,
+            "max_level": 6,
+            "bookmark_match_threshold": 0.8
+          },
+          "ocr_batch_size": 1,
+          "layout_batch_size": 1,
+          "table_batch_size": 1,
+          "batch_polling_interval_seconds": 0.5,
+          "queue_max_size": 1,
+          "stage_shutdown_timeout_seconds": 15.0
+        }
+      }
+    },
+    {
+      "run": "nous-parser-guard-sandbox-check-1",
+      "artifact_directory": "parsed/phase0/nous-parser-guard-sandbox-check-1",
+      "metrics": {
+        "status": "stopped",
+        "reason": "monitor_access_denied",
+        "returncode": -15,
+        "elapsed_seconds": 0.0026595001108944416,
+        "sampled_tree_peak_rss_mib": 0.0,
+        "minimum_available_mib": 7262.90625,
+        "samples": 0,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 300,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "-c",
+          "import time; x=bytearray(96*1024*1024); time.sleep(10)"
+        ]
+      },
+      "worker_result": null
+    },
+    {
+      "run": "nous-parser-guard-selftest-2",
+      "artifact_directory": "parsed/phase0/nous-parser-guard-selftest-2",
+      "metrics": {
+        "status": "stopped",
+        "reason": "rss_limit",
+        "returncode": -15,
+        "elapsed_seconds": 0.2195687498897314,
+        "sampled_tree_peak_rss_mib": 110.1875,
+        "minimum_available_mib": 3226.796875,
+        "samples": 2,
+        "policy": {
+          "rss_limit_mib": 32,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 300,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "-c",
+          "import time; x=bytearray(96*1024*1024); time.sleep(10)"
+        ]
+      },
+      "worker_result": null
+    },
+    {
+      "run": "nous-parser-guard-startmemory-1",
+      "artifact_directory": "parsed/phase0/nous-parser-guard-startmemory-1",
+      "metrics": {
+        "status": "not_started",
+        "reason": "insufficient_start_memory",
+        "available_mib": 7099.421875,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 999999,
+          "timeout_seconds": 300,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": null
+      },
+      "worker_result": null
+    },
+    {
+      "run": "nous-parser-guard-timeout-1",
+      "artifact_directory": "parsed/phase0/nous-parser-guard-timeout-1",
+      "metrics": {
+        "status": "stopped",
+        "reason": "timeout",
+        "returncode": -15,
+        "elapsed_seconds": 0.6440887497738004,
+        "sampled_tree_peak_rss_mib": 110.296875,
+        "minimum_available_mib": 7020.453125,
+        "samples": 4,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 0.5,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "-c",
+          "import time; x=bytearray(96*1024*1024); time.sleep(10)"
+        ]
+      },
+      "worker_result": null
+    },
+    {
+      "run": "nous-pymupdf-2112.04426v3-full-1",
+      "artifact_directory": "parsed/phase0/nous-pymupdf-2112.04426v3-full-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 0.4167087501846254,
+        "sampled_tree_peak_rss_mib": 65.3125,
+        "minimum_available_mib": 7452.328125,
+        "samples": 2,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 300.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "pymupdf",
+          "--paper",
+          "2112.04426v3",
+          "--output",
+          "/private/tmp/nous-pymupdf-2112.04426v3-full-1",
+          "--timeout",
+          "300.0"
+        ]
+      },
+      "worker_result": {
+        "parser": "pymupdf",
+        "parser_version": "1.28.2",
+        "paper": "2112.04426v3",
+        "sha256": "1b3e89b589b73d51ca76cb7d98f22fa5438f8b13e05363613bc6b3199f9777f4",
+        "page_range": [
+          1,
+          43
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 0.059872832614928484,
+        "conversion_export_seconds": 0.1493547922000289,
+        "worker_seconds": 0.20922762481495738,
+        "block_count": 966,
+        "text_characters": 142134,
+        "pages_with_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43
+        ],
+        "ru_maxrss_bytes_darwin": 71368704,
+        "config": {
+          "sort": false,
+          "text_flags": "library defaults",
+          "ocr": false
+        }
+      }
+    },
+    {
+      "run": "nous-pymupdf-2310.11511v1-full-1",
+      "artifact_directory": "parsed/phase0/nous-pymupdf-2310.11511v1-full-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 0.2093671248294413,
+        "sampled_tree_peak_rss_mib": 6.515625,
+        "minimum_available_mib": 7452.328125,
+        "samples": 1,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 300.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "pymupdf",
+          "--paper",
+          "2310.11511v1",
+          "--output",
+          "/private/tmp/nous-pymupdf-2310.11511v1-full-1",
+          "--timeout",
+          "300.0"
+        ]
+      },
+      "worker_result": {
+        "parser": "pymupdf",
+        "parser_version": "1.28.2",
+        "paper": "2310.11511v1",
+        "sha256": "d9eaa1398abac0df67a9d0933a5bf8b6d9d83d2e72da2a486073cd842dd52978",
+        "page_range": [
+          1,
+          30
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 0.03596000000834465,
+        "conversion_export_seconds": 0.10516112484037876,
+        "worker_seconds": 0.1411211248487234,
+        "block_count": 530,
+        "text_characters": 105720,
+        "pages_with_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30
+        ],
+        "ru_maxrss_bytes_darwin": 67469312,
+        "config": {
+          "sort": false,
+          "text_flags": "library defaults",
+          "ocr": false
+        }
+      }
+    },
+    {
+      "run": "nous-pymupdf-2403.14403v2-full-1",
+      "artifact_directory": "parsed/phase0/nous-pymupdf-2403.14403v2-full-1",
+      "metrics": {
+        "status": "success",
+        "reason": null,
+        "returncode": 0,
+        "elapsed_seconds": 0.20911333430558443,
+        "sampled_tree_peak_rss_mib": 6.890625,
+        "minimum_available_mib": 7452.328125,
+        "samples": 1,
+        "policy": {
+          "rss_limit_mib": 1800,
+          "minimum_available_mib": 2048,
+          "minimum_start_available_mib": 3072,
+          "timeout_seconds": 300.0,
+          "poll_interval_seconds": 0.2,
+          "concurrent_parser_processes": 1,
+          "device": "cpu",
+          "compute_threads": 2,
+          "note": "Sampled process-tree RSS, not an OS hard memory limit. No network or paid API calls."
+        },
+        "recorded_worker_command": [
+          "/Users/dineshkumar_m/Project-Nous/venv/bin/python",
+          "-B",
+          "/private/tmp/nous-parser-probe.py",
+          "--worker",
+          "--repo",
+          "/Users/dineshkumar_m/Project-Nous",
+          "--parser",
+          "pymupdf",
+          "--paper",
+          "2403.14403v2",
+          "--output",
+          "/private/tmp/nous-pymupdf-2403.14403v2-full-1",
+          "--timeout",
+          "300.0"
+        ]
+      },
+      "worker_result": {
+        "parser": "pymupdf",
+        "parser_version": "1.28.2",
+        "paper": "2403.14403v2",
+        "sha256": "12d262c682626c26a98bdafc7ec5dc6af3fae8247d26d4f2c712b1599dafce62",
+        "page_range": [
+          1,
+          15
+        ],
+        "status": "success",
+        "import_and_setup_seconds": 0.035066249780356884,
+        "conversion_export_seconds": 0.06526333326473832,
+        "worker_seconds": 0.1003295830450952,
+        "block_count": 387,
+        "text_characters": 71204,
+        "pages_with_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "ru_maxrss_bytes_darwin": 66879488,
+        "config": {
+          "sort": false,
+          "text_flags": "library defaults",
+          "ocr": false
+        }
+      }
+    }
+  ]
+}

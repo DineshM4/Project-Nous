@@ -1,0 +1,840 @@
+{
+  "purpose": "21 development text-location spot checks per parser. Presence is not semantic support or full extraction fidelity. Source bounding-box checks cover only these selected phrases.",
+  "normalization": "NFKC + casefold + removal of punctuation and whitespace for diagnostics only. Not canonical-text normalization.",
+  "bbox_check": "Convert bottom-left coordinates when needed, expand each reported bbox by one PDF point, and check the selected phrase against text clipped from the original PDF.",
+  "results": [
+    {
+      "parser": "pymupdf",
+      "paper": "2112.04426v3",
+      "checks": [
+        {
+          "kind": "opening",
+          "pdf_page": 1,
+          "phrase": "a frozen Bert retriever",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2112.04426v3-full-1",
+              "ordinal": 3,
+              "pages": [
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "timing",
+          "pdf_page": 4,
+          "phrase": "precompute all approximate nearest neighbours",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2112.04426v3-full-1",
+              "ordinal": 106,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "unit",
+          "pdf_page": 4,
+          "phrase": "We use a length 64",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2112.04426v3-full-1",
+              "ordinal": 105,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "evidence_use",
+          "pdf_page": 5,
+          "phrase": "integrating the retrieved data through a cross-attention mechanism",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2112.04426v3-full-1",
+              "ordinal": 113,
+              "pages": [
+                5
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "training",
+          "pdf_page": 1,
+          "phrase": "We typically train Retro from scratch",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2112.04426v3-full-1",
+              "ordinal": 3,
+              "pages": [
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "middle",
+          "pdf_page": 25,
+          "phrase": "B. Details on the retrieval architecture",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2112.04426v3-full-1",
+              "ordinal": 534,
+              "pages": [
+                25
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "late",
+          "pdf_page": 43,
+          "phrase": "The Retro[Off] sample quickly diverges two digits",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2112.04426v3-full-1",
+              "ordinal": 959,
+              "pages": [
+                43
+              ]
+            }
+          ]
+        }
+      ],
+      "matched": 7,
+      "total": 7,
+      "all_expected_pages_present": true,
+      "invalid_page_records": [],
+      "section_header_count": 0,
+      "multi_page_blocks": 0
+    },
+    {
+      "parser": "pymupdf",
+      "paper": "2310.11511v1",
+      "checks": [
+        {
+          "kind": "opening",
+          "pdf_page": 1,
+          "phrase": "reflection tokens",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2310.11511v1-full-1",
+              "ordinal": 5,
+              "pages": [
+                1
+              ]
+            },
+            {
+              "run": "nous-pymupdf-2310.11511v1-full-1",
+              "ordinal": 7,
+              "pages": [
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "timing",
+          "pdf_page": 4,
+          "phrase": "the model decodes a retrieval token",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2310.11511v1-full-1",
+              "ordinal": 72,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "unit",
+          "pdf_page": 4,
+          "phrase": "Large-scale passage collections",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2310.11511v1-full-1",
+              "ordinal": 70,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "evidence_use",
+          "pdf_page": 4,
+          "phrase": "Self-RAG processes multiple passages in parallel",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2310.11511v1-full-1",
+              "ordinal": 72,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "training",
+          "pdf_page": 5,
+          "phrase": "We train the generator model",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2310.11511v1-full-1",
+              "ordinal": 106,
+              "pages": [
+                5
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "middle",
+          "pdf_page": 17,
+          "phrase": "Definitions of reflection tokens",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2310.11511v1-full-1",
+              "ordinal": 386,
+              "pages": [
+                17
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "late",
+          "pdf_page": 29,
+          "phrase": "Table 11: Instructions and demonstrations",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2310.11511v1-full-1",
+              "ordinal": 522,
+              "pages": [
+                29
+              ]
+            }
+          ]
+        }
+      ],
+      "matched": 7,
+      "total": 7,
+      "all_expected_pages_present": true,
+      "invalid_page_records": [],
+      "section_header_count": 0,
+      "multi_page_blocks": 0
+    },
+    {
+      "parser": "pymupdf",
+      "paper": "2403.14403v2",
+      "checks": [
+        {
+          "kind": "opening",
+          "pdf_page": 1,
+          "phrase": "query complexity",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2403.14403v2-full-1",
+              "ordinal": 6,
+              "pages": [
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "timing",
+          "pdf_page": 5,
+          "phrase": "determining the complexity of each query before attempting a solution",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2403.14403v2-full-1",
+              "ordinal": 89,
+              "pages": [
+                5
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "unit",
+          "pdf_page": 4,
+          "phrase": "returns documents based on their relevance",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2403.14403v2-full-1",
+              "ordinal": 79,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "evidence_use",
+          "pdf_page": 4,
+          "phrase": "incorporate it into the input of LLMs",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2403.14403v2-full-1",
+              "ordinal": 79,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "training",
+          "pdf_page": 6,
+          "phrase": "query-complexity classifier, we use and train the T5-Large model",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2403.14403v2-full-1",
+              "ordinal": 122,
+              "pages": [
+                6
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "middle",
+          "pdf_page": 8,
+          "phrase": "Classifier Performance",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2403.14403v2-full-1",
+              "ordinal": 180,
+              "pages": [
+                8
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "late",
+          "pdf_page": 14,
+          "phrase": "A.3 Implementation Details",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-pymupdf-2403.14403v2-full-1",
+              "ordinal": 347,
+              "pages": [
+                14
+              ]
+            }
+          ]
+        }
+      ],
+      "matched": 7,
+      "total": 7,
+      "all_expected_pages_present": true,
+      "invalid_page_records": [],
+      "section_header_count": 0,
+      "multi_page_blocks": 0
+    },
+    {
+      "parser": "docling",
+      "paper": "2112.04426v3",
+      "checks": [
+        {
+          "kind": "opening",
+          "pdf_page": 1,
+          "phrase": "a frozen Bert retriever",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-retro-batch-1-10-1",
+              "ordinal": 4,
+              "pages": [
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "timing",
+          "pdf_page": 4,
+          "phrase": "precompute all approximate nearest neighbours",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-retro-batch-1-10-1",
+              "ordinal": 23,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "unit",
+          "pdf_page": 4,
+          "phrase": "We use a length 64",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-retro-batch-1-10-1",
+              "ordinal": 22,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "evidence_use",
+          "pdf_page": 5,
+          "phrase": "integrating the retrieved data through a cross-attention mechanism",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-retro-batch-1-10-1",
+              "ordinal": 27,
+              "pages": [
+                5
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "training",
+          "pdf_page": 1,
+          "phrase": "We typically train Retro from scratch",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-retro-batch-1-10-1",
+              "ordinal": 4,
+              "pages": [
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "middle",
+          "pdf_page": 25,
+          "phrase": "B. Details on the retrieval architecture",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-retro-batch-21-30-1",
+              "ordinal": 43,
+              "pages": [
+                25
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "late",
+          "pdf_page": 43,
+          "phrase": "The Retro[Off] sample quickly diverges two digits",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-retro-batch-41-43-1",
+              "ordinal": 5,
+              "pages": [
+                43
+              ]
+            }
+          ]
+        }
+      ],
+      "matched": 7,
+      "total": 7,
+      "all_expected_pages_present": true,
+      "invalid_page_records": [],
+      "section_header_count": 48,
+      "multi_page_blocks": 14
+    },
+    {
+      "parser": "docling",
+      "paper": "2310.11511v1",
+      "checks": [
+        {
+          "kind": "opening",
+          "pdf_page": 1,
+          "phrase": "reflection tokens",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2310.11511v1-full-1",
+              "ordinal": 5,
+              "pages": [
+                1
+              ]
+            },
+            {
+              "run": "nous-docling-2310.11511v1-full-1",
+              "ordinal": 7,
+              "pages": [
+                1,
+                2
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "timing",
+          "pdf_page": 4,
+          "phrase": "the model decodes a retrieval token",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2310.11511v1-full-1",
+              "ordinal": 27,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "unit",
+          "pdf_page": 4,
+          "phrase": "Large-scale passage collections",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2310.11511v1-full-1",
+              "ordinal": 26,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "evidence_use",
+          "pdf_page": 4,
+          "phrase": "Self-RAG processes multiple passages in parallel",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2310.11511v1-full-1",
+              "ordinal": 27,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "training",
+          "pdf_page": 5,
+          "phrase": "We train the generator model",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2310.11511v1-full-1",
+              "ordinal": 39,
+              "pages": [
+                5
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "middle",
+          "pdf_page": 17,
+          "phrase": "Definitions of reflection tokens",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2310.11511v1-full-1",
+              "ordinal": 147,
+              "pages": [
+                17
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "late",
+          "pdf_page": 29,
+          "phrase": "Table 11: Instructions and demonstrations",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2310.11511v1-full-1",
+              "ordinal": 264,
+              "pages": [
+                29
+              ]
+            }
+          ]
+        }
+      ],
+      "matched": 7,
+      "total": 7,
+      "all_expected_pages_present": true,
+      "invalid_page_records": [],
+      "section_header_count": 41,
+      "multi_page_blocks": 8
+    },
+    {
+      "parser": "docling",
+      "paper": "2403.14403v2",
+      "checks": [
+        {
+          "kind": "opening",
+          "pdf_page": 1,
+          "phrase": "query complexity",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2403.14403v2-full-1",
+              "ordinal": 8,
+              "pages": [
+                1
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "timing",
+          "pdf_page": 5,
+          "phrase": "determining the complexity of each query before attempting a solution",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2403.14403v2-full-1",
+              "ordinal": 38,
+              "pages": [
+                4,
+                5
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "unit",
+          "pdf_page": 4,
+          "phrase": "returns documents based on their relevance",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2403.14403v2-full-1",
+              "ordinal": 31,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "evidence_use",
+          "pdf_page": 4,
+          "phrase": "incorporate it into the input of LLMs",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2403.14403v2-full-1",
+              "ordinal": 32,
+              "pages": [
+                4
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "training",
+          "pdf_page": 6,
+          "phrase": "query-complexity classifier, we use and train the T5-Large model",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2403.14403v2-full-1",
+              "ordinal": 59,
+              "pages": [
+                6,
+                7
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "middle",
+          "pdf_page": 8,
+          "phrase": "Classifier Performance",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2403.14403v2-full-1",
+              "ordinal": 70,
+              "pages": [
+                8
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "late",
+          "pdf_page": 14,
+          "phrase": "A.3 Implementation Details",
+          "found_on_expected_page": true,
+          "phrase_exists_in_source_page": true,
+          "phrase_exists_in_reported_source_bbox": true,
+          "single_block_matches": [
+            {
+              "run": "nous-docling-2403.14403v2-full-1",
+              "ordinal": 164,
+              "pages": [
+                14
+              ]
+            }
+          ]
+        }
+      ],
+      "matched": 7,
+      "total": 7,
+      "all_expected_pages_present": true,
+      "invalid_page_records": [],
+      "section_header_count": 23,
+      "multi_page_blocks": 5
+    }
+  ],
+  "paragraph_continuity_diagnostics": [
+    {
+      "parser": "pymupdf",
+      "paper": "2403.14403v2",
+      "pdf_page": 8,
+      "phrase": "utilizing inductive bias in datasets",
+      "contiguous_in_page_output": false
+    },
+    {
+      "parser": "pymupdf",
+      "paper": "2403.14403v2",
+      "pdf_page": 14,
+      "phrase": "Self-RAG. This baseline (Asai et al., 2024) trains the LLM",
+      "contiguous_in_page_output": false
+    },
+    {
+      "parser": "docling",
+      "paper": "2403.14403v2",
+      "pdf_page": 8,
+      "phrase": "utilizing inductive bias in datasets",
+      "contiguous_in_page_output": true
+    },
+    {
+      "parser": "docling",
+      "paper": "2403.14403v2",
+      "pdf_page": 14,
+      "phrase": "Self-RAG. This baseline (Asai et al., 2024) trains the LLM",
+      "contiguous_in_page_output": false
+    }
+  ]
+}

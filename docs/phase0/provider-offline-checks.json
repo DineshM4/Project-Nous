@@ -1,0 +1,25 @@
+{
+  "mode": "offline_mock_transport",
+  "status": "passed",
+  "checks": [
+    "four_request_cap_and_fifth_rejection",
+    "document_query_modes",
+    "768_dimensions",
+    "eight_cell_schema",
+    "expected_abstention",
+    "same_paper_references",
+    "credential_only_in_auth_header",
+    "secret_free_success_and_error_reports",
+    "invalid_schema_rejection",
+    "timeout",
+    "quota_exhausted_no_retry",
+    "access_denied_no_retry"
+  ],
+  "sdk_version": "3.6.1",
+  "real_api_requests": 0,
+  "live_status": "pending_owner_hidden_prompt_run",
+  "additional_checks": [
+    "non_interactive_key_entry_refused",
+    "pip_check_passed"
+  ]
+}

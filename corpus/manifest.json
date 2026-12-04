@@ -46,7 +46,7 @@
           "Elsen, Erich",
           "Sifre, Laurent"
         ],
-        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+        "change_notice": "Nous selects PDF excerpts and normalizes Unicode and whitespace. The processing report records any layout corrections."
       },
       "pdf": {
         "path": "raw/phase0/2112.04426v3.pdf",
@@ -64,9 +64,35 @@
         "evidence_url": "https://arxiv.org/abs/2112.04426v3"
       },
       "public_reuse": {
-        "bundle_text": "pending",
-        "displayed_excerpts": "pending",
-        "note": "Review author-written passages, attribution, and third-party material before release."
+        "bundle_text": "allowed",
+        "displayed_excerpts": "allowed",
+        "note": "The checksummed method blocks listed here are approved for both public uses. All other text stays local.",
+        "approved_blocks": [
+          {
+            "block_id": "8d387a5552e4d567b2193022bef35e72a25c8222ace2bd7f7fb9aabcd2e11bba",
+            "content_sha256": "e98e2485d6dfff605464a036b4b29fe7f70dd60ef925d00f762652eba7c6c65e"
+          },
+          {
+            "block_id": "9cae49501ca4735f90402a48205ded8fc50572a401f53698ff5bf9ed1b8a7c7f",
+            "content_sha256": "2030ad581a4b3eda90a95c34b180d6650bc1e579f7361e24594dd22caa5db194"
+          },
+          {
+            "block_id": "725cea3461bec6e3c393c4d7e75e30be12ec15ec1e1f0eece89389a5f42b1068",
+            "content_sha256": "b82d7412a04e1fd536cb1a6082fa66f75fc193e6bcdccd574bc7277c85944cb8"
+          },
+          {
+            "block_id": "8e63a133961ba2decc2afb3f634b1ca7cf46f5c72138beabee739b0b2e542803",
+            "content_sha256": "7c389c6ae7bb14c17b424a7c61dd7edaaf67e6dc0853f37c44759a2b3ca78e32"
+          },
+          {
+            "block_id": "3382db0b83cf33beef889f5ed621b22f43e3574c3301f052d6bb20be9ac5f227",
+            "content_sha256": "54ba07c0723d2a49a29d0a16126a983210af297d0c45c0d17ddd2fc2ff5b1c8b"
+          },
+          {
+            "block_id": "6a1c459a482b1878414de87f8cb42d7bb6ac01e4a6fce55f04eee8ed0d65ba10",
+            "content_sha256": "7875f868bf1e44cd73ea339ecd1be695a3a4eb24193e0047232ed7d0e79d8041"
+          }
+        ]
       }
     },
     {
@@ -81,7 +107,7 @@
           "Sil, Avirup",
           "Hajishirzi, Hannaneh"
         ],
-        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+        "change_notice": "Nous selects PDF excerpts and normalizes Unicode and whitespace. The processing report records any layout corrections."
       },
       "pdf": {
         "path": "raw/phase0/2310.11511v1.pdf",
@@ -99,9 +125,35 @@
         "evidence_url": "https://arxiv.org/abs/2310.11511v1"
       },
       "public_reuse": {
-        "bundle_text": "pending",
-        "displayed_excerpts": "pending",
-        "note": "Review author-written passages, attribution, and third-party material before release."
+        "bundle_text": "allowed",
+        "displayed_excerpts": "allowed",
+        "note": "The checksummed method blocks listed here are approved for both public uses. All other text stays local.",
+        "approved_blocks": [
+          {
+            "block_id": "e3b559bdf74c7b88bacafc7b2aedb5e2560d185a45a6fbbf7bc22637e0688691",
+            "content_sha256": "a608114bb4195f9e239db6227d8e853f397fb3bbe578b0f093f1bc5c30dcb261"
+          },
+          {
+            "block_id": "9183bdf758ba65a97d43d9ec81e5f9ebf518d49799ea6a46e093f48c920cff1b",
+            "content_sha256": "48d42127b521c39f46d0aa6e2ec81f66d9a11f3a1b3dd8588e019b68df8ff9d5"
+          },
+          {
+            "block_id": "a2e811ea0f4da77a1fe5cb84f54e80da993a4a036cd90ae8d7f7374c3a8d760e",
+            "content_sha256": "818320959379834b14305304f8ac636602e7155ee62b4027b14711a232b6af33"
+          },
+          {
+            "block_id": "b218343cb84c15b1f7f4695a3920ce60ea6ec0dfd9381c66e325ed559d723efa",
+            "content_sha256": "db85a8ffd8e6ee0f5b18c87467fe4610c7cdb86e1da4b4792bf3c77c9515643d"
+          },
+          {
+            "block_id": "febf3c698ec9d6528c29f21879f7a367c75447a4aa01df492c4ac5603687e079",
+            "content_sha256": "56b99cf379fef07c94597c1679e5a2c2627cb2fe930e48160f8f56498c27b441"
+          },
+          {
+            "block_id": "88950a268256e637fd3765bcc95fe5cb34c098e078b4b061b8cc7f82f6d33ad1",
+            "content_sha256": "04826cbed64cc9c156dee8f108111d65b87d46791b03b3e03b2f81b8f9945724"
+          }
+        ]
       }
     },
     {
@@ -116,7 +168,7 @@
           "Hwang, Sung Ju",
           "Park, Jong C."
         ],
-        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+        "change_notice": "Nous selects PDF excerpts and normalizes Unicode and whitespace. The processing report records any layout corrections."
       },
       "pdf": {
         "path": "raw/phase0/2403.14403v2.pdf",
@@ -134,9 +186,43 @@
         "evidence_url": "https://arxiv.org/abs/2403.14403v2"
       },
       "public_reuse": {
-        "bundle_text": "pending",
-        "displayed_excerpts": "pending",
-        "note": "Review author-written passages, attribution, and third-party material before release."
+        "bundle_text": "allowed",
+        "displayed_excerpts": "allowed",
+        "note": "The checksummed method blocks listed here are approved for both public uses. All other text stays local.",
+        "approved_blocks": [
+          {
+            "block_id": "a9497472d2d1c351ff30355c0d52d2d55dcc3e73ff7281613ab1a39f64dbd36e",
+            "content_sha256": "03aba2fc4a192634ba859475cb77870ceedb413504bbecd84a4aa3d6800b64ea"
+          },
+          {
+            "block_id": "5043acfcfb6f98e7f2e8eda9f18c2e16603fd4e302e4f372f3a3949395900d3a",
+            "content_sha256": "7a387c2912410c6cfbdee1a5c80e96a02d0c501fddcf54d213b19796fe9dd5b2"
+          },
+          {
+            "block_id": "0106a90844defee7027df83254f6d092bbe74bf47fb113430cb96eb460587a14",
+            "content_sha256": "f2244500b3ab6c3335e33f55331c75c88c1d9b25ebcf157bab44b9ff041e20c7"
+          },
+          {
+            "block_id": "3837c77225b53339784b5ea973b8f1eb781e96c424565a69e7d00f9ee026cd64",
+            "content_sha256": "27d8fc4d419bfe5b45dc04237c12a1aa2cd88488b0b1f7d82351f7179c3b06e8"
+          },
+          {
+            "block_id": "3e9c7d83422028238e7ef310a087befe73ea9a28684af75342521f7c147c5703",
+            "content_sha256": "8f86102abc6076303d25d8082597f61aceaa24433766de41c61ac1c010643087"
+          },
+          {
+            "block_id": "13ae3498ab6b3894d70a43684adf8bb236a861c56eebc4b5153c7e7f60d5917d",
+            "content_sha256": "2d47f1ed11903e8b746dc6f08379a6f12942f9dd5a566e6ed0b76dc25e6dbc79"
+          },
+          {
+            "block_id": "547ee4be187ccaafea60f02b32b246130d0b172612752ce44406f5fc0083f6f4",
+            "content_sha256": "f61fc5697523ab56359ce59cbdde014532e0c5257a15f41f6bca01be0bd803ca"
+          },
+          {
+            "block_id": "92341495b8c708ce81d8963ffecb1b4bb9ab72e6d143c51bf2ff05522cc100e6",
+            "content_sha256": "9cfaeebcd2b98672caebd6bcc42ac195425444cdf934f3bdf73b28cb0b768109"
+          }
+        ]
       }
     },
     {
@@ -150,7 +236,7 @@
           "Tongtong Wu",
           "Lu Cheng"
         ],
-        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+        "change_notice": "Nous selects PDF excerpts and normalizes Unicode and whitespace. The processing report records any layout corrections."
       },
       "pdf": {
         "path": "raw/phase1/2512.19134v2.pdf",
@@ -168,9 +254,39 @@
         "evidence_url": "https://arxiv.org/abs/2512.19134v2"
       },
       "public_reuse": {
-        "bundle_text": "pending",
-        "displayed_excerpts": "pending",
-        "note": "Review author-written passages, attribution, and third-party material before release."
+        "bundle_text": "allowed",
+        "displayed_excerpts": "allowed",
+        "note": "The checksummed method blocks listed here are approved for both public uses. All other text stays local.",
+        "approved_blocks": [
+          {
+            "block_id": "a7e9664011da24d153c41c988a68262a1d1e848073d44336cc7856207b64d6c5",
+            "content_sha256": "bd040133b43c9ce58495493d400ebdfb0388106c964aab8aa5f9e0aa37195499"
+          },
+          {
+            "block_id": "0f98bb4b01b027c8f9303f1db4bfd0f48b44601936e6a5b20264ce4b843f9cb3",
+            "content_sha256": "bae40a1422dac580c5c7535ccab3af79283de7e3a47ba1565e50547c71f22a9e"
+          },
+          {
+            "block_id": "f52ff919581e48143b5200a633ae246b53086817f0ea3b1e78c9074d00f8d68e",
+            "content_sha256": "0c011313fdf06a49d616bd2d184be64df22a6c7c88d510bd0917e75746f981fd"
+          },
+          {
+            "block_id": "1d9c72247751a955a5ed7023e1f54c9da23a260700db4073b5d21b9ebfa30848",
+            "content_sha256": "ca2fbb90ca8b6560d4227966f5212f34fae982a2445d181106029f74ed4e73ee"
+          },
+          {
+            "block_id": "040d5905cdc851ff5e8313c74499cf860d30ab8d6dd9656c78d428859c479367",
+            "content_sha256": "c3be91c76b0ee7bd787fc065be59bf3b698d4dcf0687ca3a7f36f8db70270011"
+          },
+          {
+            "block_id": "0ba1de1dee7c260855e5f993e56167f91c2bb6fedb5397d2b699d79f5c2523b6",
+            "content_sha256": "68ab3b16824edbc16278d3e1c76fbde1e8b9721c3ec9acf73404fd719ab4fb80"
+          },
+          {
+            "block_id": "a9986d2ce62e1c8a4847dea05798666242f1764ecf33a8100ff0447a033c5ff0",
+            "content_sha256": "840070e8f424c38e88e9df83de5d4d90dcead160a44ae71510d1830aa811bf36"
+          }
+        ]
       }
     },
     {
@@ -187,7 +303,7 @@
           "Jaydeep Sen",
           "Sachindra Joshi"
         ],
-        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+        "change_notice": "Nous selects PDF excerpts and normalizes Unicode and whitespace. The processing report records any layout corrections."
       },
       "pdf": {
         "path": "raw/phase1/2611.01910v1.pdf",
@@ -205,9 +321,39 @@
         "evidence_url": "https://arxiv.org/abs/2611.01910v1"
       },
       "public_reuse": {
-        "bundle_text": "pending",
-        "displayed_excerpts": "pending",
-        "note": "Review author-written passages, attribution, and third-party material before release."
+        "bundle_text": "allowed",
+        "displayed_excerpts": "allowed",
+        "note": "The checksummed method blocks listed here are approved for both public uses. All other text stays local.",
+        "approved_blocks": [
+          {
+            "block_id": "097744d4d580549513d6c46a2fb8ed544e0d7023feb493743ff5779b50fa8ebe",
+            "content_sha256": "f71316520013c831a6bb4ad3c2013898cfd4c3e09f46b5b3068f715a82d8cc6b"
+          },
+          {
+            "block_id": "c5620e06542da5b8cdc62c8d53bf1185031d66783597210c7acf77777643c9d1",
+            "content_sha256": "27d20f208fce38fbfdc4c2032b4a339f53bffd84abed05782d369807f6d743de"
+          },
+          {
+            "block_id": "98ed03359a767fddd6d1300ea393a67e450ddd46d6c828d82099bea7bf7e94da",
+            "content_sha256": "61082576d64864673eb451669fd488c13893ff16de215233f509433307f4b3a5"
+          },
+          {
+            "block_id": "2915702d76a10c3af174e56a60a6bdbbdcb1f70eaf05839c5a2c56e5bd9cce0f",
+            "content_sha256": "862cabfa64d3a01597bb9f1a62a485066002429424538611bebdeaf1e76b95e6"
+          },
+          {
+            "block_id": "d9da8dd6ea3d4e8168dc031ddcca09c0fa3b057215d3eab71378c22f0d7b697e",
+            "content_sha256": "94b5a9b20d09e240e8983c3f4750f705d5fa70144477cd74b7cc9c7510ae7a65"
+          },
+          {
+            "block_id": "6882a09ec0bf552c5177c45d1b3abf5ccd17962f8e98ceb5720c4b59364c0f36",
+            "content_sha256": "4b216a42cd2b716aad40479a608303970351266b450a63cf954fdf85161af2e1"
+          },
+          {
+            "block_id": "6d4010ae43387226800b9f4bfbde96b6ba40f146506b747bd2e1d40382ae7a67",
+            "content_sha256": "00c668b4f69a7ad2e4b6c2d5e369b50fd6fff5751fe9674d802d4a11a1b3222b"
+          }
+        ]
       }
     },
     {
@@ -229,7 +375,8 @@
           "Yao Hu",
           "Enhong Chen"
         ],
-        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+        "change_notice": "Nous selects PDF excerpts and normalizes Unicode and whitespace. The processing report records any layout corrections.",
+        "copyright_notice": "© 2026 Copyright held by the owner/author(s)."
       },
       "pdf": {
         "path": "raw/phase1/2511.05385v2.pdf",
@@ -248,9 +395,43 @@
         "deposit_terms_url": "https://arxiv.org/licenses/nonexclusive-distrib/1.0/"
       },
       "public_reuse": {
-        "bundle_text": "pending",
-        "displayed_excerpts": "pending",
-        "note": "The pinned PDF's title page states CC BY 4.0. Review eligible passages and record the arXiv deposit terms separately."
+        "bundle_text": "allowed",
+        "displayed_excerpts": "allowed",
+        "note": "The checksummed method blocks listed here are approved for both public uses. All other text stays local. The copyright and CC BY 4.0 notice in the pinned PDF supplies the reuse basis.",
+        "approved_blocks": [
+          {
+            "block_id": "6ba95159534264d00b00488f595c32a20014a2f310cfddc3f9ce5217b30e84f2",
+            "content_sha256": "8b7a10ff287c577cad94f6392cbb475e5ef6c231e26f0895066689ed29dd9e75"
+          },
+          {
+            "block_id": "518b43324a19c5b01f759e3c328c8452ee0f2f70eb5bd03fc5e01d13ee78517a",
+            "content_sha256": "53d21f90a0a1d424b37fdfd7066673daa4958db89c6384ef91ee3c2853972d34"
+          },
+          {
+            "block_id": "ef5626c47569f37066fd905296dc75b566d7ee813b0eb992ef97f4ca77278532",
+            "content_sha256": "2bc04eb98b1811203c8197fb4d6920f4e6a49d8b5fbfad76102c248654792e96"
+          },
+          {
+            "block_id": "385c91a2ef7e2774313821cce4f7f168dc71cb0b2f22ef3a7b04337c22d5886d",
+            "content_sha256": "b728f6f3feb30e755f6795275ce532bee7ec0eaa664fa68e310a9dd3f5525a2f"
+          },
+          {
+            "block_id": "af87f8e9fb449d38b6a61f2ba3b167a91bcc0c11b4aea05585b723e8d30a25be",
+            "content_sha256": "cc237a1b03ee5309350a7fb7a284c8305287b44e80bb97eabab044d2789b059f"
+          },
+          {
+            "block_id": "01301b70aead1c2e327932110c61aef51b483f05d2b00a9797b716fe379bef36",
+            "content_sha256": "49293f7b01152a8c242bb93227ade0d741a1bc678a1584c7d9b68621b42a30b8"
+          },
+          {
+            "block_id": "f5f0f18d4226660885316a44ed0f4e407ba9305dc8fadb67f7b830e915edb141",
+            "content_sha256": "8b22aaef8f98aceee8ca6b25ed8590c16aca5238fd716b9cbbe93ef62af5361a"
+          },
+          {
+            "block_id": "2b77f594f171091759e3050886725c67289b597fd056a56823f77cf6490dcfa4",
+            "content_sha256": "479d4bff9b7d7b1d5290a30b3905fc00a0a91b9f22d8e83d35e52ee6bc16f86e"
+          }
+        ]
       }
     },
     {
@@ -263,7 +444,7 @@
           "Shuo Zhang",
           "Zhaochun Ren"
         ],
-        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+        "change_notice": "Nous selects PDF excerpts and normalizes Unicode and whitespace. The processing report records any layout corrections."
       },
       "pdf": {
         "path": "raw/phase1/2609.05152v2.pdf",
@@ -281,9 +462,39 @@
         "evidence_url": "https://arxiv.org/abs/2609.05152v2"
       },
       "public_reuse": {
-        "bundle_text": "pending",
-        "displayed_excerpts": "pending",
-        "note": "Review author-written passages, attribution, and third-party material before release."
+        "bundle_text": "allowed",
+        "displayed_excerpts": "allowed",
+        "note": "The checksummed method blocks listed here are approved for both public uses. All other text stays local.",
+        "approved_blocks": [
+          {
+            "block_id": "4a43f13eec94de273470cf61b18b2fcb9d0084bb2d904f200d56662b847c99d2",
+            "content_sha256": "ef567a948a184dd6c10472e56b77a02f5921330eb59bfa60e8fddfa4972643f0"
+          },
+          {
+            "block_id": "e04ae117c6134fab841c6c88b079f4222e695611d4c285991e423060e19b3b65",
+            "content_sha256": "8b2cf29fdbe9edb354661a95a9428de5caed23155d5e3f81c42975e2c29061ae"
+          },
+          {
+            "block_id": "a245be1f2689eac1acc348ca284a8039c7a49c6b630607d70b59eb2834eb1925",
+            "content_sha256": "2a8884b601f1b2d8f119d8e1d46672ead1b9ee1a6d49bfdac4dfbb61c3bc5ebe"
+          },
+          {
+            "block_id": "9c3bec75275a70ab3da6c3d38e042425de5e9be7e87e66e13cb0571fbddc61b2",
+            "content_sha256": "41f8de437cf379f5066804285eb1b0873a6fe0e5918bd40cd354dc0dc0622ca2"
+          },
+          {
+            "block_id": "47b4517869dddc34f300ef619996ec165cdd6179377dbf3176e6870689657ab4",
+            "content_sha256": "02e78936fc2db6d31452684cd1a20ffd6707f9e494e6819f391e2b68338431ff"
+          },
+          {
+            "block_id": "4ac2090d5c809f8b429a1c59cd0bff03ad8eee41217a06bd7111236b22c73f91",
+            "content_sha256": "69183cc233d40545dce3071ef289e6ea7645844d6b3e4025a88c405129767cbf"
+          },
+          {
+            "block_id": "73da70524efbcb541cb6f527dad86467e97051a1feded5e0d3d9b6f0f4910fa2",
+            "content_sha256": "dffb7d0aa9f2f0e06e08f80487990b7b26c33bed18b125f4054591bf3faee960"
+          }
+        ]
       }
     },
     {
@@ -295,7 +506,8 @@
           "Yingdong Yang",
           "Haijian Wu"
         ],
-        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+        "change_notice": "Nous selects PDF excerpts and normalizes Unicode and whitespace. The processing report records any layout corrections.",
+        "copyright_notice": "© 2026 Copyright for this paper by its authors."
       },
       "pdf": {
         "path": "raw/phase1/2607.04008v1.pdf",
@@ -313,9 +525,43 @@
         "evidence_url": "https://arxiv.org/abs/2607.04008v1"
       },
       "public_reuse": {
-        "bundle_text": "pending",
-        "displayed_excerpts": "pending",
-        "note": "Review author-written passages, attribution, and third-party material before release."
+        "bundle_text": "allowed",
+        "displayed_excerpts": "allowed",
+        "note": "The checksummed method blocks listed here are approved for both public uses. All other text stays local.",
+        "approved_blocks": [
+          {
+            "block_id": "6e73f5b24439d648585f85e8b375f95e4756d62fb5760656abc8c1220c26adb2",
+            "content_sha256": "d090845656e83b93a02b49681657833c742ca65f0679587bc302e6d0e894cd00"
+          },
+          {
+            "block_id": "673a9b54ec4cc33432b25d2c5382f7f362800ef416348183984325589c39adaf",
+            "content_sha256": "6e10b930880ec4b3b348eb536144966014902ee8ee017a4c59da5444d759a4da"
+          },
+          {
+            "block_id": "dae60ffdb08e211fda1f391e0e830805122da93d14793c684674926e85202a6e",
+            "content_sha256": "06a32810f6f22b2a98393d4fe744ffca7be27f225f52bd312ce6ce95437f9931"
+          },
+          {
+            "block_id": "d2f8ecf8308bf13b1c47b831de9e6d67d85a322c640626f5df887f4cec774f6e",
+            "content_sha256": "9d4f1d9660ffb0644168af5a214439e7aae59cdbee32776cca8fb8c10a0b36e1"
+          },
+          {
+            "block_id": "4536bc8ef5140d4420bb98fbf5df41b63c85f7c311e75deaf884ce1c3ae4c0f0",
+            "content_sha256": "3027d9f7c772c7e7239b5e93f42151e917b6d5b0b91059b579cffae5c94fce21"
+          },
+          {
+            "block_id": "b76c9cf842a406c0aeb64ffce3418a5e22259c1865a21062012b61f8ee804aa2",
+            "content_sha256": "c324fd4e233a14f83daaa406f264856c4b315a80f951aeec6793945221f43d46"
+          },
+          {
+            "block_id": "198a4dc26fff2fe4735f521f89ed1bae5eddfad9d7b51f55bdbe951eb037ed3e",
+            "content_sha256": "2095af48ba636781f3294a7ce0e61f378dcd48776992fccf673f96d25fdd3fda"
+          },
+          {
+            "block_id": "eb7592b2720d9c3595adfbd02c619d6536ce3a6efcdaa2806e933101adfa47d4",
+            "content_sha256": "1c9f3742433ce1d3c94ff60608e2b6d66479470f79bbd810ccaf466d5cd5b5fc"
+          }
+        ]
       }
     }
   ]

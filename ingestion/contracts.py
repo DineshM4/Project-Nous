@@ -69,6 +69,7 @@ class Attribution(Contract):
     title: Text
     authors: Annotated[list[Text], Field(min_length=1)]
     change_notice: Text
+    copyright_notice: Text | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SourceLicense(Contract):
@@ -78,10 +79,22 @@ class SourceLicense(Contract):
     deposit_terms_url: HttpUrl | None = None
 
 
+class ApprovedBlock(Contract):
+    block_id: Digest
+    content_sha256: Digest
+
+
 class PublicReuse(Contract):
     bundle_text: ReusePermission
     displayed_excerpts: ReusePermission
     note: Text
+    approved_blocks: list[ApprovedBlock] = Field(default_factory=list, exclude_if=lambda blocks: not blocks)
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> Self:
+        if len({block.block_id for block in self.approved_blocks}) != len(self.approved_blocks):
+            raise ValueError("duplicate approved block ID")
+        return self
 
 
 class Paper(Contract):

@@ -1,0 +1,34 @@
+[project]
+name = "project-nous"
+version = "0.0.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi",
+    "google-genai==3.6.1",
+    "numpy==2.5.1",
+    "pydantic",
+    "uvicorn",
+]
+
+[dependency-groups]
+ingestion = [
+    "arxiv==4.0.1",
+    "docling==2.118.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "docling-core==2.91.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "docling-parse==7.10.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "psutil==7.2.2",
+    "pymupdf==1.28.2",
+    "requests==2.34.2",
+    "torch==2.13.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "torchvision==0.28.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "transformers==5.8.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+test = ["arxiv==4.0.1", "pytest==9.1.1", "requests==2.34.2"]
+
+[tool.uv]
+package = false
+required-version = "==0.13.10"
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'", "sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

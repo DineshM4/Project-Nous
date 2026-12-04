@@ -7,3 +7,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 raw/
+/.venv/
+/venv/
+/work/
+.DS_Store

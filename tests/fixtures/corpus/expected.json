@@ -1,0 +1,21 @@
+{
+  "paper_version_id": "nous-synthetic-retrieval-v1",
+  "passages": [
+    {
+      "page": 1,
+      "text": "The fixture retrieves one passage at the start of every query."
+    },
+    {
+      "page": 1,
+      "text": "Each passage is a paragraph from a synthetic field guide."
+    },
+    {
+      "page": 2,
+      "text": "The generator reads the selected passage as plain text."
+    },
+    {
+      "page": 2,
+      "text": "The fixture uses a fixed retriever and requires no training."
+    }
+  ]
+}

@@ -1,0 +1,322 @@
+{
+  "schema_version": 1,
+  "kind": "arxiv",
+  "parser": {
+    "name": "pymupdf",
+    "version": "1.28.2",
+    "options_version": "page-blocks-v1",
+    "text_mode": "blocks",
+    "sort": false,
+    "normalization_version": "nfc-whitespace-v1",
+    "corrections_version": "adaptive-columns-v1"
+  },
+  "papers": [
+    {
+      "paper_version_id": "2112.04426v3",
+      "short_name": "RETRO",
+      "attribution": {
+        "title": "Improving language models by retrieving from trillions of tokens",
+        "authors": [
+          "Borgeaud, Sebastian",
+          "Mensch, Arthur",
+          "Hoffmann, Jordan",
+          "Cai, Trevor",
+          "Rutherford, Eliza",
+          "Millican, Katie",
+          "Driessche, George van den",
+          "Lespiau, Jean-Baptiste",
+          "Damoc, Bogdan",
+          "Clark, Aidan",
+          "Casas, Diego de Las",
+          "Guy, Aurelia",
+          "Menick, Jacob",
+          "Ring, Roman",
+          "Hennigan, Tom",
+          "Huang, Saffron",
+          "Maggiore, Loren",
+          "Jones, Chris",
+          "Cassirer, Albin",
+          "Brock, Andy",
+          "Paganini, Michela",
+          "Irving, Geoffrey",
+          "Vinyals, Oriol",
+          "Osindero, Simon",
+          "Simonyan, Karen",
+          "Rae, Jack W.",
+          "Elsen, Erich",
+          "Sifre, Laurent"
+        ],
+        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+      },
+      "pdf": {
+        "path": "raw/phase0/2112.04426v3.pdf",
+        "versioned_url": "https://arxiv.org/pdf/2112.04426v3",
+        "pin": {
+          "sha256": "1b3e89b589b73d51ca76cb7d98f22fa5438f8b13e05363613bc6b3199f9777f4",
+          "acquired_at": "2026-12-01T01:58:19.130906+00:00",
+          "size_bytes": 1566448,
+          "page_count": 43
+        }
+      },
+      "license": {
+        "identifier": "CC-BY-4.0",
+        "terms_url": "https://creativecommons.org/licenses/by/4.0/",
+        "evidence_url": "https://arxiv.org/abs/2112.04426v3"
+      },
+      "public_reuse": {
+        "bundle_text": "pending",
+        "displayed_excerpts": "pending",
+        "note": "Review author-written passages, attribution, and third-party material before release."
+      }
+    },
+    {
+      "paper_version_id": "2310.11511v1",
+      "short_name": "Self-RAG",
+      "attribution": {
+        "title": "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection",
+        "authors": [
+          "Asai, Akari",
+          "Wu, Zeqiu",
+          "Wang, Yizhong",
+          "Sil, Avirup",
+          "Hajishirzi, Hannaneh"
+        ],
+        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+      },
+      "pdf": {
+        "path": "raw/phase0/2310.11511v1.pdf",
+        "versioned_url": "https://arxiv.org/pdf/2310.11511v1",
+        "pin": {
+          "sha256": "d9eaa1398abac0df67a9d0933a5bf8b6d9d83d2e72da2a486073cd842dd52978",
+          "acquired_at": "2026-12-01T01:58:25.672912+00:00",
+          "size_bytes": 1405127,
+          "page_count": 30
+        }
+      },
+      "license": {
+        "identifier": "CC-BY-4.0",
+        "terms_url": "https://creativecommons.org/licenses/by/4.0/",
+        "evidence_url": "https://arxiv.org/abs/2310.11511v1"
+      },
+      "public_reuse": {
+        "bundle_text": "pending",
+        "displayed_excerpts": "pending",
+        "note": "Review author-written passages, attribution, and third-party material before release."
+      }
+    },
+    {
+      "paper_version_id": "2403.14403v2",
+      "short_name": "Adaptive-RAG",
+      "attribution": {
+        "title": "Adaptive-RAG: Learning to Adapt Retrieval-Augmented Large Language Models through Question Complexity",
+        "authors": [
+          "Jeong, Soyeong",
+          "Baek, Jinheon",
+          "Cho, Sukmin",
+          "Hwang, Sung Ju",
+          "Park, Jong C."
+        ],
+        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+      },
+      "pdf": {
+        "path": "raw/phase0/2403.14403v2.pdf",
+        "versioned_url": "https://arxiv.org/pdf/2403.14403v2",
+        "pin": {
+          "sha256": "12d262c682626c26a98bdafc7ec5dc6af3fae8247d26d4f2c712b1599dafce62",
+          "acquired_at": "2026-12-01T01:58:31.917984+00:00",
+          "size_bytes": 577416,
+          "page_count": 15
+        }
+      },
+      "license": {
+        "identifier": "CC0-1.0",
+        "terms_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "evidence_url": "https://arxiv.org/abs/2403.14403v2"
+      },
+      "public_reuse": {
+        "bundle_text": "pending",
+        "displayed_excerpts": "pending",
+        "note": "Review author-written passages, attribution, and third-party material before release."
+      }
+    },
+    {
+      "paper_version_id": "2512.19134v2",
+      "short_name": "QuCo-RAG",
+      "attribution": {
+        "title": "QuCo-RAG: Quantifying Uncertainty from the Pre-training Corpus for Dynamic Retrieval-Augmented Generation",
+        "authors": [
+          "Dehai Min",
+          "Kailin Zhang",
+          "Tongtong Wu",
+          "Lu Cheng"
+        ],
+        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+      },
+      "pdf": {
+        "path": "raw/phase1/2512.19134v2.pdf",
+        "versioned_url": "https://arxiv.org/pdf/2512.19134v2",
+        "pin": {
+          "sha256": "60cfef02beab9595b044221e051bd31daf016d46a72d60dcb265db47fb35a7ed",
+          "acquired_at": "2026-12-01T18:35:50.602755Z",
+          "size_bytes": 797582,
+          "page_count": 19
+        }
+      },
+      "license": {
+        "identifier": "CC-BY-4.0",
+        "terms_url": "https://creativecommons.org/licenses/by/4.0/",
+        "evidence_url": "https://arxiv.org/abs/2512.19134v2"
+      },
+      "public_reuse": {
+        "bundle_text": "pending",
+        "displayed_excerpts": "pending",
+        "note": "Review author-written passages, attribution, and third-party material before release."
+      }
+    },
+    {
+      "paper_version_id": "2611.01910v1",
+      "short_name": "EAGR",
+      "attribution": {
+        "title": "EAGR: Evidence-Guided Adaptive Graph Retrieval",
+        "authors": [
+          "Sonam Gupta",
+          "Vignesh P",
+          "Vishwajeet Kumar",
+          "Adnan Qidwai",
+          "Anand Eswaran",
+          "Jaydeep Sen",
+          "Sachindra Joshi"
+        ],
+        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+      },
+      "pdf": {
+        "path": "raw/phase1/2611.01910v1.pdf",
+        "versioned_url": "https://arxiv.org/pdf/2611.01910v1",
+        "pin": {
+          "sha256": "b9d5a97e525c2f94c1d94c2112ce8d5e043ff312c6ed2c0faddb5b895e883c3e",
+          "acquired_at": "2026-12-01T18:35:50.822553Z",
+          "size_bytes": 1955102,
+          "page_count": 25
+        }
+      },
+      "license": {
+        "identifier": "CC-BY-4.0",
+        "terms_url": "https://creativecommons.org/licenses/by/4.0/",
+        "evidence_url": "https://arxiv.org/abs/2611.01910v1"
+      },
+      "public_reuse": {
+        "bundle_text": "pending",
+        "displayed_excerpts": "pending",
+        "note": "Review author-written passages, attribution, and third-party material before release."
+      }
+    },
+    {
+      "paper_version_id": "2511.05385v2",
+      "short_name": "TeaRAG",
+      "attribution": {
+        "title": "TeaRAG: A Token-Efficient Agentic Retrieval-Augmented Generation Framework",
+        "authors": [
+          "Chao Zhang",
+          "Yuhao Wang",
+          "Derong Xu",
+          "Haoxin Zhang",
+          "Yuanjie Lyu",
+          "Yuhao Chen",
+          "Shuochen Liu",
+          "Tong Xu",
+          "Xiangyu Zhao",
+          "Yan Gao",
+          "Yao Hu",
+          "Enhong Chen"
+        ],
+        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+      },
+      "pdf": {
+        "path": "raw/phase1/2511.05385v2.pdf",
+        "versioned_url": "https://arxiv.org/pdf/2511.05385v2",
+        "pin": {
+          "sha256": "4fdb26d46e690ed6bfda5b274151101b9017010121522f9c67f6fb13fc5e9096",
+          "acquired_at": "2026-12-01T18:35:51.012133Z",
+          "size_bytes": 2106000,
+          "page_count": 34
+        }
+      },
+      "license": {
+        "identifier": "CC-BY-4.0",
+        "terms_url": "https://creativecommons.org/licenses/by/4.0/",
+        "evidence_url": "https://arxiv.org/pdf/2511.05385v2#page=1",
+        "deposit_terms_url": "https://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+      },
+      "public_reuse": {
+        "bundle_text": "pending",
+        "displayed_excerpts": "pending",
+        "note": "The pinned PDF's title page states CC BY 4.0. Review eligible passages and record the arXiv deposit terms separately."
+      }
+    },
+    {
+      "paper_version_id": "2609.05152v2",
+      "short_name": "DEX-Comp",
+      "attribution": {
+        "title": "Compression Beyond the Uncompressed: A Two-Stage Training Recipe for Soft Context Compression in RAG",
+        "authors": [
+          "Shuyu Guo",
+          "Shuo Zhang",
+          "Zhaochun Ren"
+        ],
+        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+      },
+      "pdf": {
+        "path": "raw/phase1/2609.05152v2.pdf",
+        "versioned_url": "https://arxiv.org/pdf/2609.05152v2",
+        "pin": {
+          "sha256": "8c56fb26f323a4fb02b8bd37de4176909b8cbd9bdbabe87cb0330bbbef84367d",
+          "acquired_at": "2026-12-01T18:35:51.223505Z",
+          "size_bytes": 2002402,
+          "page_count": 22
+        }
+      },
+      "license": {
+        "identifier": "CC-BY-4.0",
+        "terms_url": "https://creativecommons.org/licenses/by/4.0/",
+        "evidence_url": "https://arxiv.org/abs/2609.05152v2"
+      },
+      "public_reuse": {
+        "bundle_text": "pending",
+        "displayed_excerpts": "pending",
+        "note": "Review author-written passages, attribution, and third-party material before release."
+      }
+    },
+    {
+      "paper_version_id": "2607.04008v1",
+      "short_name": "Candidate-Constrained LongEval-RAG",
+      "attribution": {
+        "title": "Candidate-Constrained Retrieval-Augmented Generation for LongEval-RAG: System Design and Empirical Analysis",
+        "authors": [
+          "Yingdong Yang",
+          "Haijian Wu"
+        ],
+        "change_notice": "Nous extracts PDF text and normalizes whitespace. Any layout corrections are recorded in the processing report."
+      },
+      "pdf": {
+        "path": "raw/phase1/2607.04008v1.pdf",
+        "versioned_url": "https://arxiv.org/pdf/2607.04008v1",
+        "pin": {
+          "sha256": "dfb3f3af3be7cbe5d901f5591f975ede22ada8252f7f2d6f8765b6ee1f1b6727",
+          "acquired_at": "2026-12-01T18:35:51.386508Z",
+          "size_bytes": 1319615,
+          "page_count": 15
+        }
+      },
+      "license": {
+        "identifier": "CC-BY-4.0",
+        "terms_url": "https://creativecommons.org/licenses/by/4.0/",
+        "evidence_url": "https://arxiv.org/abs/2607.04008v1"
+      },
+      "public_reuse": {
+        "bundle_text": "pending",
+        "displayed_excerpts": "pending",
+        "note": "Review author-written passages, attribution, and third-party material before release."
+      }
+    }
+  ]
+}

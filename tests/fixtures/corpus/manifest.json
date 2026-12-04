@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "kind": "fixture",
+  "parser": {
+    "name": "pymupdf",
+    "version": "1.28.2",
+    "options_version": "page-blocks-v1",
+    "text_mode": "blocks",
+    "sort": false,
+    "normalization_version": "nfc-whitespace-v1",
+    "corrections_version": "none"
+  },
+  "papers": [
+    {
+      "paper_version_id": "nous-synthetic-retrieval-v1",
+      "short_name": "Synthetic retrieval method",
+      "attribution": {
+        "title": "Synthetic retrieval method",
+        "authors": [
+          "Project Nous"
+        ],
+        "change_notice": "Fixture text is extracted and normalized for deterministic tests."
+      },
+      "pdf": {
+        "path": "tests/fixtures/corpus/synthetic.pdf",
+        "versioned_url": null,
+        "pin": {
+          "sha256": "5c4d84a9e6b3a9d08229f772aa730988aa4c758008eca7c54e800c6d7d16f9e5",
+          "acquired_at": "2026-12-01T18:25:39+00:00",
+          "size_bytes": 42284,
+          "page_count": 2
+        }
+      },
+      "license": {
+        "identifier": "LicenseRef-Nous-Synthetic-Fixture"
+      },
+      "public_reuse": {
+        "bundle_text": "excluded",
+        "displayed_excerpts": "excluded",
+        "note": "Original synthetic text created for Project Nous fixture builds and tests. Exclude from the real-paper library."
+      }
+    }
+  ]
+}

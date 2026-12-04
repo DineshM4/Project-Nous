@@ -1,8 +1,8 @@
 """
-Mocked unit tests for ingest_papers.fetch_raw.
+Regression tests for the original LaTeX-first acquisition path.
 
 No real network calls or Docling model loading — arxiv.Client, requests,
-and DocumentConverter are all mocked. Run with: pytest test_ingest_papers.py
+and DocumentConverter are all mocked. Run from the repository root with pytest tests/ingestion/test_legacy_ingest.py.
 """
 import io
 import tarfile
@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import ingest_papers
+from ingestion import ingest_papers
 
 
 def make_result(pdf_url="https://arxiv.org/pdf/fake.pdf"):
@@ -65,8 +65,8 @@ def test_search_raises(client, converter, tmp_path):
 
 
 # 3. LaTeX fetch returns non-200 -> falls through to PDF path
-@patch("ingest_papers.download_file")
-@patch("ingest_papers.requests.get")
+@patch("ingestion.ingest_papers.download_file")
+@patch("ingestion.ingest_papers.requests.get")
 def test_latex_non_200_falls_back_to_pdf(mock_get, mock_download, client, converter, tmp_path):
     client.results.return_value = iter([make_result()])
     mock_get.return_value = SimpleNamespace(status_code=404)
@@ -84,8 +84,8 @@ def test_latex_non_200_falls_back_to_pdf(mock_get, mock_download, client, conver
 
 
 # 4. LaTeX 200 but content isn't a valid tar/gzip -> falls through to PDF path
-@patch("ingest_papers.download_file")
-@patch("ingest_papers.requests.get")
+@patch("ingestion.ingest_papers.download_file")
+@patch("ingestion.ingest_papers.requests.get")
 def test_latex_invalid_tarfile_falls_back_to_pdf(mock_get, mock_download, client, converter, tmp_path):
     client.results.return_value = iter([make_result()])
     mock_get.return_value = SimpleNamespace(
@@ -103,8 +103,8 @@ def test_latex_invalid_tarfile_falls_back_to_pdf(mock_get, mock_download, client
 
 
 # 5. LaTeX extracts fine but archive has no .tex files -> empty content -> falls back to PDF
-@patch("ingest_papers.download_file")
-@patch("ingest_papers.requests.get")
+@patch("ingestion.ingest_papers.download_file")
+@patch("ingestion.ingest_papers.requests.get")
 def test_latex_no_tex_members_falls_back_to_pdf(mock_get, mock_download, client, converter, tmp_path):
     client.results.return_value = iter([make_result()])
     tar_bytes = make_tar_bytes({"readme.txt": "no tex here"})
@@ -122,8 +122,8 @@ def test_latex_no_tex_members_falls_back_to_pdf(mock_get, mock_download, client,
 
 
 # 6. PDF download fails (LaTeX also unavailable) -> returns None
-@patch("ingest_papers.download_file")
-@patch("ingest_papers.requests.get")
+@patch("ingestion.ingest_papers.download_file")
+@patch("ingestion.ingest_papers.requests.get")
 def test_pdf_download_fails_returns_none(mock_get, mock_download, client, converter, tmp_path):
     client.results.return_value = iter([make_result()])
     mock_get.return_value = SimpleNamespace(status_code=404)
@@ -137,8 +137,8 @@ def test_pdf_download_fails_returns_none(mock_get, mock_download, client, conver
 
 
 # 7. PDF downloads but Docling conversion raises -> returns None AND file is cleaned up
-@patch("ingest_papers.download_file")
-@patch("ingest_papers.requests.get")
+@patch("ingestion.ingest_papers.download_file")
+@patch("ingestion.ingest_papers.requests.get")
 def test_pdf_convert_raises_cleans_up_file(mock_get, mock_download, client, converter, tmp_path):
     client.results.return_value = iter([make_result()])
     mock_get.return_value = SimpleNamespace(status_code=404)
@@ -161,7 +161,7 @@ def test_pdf_convert_raises_cleans_up_file(mock_get, mock_download, client, conv
 
 
 # 8. Happy path: LaTeX source fetches and parses successfully
-@patch("ingest_papers.requests.get")
+@patch("ingestion.ingest_papers.requests.get")
 def test_happy_path_latex(mock_get, client, converter, tmp_path):
     client.results.return_value = iter([make_result()])
     tar_bytes = make_tar_bytes(
@@ -178,8 +178,8 @@ def test_happy_path_latex(mock_get, client, converter, tmp_path):
 
 
 # 9. Happy path: PDF fallback succeeds and cleans up the PDF afterward
-@patch("ingest_papers.download_file")
-@patch("ingest_papers.requests.get")
+@patch("ingestion.ingest_papers.download_file")
+@patch("ingestion.ingest_papers.requests.get")
 def test_happy_path_pdf_cleans_up_after_success(mock_get, mock_download, client, converter, tmp_path):
     client.results.return_value = iter([make_result()])
     mock_get.return_value = SimpleNamespace(status_code=404)

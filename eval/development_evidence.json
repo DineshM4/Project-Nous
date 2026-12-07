@@ -1,0 +1,65 @@
+{
+  "version": 2,
+  "reviewer": "Codex development review of pinned sources and release passages",
+  "matching": "Within one pinned paper, a locator is physical PDF page:native text block. Each group requires every locator in one alternative. All matches use whole approved canonical blocks covering the labeled source span. The unit of recall is an evidence group. Required raw character ranges are half-open and paper-specific.",
+  "blocks_sha256": "b95224910de15bd91580b020074faa770de25ee952cc80fbae0203cec948eb4d",
+  "papers": {
+    "2112.04426v3": {
+      "retrieval_timing": {"precomputed training neighbours and online lookup": [["4:16"]]},
+      "retrieval_unit": {"neighbour chunk and continuation": [["4:14"]]},
+      "evidence_use": {"encoded neighbours enter cross-attention": [["5:2"], ["6:26"]]},
+      "training_requirements": {"retrofit freezes base and trains added layers": [["13:7", "13:8"]]}
+    },
+    "2310.11511v1": {
+      "retrieval_timing": {"decide before each new segment": [["4:8"]]},
+      "retrieval_unit": {"retrieved passages": [["3:6"], ["4:8"], ["4:9"]]},
+      "evidence_use": {"generation and support assessment using a passage": [["4:8"], ["3:6"]]},
+      "training_requirements": {"critic annotates generator training corpus": [["4:9"]]}
+    },
+    "2403.14403v2": {
+      "retrieval_timing": {"choose among zero, one and multi-step routes by complexity before answering": [["5:0"]], "single and multiple retrieval rounds": [["4:6", "4:9"]], "retrieval strategies used to construct training labels": [["5:6"]]},
+      "retrieval_unit": {"relevant documents": [["4:6"], ["4:9"]]},
+      "evidence_use": {"documents enter the language model input": [["4:6"], ["4:9"]]},
+      "training_requirements": {"train complexity classifier using automatic labels": [["5:7"], ["5:3"]]}
+    },
+    "2511.05385v2": {
+      "retrieval_timing": {"retrieve for a subquery": [["9:8"], ["9:9"]], "continue reasoning until evidence suffices": [["11:12"]]},
+      "retrieval_unit": {"semantic chunks": [["9:9"], ["11:9"]], "graph triplets": [["9:10"], ["11:9"]]},
+      "evidence_use": {"mark selected context as external information": [["11:9"]], "summarize evidence for later steps": [["11:11"]]},
+      "training_requirements": {"SFT followed by process preference optimization": [["12:33"], ["13:10"]]}
+    }
+  },
+  "required_source_ranges": {
+    "2112.04426v3": {
+      "13:7": [0, 93],
+      "13:8": [0, 634],
+      "4:14": [0, 522],
+      "4:16": [0, 778],
+      "5:2": [0, 792],
+      "6:26": [0, 415]
+    },
+    "2310.11511v1": {
+      "3:6": [0, 586],
+      "4:8": [0, 1086],
+      "4:9": [0, 884]
+    },
+    "2403.14403v2": {
+      "4:6": [0, 981],
+      "4:9": [0, 406],
+      "5:0": [0, 1090],
+      "5:3": [0, 336],
+      "5:6": [0, 602],
+      "5:7": [0, 1042]
+    },
+    "2511.05385v2": {
+      "11:11": [0, 187],
+      "11:12": [0, 411],
+      "11:9": [0, 376],
+      "12:33": [0, 1073],
+      "13:10": [0, 972],
+      "9:10": [0, 642],
+      "9:8": [0, 275],
+      "9:9": [0, 289]
+    }
+  }
+}

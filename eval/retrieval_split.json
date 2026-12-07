@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "unit": "paper_version_id \u00d7 dimension_id",
+  "allocation_rule": "Keep all four dimensions of each paper together. Put the three Phase 0 pilot papers in development and add the lowest remaining arXiv ID to make four development papers. Reserve the other four papers for final retrieval evaluation. Phase 1 curated release passages across all eight papers before this split.",
+  "usage": "Freeze before retrieval tuning. Repeated queries and later revisions of the same paper inherit its assignment. Only development papers may appear in a tuning or review case. Score a final task once regardless of comparison partner. Synthesis case allocation is separate.",
+  "dimension_ids": [
+    "retrieval_timing",
+    "retrieval_unit",
+    "evidence_use",
+    "training_requirements"
+  ],
+  "development": [
+    "2112.04426v3",
+    "2310.11511v1",
+    "2403.14403v2",
+    "2511.05385v2"
+  ],
+  "final": [
+    "2512.19134v2",
+    "2607.04008v1",
+    "2609.05152v2",
+    "2611.01910v1"
+  ]
+}

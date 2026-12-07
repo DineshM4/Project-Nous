@@ -11,3 +11,7 @@ raw/
 /venv/
 /work/
 .DS_Store
+
+# Keep local plans, engineering notes and interview material private.
+*.[mM][dD]
+!/README.md

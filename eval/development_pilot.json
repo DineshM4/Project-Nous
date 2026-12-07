@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "kind": "hand_built_development_review",
+  "label_task": {
+    "paper_version_id": "2403.14403v2",
+    "dimension_id": "retrieval_timing"
+  },
+  "cells": [
+    {
+      "paper_version_id": "2112.04426v3",
+      "dimension_id": "retrieval_timing",
+      "claim": "Training neighbours can be precomputed using the frozen embedding function.",
+      "block_ids": [
+        "9cae49501ca4735f90402a48205ded8fc50572a401f53698ff5bf9ed1b8a7c7f"
+      ]
+    },
+    {
+      "paper_version_id": "2112.04426v3",
+      "dimension_id": "retrieval_unit",
+      "claim": "Each retrieved database value contains a neighbour chunk and its continuation.",
+      "block_ids": [
+        "8d387a5552e4d567b2193022bef35e72a25c8222ace2bd7f7fb9aabcd2e11bba"
+      ]
+    },
+    {
+      "paper_version_id": "2112.04426v3",
+      "dimension_id": "evidence_use",
+      "claim": "The decoder uses chunked cross-attention over encoded neighbours.",
+      "block_ids": [
+        "725cea3461bec6e3c393c4d7e75e30be12ec15ec1e1f0eece89389a5f42b1068"
+      ]
+    },
+    {
+      "paper_version_id": "2112.04426v3",
+      "dimension_id": "training_requirements",
+      "claim": "In the retrofit experiment, training updates only the chunked cross-attention and neighbour encoder parameters.",
+      "block_ids": [
+        "3382db0b83cf33beef889f5ed621b22f43e3574c3301f052d6bb20be9ac5f227",
+        "6a1c459a482b1878414de87f8cb42d7bb6ac01e4a6fce55f04eee8ed0d65ba10"
+      ]
+    },
+    {
+      "paper_version_id": "2310.11511v1",
+      "dimension_id": "retrieval_timing",
+      "claim": "At inference, the model decides whether to retrieve before generating the next segment.",
+      "block_ids": [
+        "a2e811ea0f4da77a1fe5cb84f54e80da993a4a036cd90ae8d7f7374c3a8d760e"
+      ]
+    },
+    {
+      "paper_version_id": "2310.11511v1",
+      "dimension_id": "retrieval_unit",
+      "claim": "The retriever returns individual sentences.",
+      "block_ids": [
+        "e3b559bdf74c7b88bacafc7b2aedb5e2560d185a45a6fbbf7bc22637e0688691"
+      ]
+    },
+    {
+      "paper_version_id": "2310.11511v1",
+      "dimension_id": "evidence_use",
+      "claim": "During generation, the model can use reflection tokens to assess whether a retrieved passage supports a segment.",
+      "block_ids": [
+        "a2e811ea0f4da77a1fe5cb84f54e80da993a4a036cd90ae8d7f7374c3a8d760e"
+      ]
+    },
+    {
+      "paper_version_id": "2310.11511v1",
+      "dimension_id": "training_requirements",
+      "claim": "The generator learns to predict reflection tokens from a corpus annotated by a critic.",
+      "block_ids": [
+        "b218343cb84c15b1f7f4695a3920ce60ea6ec0dfd9381c66e325ed559d723efa"
+      ]
+    }
+  ],
+  "synthesis": [
+    {
+      "claim": "Both methods use retrieved text to guide generation.",
+      "cell_refs": [
+        {
+          "paper_version_id": "2112.04426v3",
+          "dimension_id": "evidence_use"
+        },
+        {
+          "paper_version_id": "2310.11511v1",
+          "dimension_id": "evidence_use"
+        }
+      ]
+    }
+  ]
+}

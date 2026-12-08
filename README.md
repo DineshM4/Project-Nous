@@ -49,3 +49,24 @@ uv run --locked --group ingestion python -m backend.smoke live
 ```
 
 The command verifies the pinned sources, prompts for the Free-project Gemini key with input hidden, and submits approved RETRO and Self-RAG passages. It writes a redacted report under `work/phase3-smoke/` with the supplied IDs and spans, outcome, timing, and available token usage. A failed comparison exits with a nonzero status.
+
+## Local fixture API
+
+Build the two-paper index once from the checked-in synthetic PDFs. The test dependency group includes the PDF parser used for this offline step.
+
+```sh
+uv run --locked --group test python -m ingestion.cli build --manifest tests/fixtures/comparisons/sources/manifest.json --out work/comparison-fixture-corpus
+uv run --locked --group test python -m backend.indexing build --blocks work/comparison-fixture-corpus/blocks.jsonl --out work/comparison-fixture-index --embedding fixture --fixture-manifest tests/fixtures/comparisons/sources/manifest.json
+NOUS_MODE=fixture uv run --locked uvicorn backend.app:app --port 8000
+```
+
+In another terminal, inspect readiness, list the fixture papers, and request their comparison.
+
+```sh
+curl --fail http://localhost:8000/healthz
+curl --fail http://localhost:8000/papers
+curl -i http://localhost:8000/comparisons -H 'Content-Type: application/json' \
+  -d '{"paper_version_ids":["synthetic-alpha-v1","synthetic-beta-v1"]}'
+```
+
+Each response carries a server-generated `X-Request-ID` and `X-Nous-Mode: fixture`. The default example returns eight supported cells. Set `NOUS_FIXTURE_EXAMPLE=abstention` or `NOUS_FIXTURE_EXAMPLE=invalid-citation` when starting the service to exercise missing evidence or a 502 validation error. All three examples use local retrieval and citation validation without credentials.

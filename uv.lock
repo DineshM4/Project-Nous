@@ -896,6 +896,7 @@ ingestion = [
 ]
 test = [
     { name = "arxiv" },
+    { name = "pymupdf" },
     { name = "pytest" },
     { name = "requests" },
 ]
@@ -925,6 +926,7 @@ ingestion = [
 ]
 test = [
     { name = "arxiv", specifier = "==4.0.1" },
+    { name = "pymupdf", specifier = "==1.28.2" },
     { name = "pytest", specifier = "==9.1.1" },
     { name = "requests", specifier = "==2.34.2" },
 ]

@@ -1,0 +1,48 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app import create_app
+
+
+@pytest.mark.parametrize("payload", [
+    {}, {"paper_version_ids": []}, {"paper_version_ids": ["synthetic-alpha-v1"]},
+    {"paper_version_ids": ["synthetic-alpha-v1"] * 2}, {"paper_version_ids": ["a", "b", "c", "d"]},
+    {"paper_version_ids": ["synthetic-alpha-v1", "missing"]},
+    {"paper_version_ids": ["synthetic-alpha-v1", "synthetic-beta-v1"], "dimensions": ["custom"]},
+])
+def test_reject_selection_before_provider_or_bundle_access(tmp_path, payload):
+    client = TestClient(create_app(index_dir=tmp_path, provider=lambda _: pytest.fail("provider called")))
+    response = client.post("/comparisons", json=payload)
+    assert response.status_code == 422
+    assert response.json() == {"schema_version": 1, "error": {
+        "code": "invalid_request", "request_id": response.headers["X-Request-ID"],
+    }}
+
+
+def test_malformed_body_and_request_id_ownership(tmp_path):
+    client = TestClient(create_app(index_dir=tmp_path))
+    ids = set()
+    for _ in range(2):
+        response = client.post("/comparisons", content="{",
+                               headers={"Content-Type": "application/json", "X-Request-ID": "caller"})
+        assert response.status_code == 422
+        request_id = response.headers["X-Request-ID"]
+        assert request_id == response.json()["error"]["request_id"]
+        ids.add(request_id)
+    assert len(ids) == 2 and "caller" not in ids
+
+
+def test_unusable_bundle_returns_unavailable(tmp_path):
+    client = TestClient(create_app(index_dir=tmp_path, provider=lambda _: pytest.fail("provider called")))
+    selection = {"paper_version_ids": ["synthetic-alpha-v1", "synthetic-beta-v1"]}
+    for response in (client.get("/healthz"), client.get("/papers"), client.post("/comparisons", json=selection)):
+        assert response.status_code == 503
+        assert response.json() == {"schema_version": 1, "error": {
+            "code": "service_unavailable", "request_id": response.headers["X-Request-ID"],
+        }}
+
+
+def test_fixture_cannot_be_served_as_live(monkeypatch):
+    monkeypatch.setenv("NOUS_MODE", "live")
+    with pytest.raises(ValueError, match="NOUS_MODE"):
+        create_app()

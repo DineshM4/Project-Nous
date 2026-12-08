@@ -109,7 +109,7 @@ class ComparisonResult(ComparisonInput):
 class ComparisonError(Contract):
     code: Literal[
         "invalid_request", "rate_limited", "provider_timeout", "provider_refusal",
-        "provider_failure", "invalid_model_output",
+        "provider_failure", "invalid_model_output", "service_unavailable",
     ]
     request_id: Text
 

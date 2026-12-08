@@ -1,0 +1,212 @@
+{
+  "schema_version": 1,
+  "paper_version_ids": [
+    "synthetic-alpha-v1",
+    "synthetic-beta-v1"
+  ],
+  "cells": [
+    {
+      "cell_id": "alpha.retrieval_timing",
+      "paper_version_id": "synthetic-alpha-v1",
+      "dimension_id": "retrieval_timing",
+      "status": "supported",
+      "claim": "Alpha retrieves once at inference before generating an answer.",
+      "evidence_ids": [
+        "53bf51c78e1d4aaedabdc7cc7e5bcfa3456cd5bab90a40e08d8a015d7952bd48"
+      ]
+    },
+    {
+      "cell_id": "alpha.retrieval_unit",
+      "paper_version_id": "synthetic-alpha-v1",
+      "dimension_id": "retrieval_unit",
+      "status": "supported",
+      "claim": "Alpha retrieves passages of one hundred words.",
+      "evidence_ids": [
+        "bd1c75bcc9f441837a6ba1f5abf9415dcaf27dbced38c0318a2cae5b4bf07fd3"
+      ]
+    },
+    {
+      "cell_id": "alpha.evidence_use",
+      "paper_version_id": "synthetic-alpha-v1",
+      "dimension_id": "evidence_use",
+      "status": "supported",
+      "claim": "Alpha concatenates the retrieved passages into the generator input prompt.",
+      "evidence_ids": [
+        "97407a1768f7cb9f7bdb47298f8134928bf9f587720fc900bcf05ab534879d09"
+      ]
+    },
+    {
+      "cell_id": "alpha.training_requirements",
+      "paper_version_id": "synthetic-alpha-v1",
+      "dimension_id": "training_requirements",
+      "status": "supported",
+      "claim": "Alpha trains the retriever on question-passage pairs and keeps the generator frozen.",
+      "evidence_ids": [
+        "80e5da051c1c873ac55b86da041cebe266d4b4d6b840945ab11c0d105885d60f"
+      ]
+    },
+    {
+      "cell_id": "beta.retrieval_timing",
+      "paper_version_id": "synthetic-beta-v1",
+      "dimension_id": "retrieval_timing",
+      "status": "supported",
+      "claim": "Beta retrieves at inference before each new answer segment.",
+      "evidence_ids": [
+        "3c6f28eda886bc24b750a19859aac638e97114b2bd32fa7cc0973d7640554fe6"
+      ]
+    },
+    {
+      "cell_id": "beta.retrieval_unit",
+      "paper_version_id": "synthetic-beta-v1",
+      "dimension_id": "retrieval_unit",
+      "status": "supported",
+      "claim": "Beta retrieves fixed chunks of sixty-four tokens.",
+      "evidence_ids": [
+        "61b6aa1998f1140b68e1f3a85ec68b4422ce617967ac53d9e047a54d4cbeab26"
+      ]
+    },
+    {
+      "cell_id": "beta.evidence_use",
+      "paper_version_id": "synthetic-beta-v1",
+      "dimension_id": "evidence_use",
+      "status": "supported",
+      "claim": "Beta uses cross-attention over encoded retrieved chunks.",
+      "evidence_ids": [
+        "1e61e75baaf4fc23864e8d6238b23df5cfde7e0f42365d441b9e899147644a07"
+      ]
+    },
+    {
+      "cell_id": "beta.training_requirements",
+      "paper_version_id": "synthetic-beta-v1",
+      "dimension_id": "training_requirements",
+      "status": "supported",
+      "claim": "Beta trains the generator and evidence encoder with next-token supervision while freezing the retriever.",
+      "evidence_ids": [
+        "a029cf4214330546db2f5ccf581c628e60a6e79bed62d004fb509b69a24e35d3"
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "block_id": "53bf51c78e1d4aaedabdc7cc7e5bcfa3456cd5bab90a40e08d8a015d7952bd48",
+      "paper_version_id": "synthetic-alpha-v1",
+      "span": [
+        0,
+        62
+      ],
+      "excerpt": "Alpha retrieves once at inference before generating an answer.",
+      "locator": {
+        "kind": "pdf_page",
+        "value": 1
+      },
+      "source_link": "tests/fixtures/comparisons/sources/synthetic-alpha-v1.pdf#page=1"
+    },
+    {
+      "block_id": "bd1c75bcc9f441837a6ba1f5abf9415dcaf27dbced38c0318a2cae5b4bf07fd3",
+      "paper_version_id": "synthetic-alpha-v1",
+      "span": [
+        0,
+        46
+      ],
+      "excerpt": "Alpha retrieves passages of one hundred words.",
+      "locator": {
+        "kind": "pdf_page",
+        "value": 1
+      },
+      "source_link": "tests/fixtures/comparisons/sources/synthetic-alpha-v1.pdf#page=1"
+    },
+    {
+      "block_id": "97407a1768f7cb9f7bdb47298f8134928bf9f587720fc900bcf05ab534879d09",
+      "paper_version_id": "synthetic-alpha-v1",
+      "span": [
+        0,
+        74
+      ],
+      "excerpt": "Alpha concatenates the retrieved passages into the generator input prompt.",
+      "locator": {
+        "kind": "pdf_page",
+        "value": 1
+      },
+      "source_link": "tests/fixtures/comparisons/sources/synthetic-alpha-v1.pdf#page=1"
+    },
+    {
+      "block_id": "80e5da051c1c873ac55b86da041cebe266d4b4d6b840945ab11c0d105885d60f",
+      "paper_version_id": "synthetic-alpha-v1",
+      "span": [
+        0,
+        84
+      ],
+      "excerpt": "Alpha trains the retriever on question-passage pairs and keeps the generator frozen.",
+      "locator": {
+        "kind": "pdf_page",
+        "value": 1
+      },
+      "source_link": "tests/fixtures/comparisons/sources/synthetic-alpha-v1.pdf#page=1"
+    },
+    {
+      "block_id": "3c6f28eda886bc24b750a19859aac638e97114b2bd32fa7cc0973d7640554fe6",
+      "paper_version_id": "synthetic-beta-v1",
+      "span": [
+        0,
+        59
+      ],
+      "excerpt": "Beta retrieves at inference before each new answer segment.",
+      "locator": {
+        "kind": "pdf_page",
+        "value": 1
+      },
+      "source_link": "tests/fixtures/comparisons/sources/synthetic-beta-v1.pdf#page=1"
+    },
+    {
+      "block_id": "61b6aa1998f1140b68e1f3a85ec68b4422ce617967ac53d9e047a54d4cbeab26",
+      "paper_version_id": "synthetic-beta-v1",
+      "span": [
+        0,
+        49
+      ],
+      "excerpt": "Beta retrieves fixed chunks of sixty-four tokens.",
+      "locator": {
+        "kind": "pdf_page",
+        "value": 1
+      },
+      "source_link": "tests/fixtures/comparisons/sources/synthetic-beta-v1.pdf#page=1"
+    },
+    {
+      "block_id": "1e61e75baaf4fc23864e8d6238b23df5cfde7e0f42365d441b9e899147644a07",
+      "paper_version_id": "synthetic-beta-v1",
+      "span": [
+        0,
+        56
+      ],
+      "excerpt": "Beta uses cross-attention over encoded retrieved chunks.",
+      "locator": {
+        "kind": "pdf_page",
+        "value": 1
+      },
+      "source_link": "tests/fixtures/comparisons/sources/synthetic-beta-v1.pdf#page=1"
+    },
+    {
+      "block_id": "a029cf4214330546db2f5ccf581c628e60a6e79bed62d004fb509b69a24e35d3",
+      "paper_version_id": "synthetic-beta-v1",
+      "span": [
+        0,
+        104
+      ],
+      "excerpt": "Beta trains the generator and evidence encoder with next-token supervision while freezing the retriever.",
+      "locator": {
+        "kind": "pdf_page",
+        "value": 1
+      },
+      "source_link": "tests/fixtures/comparisons/sources/synthetic-beta-v1.pdf#page=1"
+    }
+  ],
+  "synthesis": [
+    {
+      "claim": "Alpha retrieves once before the answer. Beta retrieves again for each segment.",
+      "cell_ids": [
+        "alpha.retrieval_timing",
+        "beta.retrieval_timing"
+      ]
+    }
+  ]
+}

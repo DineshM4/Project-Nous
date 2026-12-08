@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "error": {
+    "code": "invalid_model_output",
+    "request_id": "fixture-invalid-output-001"
+  }
+}

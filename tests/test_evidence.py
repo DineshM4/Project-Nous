@@ -5,7 +5,6 @@ import pytest
 from backend import context, indexing
 from backend.evidence import validate_model_output
 from backend.schemas import ComparisonInput, ComparisonResult, ErrorEnvelope
-from ingestion.cli import build_bundle
 
 
 FIXTURES = indexing.ROOT / "tests/fixtures/comparisons"
@@ -20,14 +19,9 @@ def generated(response):
     return {key: response[key] for key in ("cells", "synthesis")}
 
 
-@pytest.fixture(scope="module")
-def index(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("evidence")
-    manifest = FIXTURES / "sources/manifest.json"
-    build_bundle(manifest, folder / "corpus", root=indexing.ROOT)
-    indexing.build_index(folder / "corpus/blocks.jsonl", folder / "index", "fixture", fixture_manifest=manifest)
-    with indexing.open_index(folder / "index") as opened:
-        yield opened
+@pytest.fixture
+def index(comparison_index):
+    return comparison_index
 
 
 @pytest.fixture

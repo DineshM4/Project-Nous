@@ -61,6 +61,10 @@ def _fuse(lexical, dense):
     return sorted(candidates, key=lambda c: (-c.score, c.block_id))
 
 
+class UnknownPaper(ValueError):
+    """The selected paper version is absent from the open index."""
+
+
 def retrieve(index: Index, paper_id: str, dimension: str, mode: str, top_k: int = MAX_HITS):
     """Return a single ordered list. Index zero is rank one, including on standalone modes."""
     if mode not in MODES or dimension not in QUERIES:
@@ -68,7 +72,7 @@ def retrieve(index: Index, paper_id: str, dimension: str, mode: str, top_k: int 
     if type(top_k) is not int or not 1 <= top_k <= MAX_HITS:
         raise ValueError(f"top_k must be an integer between 1 and {MAX_HITS}")
     if not index.db.execute("SELECT 1 FROM papers WHERE paper_version_id = ?", (paper_id,)).fetchone():
-        raise ValueError(f"unknown paper version: {paper_id}")
+        raise UnknownPaper(f"unknown paper version: {paper_id}")
 
     if mode == "lexical":
         hits = _lexical(index, paper_id, QUERIES[dimension], top_k)

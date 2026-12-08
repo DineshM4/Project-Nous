@@ -31,3 +31,21 @@ uv run --locked --group ingestion python -m ingestion.cli verify --bundle work/p
 Run the acquisition command with the manifest and omit `--offline` to populate an empty PDF cache from the pinned URLs. Each build writes a manifest snapshot, `blocks.jsonl`, and `report.json`. Use a fresh output directory when inputs or parser settings change.
 
 Release verification checks every approved block ID and text hash against the repository manifest and the pinned PDFs. For a full-text local build, omit `--release` and choose a separate output directory. Keep raw PDFs and full-text builds in ignored local paths.
+
+## Comparison walkthrough
+
+Run the synthetic two-paper example offline from the repository root:
+
+```sh
+uv run --locked --group ingestion python -m backend.smoke fixture
+```
+
+The walkthrough rebuilds the fixture index and checks the shared response files. It prints one claim with its canonical excerpt and PDF page, then demonstrates a withheld passage, an invalid citation, and a simulated provider timeout.
+
+With the verified release bundles in `work/phase1-release` and `work/phase2-release`, run one live comparison in an interactive terminal:
+
+```sh
+uv run --locked --group ingestion python -m backend.smoke live
+```
+
+The command verifies the pinned sources, prompts for the Free-project Gemini key with input hidden, and submits approved RETRO and Self-RAG passages. It writes a redacted report under `work/phase3-smoke/` with the supplied IDs and spans, outcome, timing, and available token usage. A failed comparison exits with a nonzero status.

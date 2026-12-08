@@ -136,3 +136,14 @@ def test_concurrent_build_reuses_verified_winner(source, tmp_path, monkeypatch):
     indexing.build_index(source, output, "fixture")
     with indexing.open_index(output, expected_encoder="fixture") as index:
         assert index.metadata["block_count"] == 10
+
+
+def test_fixture_manifest_cannot_override_release_verification(source, tmp_path):
+    manifest = source.parent / "manifest.json"
+    snapshot = json.loads(manifest.read_bytes())
+    snapshot["kind"] = "arxiv"
+    manifest.write_text(json.dumps(snapshot))
+    with pytest.raises(ValueError, match="release verification uses the repository corpus manifest"):
+        indexing.build_index(source, tmp_path / "index", "fixture",
+                             fixture_manifest=indexing.ROOT / "tests/fixtures/comparisons/sources/manifest.json")
+    assert not (tmp_path / "index").exists()

@@ -65,9 +65,19 @@ class SynthesisClaim(Contract):
     cell_ids: Annotated[list[Text], Field(min_length=1)]
 
 
+ComparisonCell = Annotated[SupportedCell | InsufficientEvidenceCell, Field(discriminator="status")]
+
+
+class GeneratedComparison(Contract):
+    """Only these fields may come from the generation provider."""
+
+    cells: list[ComparisonCell]
+    synthesis: list[SynthesisClaim] | None = None
+
+
 class ComparisonResult(ComparisonInput):
     schema_version: Literal[1]
-    cells: list[Annotated[SupportedCell | InsufficientEvidenceCell, Field(discriminator="status")]]
+    cells: list[ComparisonCell]
     evidence: list[EvidenceRecord]
     synthesis: list[SynthesisClaim] | None = None
 

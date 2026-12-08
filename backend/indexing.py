@@ -102,7 +102,7 @@ def open_index(directory, *, expected_encoder=None):
         yield Index(db, matrices[0], queries, keys, meta)
 
 
-def build_index(blocks_path, output, encoder):
+def build_index(blocks_path, output, encoder, *, fixture_manifest=None):
     from ingestion.cli import BundleError, verify_bundle
 
     if blocks_path.name != "blocks.jsonl":
@@ -111,7 +111,7 @@ def build_index(blocks_path, output, encoder):
     source = json.loads((folder / "manifest.json").read_bytes())
     release = source["kind"] != "fixture"
     try:
-        files = verify_bundle(folder, root=ROOT, release=release)
+        files = verify_bundle(folder, root=ROOT, manifest_path=fixture_manifest, release=release)
     except BundleError as error:
         raise ValueError(f"Phase 1 bundle verification failed: {error}") from error
     report = json.loads(files["report.json"])
@@ -164,12 +164,13 @@ def main():
     build.add_argument("--blocks", type=Path, required=True)
     build.add_argument("--out", type=Path, required=True)
     build.add_argument("--embedding", choices=MODELS, required=True)
+    build.add_argument("--fixture-manifest", type=Path, help="pinned source manifest for a synthetic fixture build")
     verify = commands.add_parser("verify")
     verify.add_argument("--bundle", type=Path, required=True)
     verify.add_argument("--embedding", choices=MODELS)
     args = parser.parse_args()
     if args.command == "build":
-        build_index(args.blocks, args.out, args.embedding)
+        build_index(args.blocks, args.out, args.embedding, fixture_manifest=args.fixture_manifest)
         directory = args.out
     else:
         directory = args.bundle

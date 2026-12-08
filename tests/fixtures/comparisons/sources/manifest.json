@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "fixture",
+  "parser": {
+    "name": "pymupdf",
+    "version": "1.28.2",
+    "options_version": "page-blocks-v1",
+    "text_mode": "blocks",
+    "sort": false,
+    "normalization_version": "nfc-whitespace-v1",
+    "corrections_version": "none"
+  },
+  "papers": [
+    {
+      "paper_version_id": "synthetic-alpha-v1",
+      "short_name": "Alpha retrieval method (synthetic fixture, v1)",
+      "attribution": {
+        "title": "Alpha retrieval method (synthetic fixture, v1)",
+        "authors": [
+          "Project Nous"
+        ],
+        "change_notice": "Fixture text is extracted and normalized for deterministic tests."
+      },
+      "pdf": {
+        "path": "tests/fixtures/comparisons/sources/synthetic-alpha-v1.pdf",
+        "versioned_url": null,
+        "pin": {
+          "sha256": "366341b4609b7d9071718224084b85a16e93507f199312e803354ea6920d4576",
+          "acquired_at": "2026-12-08T00:00:00Z",
+          "size_bytes": 1719,
+          "page_count": 1
+        }
+      },
+      "license": {
+        "identifier": "LicenseRef-Nous-Synthetic-Fixture"
+      },
+      "public_reuse": {
+        "bundle_text": "excluded",
+        "displayed_excerpts": "excluded",
+        "note": "Original synthetic text created for Project Nous fixture builds and tests. Exclude from the real-paper library."
+      }
+    },
+    {
+      "paper_version_id": "synthetic-beta-v1",
+      "short_name": "Beta retrieval method (synthetic fixture, v1)",
+      "attribution": {
+        "title": "Beta retrieval method (synthetic fixture, v1)",
+        "authors": [
+          "Project Nous"
+        ],
+        "change_notice": "Fixture text is extracted and normalized for deterministic tests."
+      },
+      "pdf": {
+        "path": "tests/fixtures/comparisons/sources/synthetic-beta-v1.pdf",
+        "versioned_url": null,
+        "pin": {
+          "sha256": "05fff6a67d24a8e03f671834bfabc8111b8970a57a470c88e7a91cd11df9f2fd",
+          "acquired_at": "2026-12-08T00:00:00Z",
+          "size_bytes": 1733,
+          "page_count": 1
+        }
+      },
+      "license": {
+        "identifier": "LicenseRef-Nous-Synthetic-Fixture"
+      },
+      "public_reuse": {
+        "bundle_text": "excluded",
+        "displayed_excerpts": "excluded",
+        "note": "Original synthetic text created for Project Nous fixture builds and tests. Exclude from the real-paper library."
+      }
+    }
+  ]
+}

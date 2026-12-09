@@ -1,0 +1,104 @@
+import json
+import subprocess
+import sys
+from collections import Counter
+
+import pytest
+
+from eval import cases
+
+
+def read(name):
+    return json.loads((cases.DATA / name).read_bytes())
+
+
+@pytest.fixture
+def inputs():
+    split = read("retrieval_split.json")
+    manifest = cases.SynthesisManifest.model_validate(read("synthesis_cases.json"))
+    paper_ids = [paper["paper_version_id"] for paper in read("../corpus/manifest.json")["papers"]]
+    return split, manifest, paper_ids
+
+
+def test_manifest_uses_every_pair_and_triple_without_reusing_final_tasks(inputs):
+    split, manifest, paper_ids = inputs
+    cases.validate_cases(split, manifest, paper_ids)
+    keys = {}
+    for side in cases.SIDES:
+        selections = [c.paper_version_ids for c in manifest.cases if c.split == side]
+        assert Counter(map(len, selections)) == {2: 6, 3: 4}
+        keys[side] = {(p, d) for group in selections for p in group for d in split["dimension_ids"]}
+        assert len(keys[side]) == 16
+    assert keys["development"].isdisjoint(keys["final"])
+
+
+@pytest.mark.parametrize("substitute_revision", [False, True])
+def test_retrieval_allocation_rejects_repeated_paper_family(inputs, substitute_revision):
+    split, manifest, paper_ids = inputs
+    paper = split["development"][0]
+    split["final"][0] = paper.rsplit("v", 1)[0] + "v99" if substitute_revision else paper
+    with pytest.raises(ValueError, match="repeated paper family"):
+        cases.validate_cases(split, manifest, paper_ids)
+
+
+def test_changing_comparison_partner_cannot_move_a_retrieval_task_across_splits(inputs):
+    split, manifest, paper_ids = inputs
+    final = next(c for c in manifest.cases if c.split == "final")
+    final.paper_version_ids[0] = split["development"][0]
+    with pytest.raises(ValueError, match="tasks outside assigned split"):
+        cases.validate_cases(split, manifest, paper_ids)
+
+
+@pytest.mark.parametrize("side", cases.SIDES)
+def test_reversing_paper_order_cannot_create_a_new_combination(inputs, side):
+    split, manifest, paper_ids = inputs
+    first = manifest.cases[0]
+    duplicate = cases.SynthesisCase(case_id="another-id", split=side,
+                                    paper_version_ids=list(reversed(first.paper_version_ids)))
+    manifest.cases.append(duplicate)
+    with pytest.raises(ValueError, match="repeated unordered"):
+        cases.validate_cases(split, manifest, paper_ids)
+
+
+def test_duplicate_id_and_missing_combination(inputs):
+    split, manifest, paper_ids = inputs
+    removed = manifest.cases.pop()
+    with pytest.raises(ValueError, match="missing final synthesis combination"):
+        cases.validate_cases(split, manifest, paper_ids)
+    removed.case_id = manifest.cases[0].case_id
+    manifest.cases.append(removed)
+    with pytest.raises(ValueError, match="duplicate synthesis case ID"):
+        cases.validate_cases(split, manifest, paper_ids)
+
+
+@pytest.mark.parametrize("side", cases.SIDES)
+def test_source_review_cli_keeps_suggestions_separate_and_preserves_edits(tmp_path, side):
+    path = tmp_path / "private" / "sources.json"
+    command = [sys.executable, "-m", "eval.cases", "--worksheet", side, "--out", str(path)]
+    subprocess.run(command, cwd=cases.DATA.parent, check=True)
+    sheet = json.loads(path.read_bytes())
+    tasks = sheet["tasks"]
+    assert sheet["rubric"] == read("review_rubric.json")
+    assert {(t["paper_version_id"], t["dimension_id"]) for t in tasks} == {
+        (p, d) for p in read("retrieval_split.json")[side] for d in cases.QUERIES
+    }
+    assert len(tasks) == 16
+    assert all(t["answerability"] is None and not t["reviewer"] for t in tasks)
+    if side == "development":
+        labels = read("development_evidence.json")
+        assert sheet["suggestions_version"] == labels["version"]
+        for task in tasks:
+            paper = task["paper_version_id"]
+            for fact, options in labels["papers"][paper][task["dimension_id"]].items():
+                assert task["evidence_groups"][fact] == [
+                    [{"page_block": ref, "range": labels["required_source_ranges"][paper][ref]}
+                     for ref in option] for option in options
+                ]
+    else:
+        assert sheet["suggestions_version"] is None
+        assert all(t["evidence_groups"] == {} for t in tasks)
+
+    path.write_text("review in progress")
+    result = subprocess.run(command, cwd=cases.DATA.parent, capture_output=True, text=True)
+    assert result.returncode != 0 and "worksheet already exists" in result.stderr
+    assert path.read_text() == "review in progress"

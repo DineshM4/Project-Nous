@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from .comparison import compare
 from .generation import GenerationProvider, GenerationReply, GenerationRequest
@@ -59,7 +60,8 @@ class BundleUnavailable(Exception):
     """The comparison fixture could not be opened or verified."""
 
 
-def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | None = None):
+def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | None = None,
+               frontend_dist: Path = ROOT / "frontend/dist"):
     if os.getenv("NOUS_MODE", "fixture") != "fixture":
         raise ValueError("the local HTTP service currently supports NOUS_MODE=fixture")
     if index_dir is None:
@@ -141,6 +143,18 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
         if isinstance(result, ErrorEnvelope):
             return error_response(result.error)
         return result
+
+    assets = frontend_dist / "assets"
+    has_assets = assets.is_dir()
+    if has_assets:
+        api.mount("/assets", StaticFiles(directory=assets), name="frontend-assets")
+
+    @api.get("/", response_class=FileResponse, include_in_schema=False)
+    def comparison_screen():
+        index_html = frontend_dist / "index.html"
+        if not has_assets or not index_html.is_file():
+            raise HTTPException(status_code=503, detail="Build the frontend and restart the fixture service.")
+        return FileResponse(index_html, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
     return api
 

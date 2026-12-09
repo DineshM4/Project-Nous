@@ -1,10 +1,14 @@
 import { defineConfig } from '@playwright/test'
 
+const origin = 'http://127.0.0.1:8174'
+
 export default defineConfig({
   testDir: './tests',
-  use: { baseURL: 'http://127.0.0.1:5174', channel: process.env.BROWSER_CHANNEL },
+  use: { baseURL: origin, channel: process.env.BROWSER_CHANNEL },
   webServer: {
-    command: 'npm run dev -- --host 127.0.0.1 --port 5174 --strictPort',
-    url: 'http://127.0.0.1:5174',
+    cwd: '..',
+    command: 'uv run --locked uvicorn backend.app:app --host 127.0.0.1 --port 8174',
+    env: { NOUS_MODE: 'fixture', NOUS_FIXTURE_EXAMPLE: 'complete' },
+    url: origin,
   },
 })

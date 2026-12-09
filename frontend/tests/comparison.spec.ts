@@ -74,3 +74,56 @@ test('a successful HTTP status with a duplicate dimension cannot render a partia
   await expect(page.getByRole('alert')).toContainText('complete matrix')
   await expect(page.getByRole('table')).toHaveCount(0)
 })
+
+test('the built screen refreshes and loads its assets and comparison from one origin', async ({ page }) => {
+  const loaded = new Map<string, { status: number; type: string }>()
+  page.on('response', res => loaded.set(res.url(), { status: res.status(), type: res.headers()['content-type'] ?? '' }))
+  await page.goto('/')
+  await expect(page.getByRole('checkbox')).toHaveCount(3)
+  const script = await page.locator('script[type="module"][src]').getAttribute('src')
+  const css = await page.locator('link[rel="stylesheet"]').first().getAttribute('href')
+  expect(script).toMatch(/^\/assets\/.+\.js$/)
+  expect(css).toMatch(/^\/assets\/.+\.css$/)
+  const assets = [[script!, 'javascript'], [css!, 'text/css']]
+  for (const [path, type] of assets) {
+    const resource = loaded.get(new URL(path, page.url()).href)
+    expect(resource?.status).toBe(200)
+    expect(resource?.type).toContain(type)
+  }
+  for (const url of loaded.keys()) expect(new URL(url).origin).toBe(new URL(page.url()).origin)
+  loaded.clear()
+  const document = await page.reload()
+  expect(document?.ok()).toBe(true)
+  await expect(page.getByRole('checkbox')).toHaveCount(3)
+  for (const [path] of assets) {
+    expect([200, 304]).toContain(loaded.get(new URL(path, page.url()).href)?.status)
+  }
+  const reply = page.waitForResponse(res => new URL(res.url()).pathname === '/comparisons')
+  await page.getByRole('button', { name: 'Compare papers' }).click()
+  const response = await reply
+  expect(await response.json()).toEqual(complete)
+  await expect(page.getByRole('cell')).toHaveCount(8)
+  for (const path of ['/papers', '/comparisons']) {
+    const resource = loaded.get(new URL(path, page.url()).href)
+    expect(resource?.status).toBe(200)
+    expect(resource?.type).toContain('application/json')
+  }
+  for (const url of loaded.keys()) expect(new URL(url).origin).toBe(new URL(page.url()).origin)
+  expect((await page.request.get('/assets/missing.js')).status()).toBe(404)
+})
+
+test('a provider timeout clears the matrix and leaves the comparison available to retry', async ({ page }) => {
+  await page.goto('/')
+  const run = page.getByRole('button', { name: 'Compare papers' })
+  await run.click()
+  await expect(page.getByRole('cell')).toHaveCount(8)
+  await page.route('**/comparisons', route => route.fulfill({
+    status: 504, json: { schema_version: 1, error: { code: 'provider_timeout', request_id: 'timeout-check' } },
+  }), { times: 1 })
+  await run.click()
+  await expect(page.getByRole('alert')).toContainText('The comparison timed out.')
+  await expect(page.getByRole('alert')).toContainText('timeout-check')
+  await expect(page.getByRole('table')).toHaveCount(0)
+  await run.click()
+  await expect(page.getByRole('cell')).toHaveCount(8)
+})

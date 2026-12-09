@@ -46,3 +46,10 @@ def test_fixture_cannot_be_served_as_live(monkeypatch):
     monkeypatch.setenv("NOUS_MODE", "live")
     with pytest.raises(ValueError, match="NOUS_MODE"):
         create_app()
+
+
+def test_missing_frontend_build_preserves_fixture_api(comparison_index_dir, tmp_path):
+    client = TestClient(create_app(index_dir=comparison_index_dir, frontend_dist=tmp_path))
+    assert client.get("/").status_code == 503
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/papers").json()["mode"] == "fixture"

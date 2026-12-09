@@ -52,15 +52,17 @@ The command verifies the pinned sources, prompts for the Free-project Gemini key
 
 ## Local fixture API
 
-Build the three-paper index once from the checked-in synthetic PDFs. The test dependency group includes the PDF parser used for this offline step.
+From the repository root, use Python 3.13, uv 0.13.10, and Node 24 with npm. Build the three-paper index from the checked-in PDFs, then build the comparison screen. The fixture runs without a provider key.
 
 ```sh
 uv run --locked --group test python -m ingestion.cli build --manifest tests/fixtures/comparisons/sources/manifest.json --out work/ui-fixture-corpus
 uv run --locked --group test python -m backend.indexing build --blocks work/ui-fixture-corpus/blocks.jsonl --out work/ui-fixture-index --embedding fixture --fixture-manifest tests/fixtures/comparisons/sources/manifest.json
+npm --prefix frontend ci
+npm --prefix frontend run build
 NOUS_MODE=fixture uv run --locked uvicorn backend.app:app --port 8000
 ```
 
-In another terminal, inspect readiness, list the fixture papers, and request their comparison.
+Open the [comparison screen](http://127.0.0.1:8000/) in a browser. Uvicorn serves the built HTML, JavaScript, CSS, API, and fixture PDFs on this port. In another terminal, inspect readiness, list the fixture papers, and request their comparison.
 
 ```sh
 curl --fail http://localhost:8000/healthz
@@ -73,19 +75,14 @@ Each response carries a server-generated `X-Request-ID` and `X-Nous-Mode: fixtur
 
 ## Comparison screen
 
-Start the local fixture API on port 8000 using the instructions above. The three-paper index lives in its own directory, so an existing two-paper build can coexist with it. Run the frontend from the repository root with Node 24 and npm.
+Select two or three papers and choose **Compare papers**. Select a supported claim to inspect its canonical excerpts, paper version, and PDF page. Each source link opens the pinned PDF in a new tab. Use Escape or Close to return to the claim. Follow a synthesis link to jump to its supporting matrix cell. Changing the selection clears the comparison.
+
+After preparing the index and installing the frontend dependencies as above, run the API and browser checks from the repository root. The browser suite rebuilds the frontend and starts its own fixture server on port 8174. It checks page refresh, production assets, two- and three-paper comparisons, loading and failure states, and keyboard evidence inspection.
 
 ```sh
-npm --prefix frontend ci
-npm --prefix frontend run dev
-```
-
-Open the local URL printed by Vite. The development server forwards the paper library and comparison requests to the API. Select two or three papers and choose **Compare papers**. Select a supported claim to inspect its canonical excerpts, paper version, and PDF page. Each source link opens the pinned PDF in a new tab. Use Escape or Close to return to the claim. Follow a synthesis link to jump to its supporting matrix cell. Changing the selection clears the comparison.
-
-Run the browser checks with the complete three-paper fixture API running on port 8000. Playwright starts a separate frontend on port 5174.
-
-```sh
-npm --prefix frontend run build
+uv run --locked --group test python -m pytest -q tests/test_api.py tests/integration/test_api.py
 (cd frontend && npx playwright install chromium)
 npm --prefix frontend test
 ```
+
+For frontend development with hot reload, keep the API on port 8000 and run `npm --prefix frontend run dev` in a second terminal. Open the URL printed by Vite.

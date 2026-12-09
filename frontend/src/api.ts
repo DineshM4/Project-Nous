@@ -1,0 +1,70 @@
+import { z } from 'zod'
+
+export const dimensions = {
+  retrieval_timing: ['Retrieval timing', 'When does retrieval happen?'],
+  retrieval_unit: ['Retrieval unit', 'What does the method retrieve?'],
+  evidence_use: ['Evidence use', 'How is retrieved material used?'],
+  training_requirements: ['Training requirements', 'What must be trained or adapted?'],
+} as const
+export type Dimension = keyof typeof dimensions
+export const dimensionIds = Object.keys(dimensions) as Dimension[]
+
+const paper = z.object({ paper_version_id: z.string(), title: z.string() })
+export type Paper = z.infer<typeof paper>
+const library = z.object({ mode: z.literal('fixture'), papers: z.array(paper).min(2) })
+const cell = z.object({
+  cell_id: z.string(), paper_version_id: z.string(), dimension_id: z.enum(dimensionIds),
+}).and(z.discriminatedUnion('status', [
+  z.object({ status: z.literal('supported'), claim: z.string().min(1), evidence_ids: z.array(z.string()).min(1) }),
+  z.object({ status: z.literal('insufficient_evidence'), reason: z.string().min(1) }),
+]))
+const matrix = z.object({
+  schema_version: z.literal(1), error: z.never().optional(), paper_version_ids: z.array(z.string()), cells: z.array(cell),
+})
+export type Matrix = z.infer<typeof matrix>
+
+const errors: Record<string, string> = {
+  invalid_request: 'Choose two or three distinct papers from the library.',
+  rate_limited: 'Too many requests. Wait a moment and try again.',
+  provider_timeout: 'The comparison timed out. Try again.',
+  provider_refusal: 'The provider declined this comparison.',
+  provider_failure: 'The provider could not complete this comparison. Try again.',
+  invalid_model_output: 'The response failed validation. Try the comparison again.',
+  service_unavailable: 'The paper index is unavailable. Check the fixture service and try again.',
+}
+const envelope = z.object({ error: z.object({ code: z.string(), request_id: z.string() }) })
+
+async function json(path: string, init: RequestInit) {
+  const response = await fetch(path, init)
+  const body: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const problem = envelope.safeParse(body)
+    if (problem.success) {
+      const { code, request_id } = problem.data.error
+      throw new Error((errors[code] ?? 'The request failed.') + ' Request ID: ' + request_id)
+    }
+    throw new Error('The service returned HTTP ' + response.status + '. Try again.')
+  }
+  return body
+}
+
+export async function loadPapers(signal: AbortSignal) {
+  const result = library.safeParse(await json('/papers', { signal }))
+  if (!result.success) throw new Error('The library response could not be read.')
+  return result.data.papers
+}
+
+export async function compare(ids: string[], signal: AbortSignal) {
+  const result = matrix.safeParse(await json('/comparisons', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paper_version_ids: ids }),
+  }))
+  if (result.success) {
+    const data = result.data
+    const pairs = new Set(data.cells.map(c => JSON.stringify([c.paper_version_id, c.dimension_id])))
+    if (data.paper_version_ids.length === ids.length && ids.every(id => data.paper_version_ids.includes(id))
+      && data.cells.length === ids.length * dimensionIds.length
+      && ids.every(id => dimensionIds.every(dim => pairs.has(JSON.stringify([id, dim]))))) return data
+  }
+  throw new Error('The response did not contain a complete matrix for the selected papers.')
+}

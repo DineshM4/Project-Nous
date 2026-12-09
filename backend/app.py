@@ -1,4 +1,4 @@
-"""Local HTTP interface for the verified two-paper comparison fixture."""
+"""Local HTTP interface for the verified comparison fixture."""
 
 import json
 import os
@@ -12,13 +12,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .comparison import compare
-from .generation import GenerationProvider, GenerationReply
+from .generation import GenerationProvider, GenerationReply, GenerationRequest
 from .indexing import ROOT, open_index
 from .schemas import ComparisonError, ComparisonInput, ComparisonResult, ErrorEnvelope
 
 
 FIXTURES = ROOT / "tests/fixtures/comparisons"
-INDEX_DIR = ROOT / "work/comparison-fixture-index"
+INDEX_DIR = ROOT / "work/ui-fixture-index"
+LEGACY_INDEX_DIR = ROOT / "work/comparison-fixture-index"
 HTTP_STATUS = {
     "invalid_request": 422,
     "rate_limited": 429,
@@ -39,23 +40,37 @@ def fixture_provider(example: str) -> GenerationProvider:
     if example not in {"complete", "abstention", "invalid-citation"}:
         raise ValueError("unknown fixture example")
     payload = json.loads((FIXTURES / f"{example}.json").read_bytes())
-    reply = GenerationReply(json.dumps({key: payload[key] for key in ("cells", "synthesis")}), {})
-    return lambda _: reply
+    extra_cells = json.loads((FIXTURES / "field-guide-cells.json").read_bytes())
+
+    def replay(request: GenerationRequest) -> GenerationReply:
+        if example == "invalid-citation":
+            return GenerationReply(json.dumps(payload), {})
+        selected = {paper["paper_version_id"] for paper in json.loads(request.context)["papers"]}
+        cells = [cell for cell in payload["cells"] + extra_cells if cell["paper_version_id"] in selected]
+        ids = {cell["cell_id"] for cell in cells}
+        synthesis = [claim for claim in payload["synthesis"] if ids.issuperset(claim["cell_ids"])]
+        return GenerationReply(json.dumps({"cells": cells, "synthesis": synthesis or None}), {})
+
+    return replay
 
 
 class BundleUnavailable(Exception):
     """The comparison fixture could not be opened or verified."""
 
 
-def create_app(*, index_dir: Path = INDEX_DIR, provider: GenerationProvider | None = None):
+def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | None = None):
     if os.getenv("NOUS_MODE", "fixture") != "fixture":
         raise ValueError("the local HTTP service currently supports NOUS_MODE=fixture")
+    if index_dir is None:
+        index_dir = LEGACY_INDEX_DIR if LEGACY_INDEX_DIR.exists() and not INDEX_DIR.exists() else INDEX_DIR
     if provider is None:
         provider = fixture_provider(os.getenv("NOUS_FIXTURE_EXAMPLE", "complete"))
     manifest = json.loads((FIXTURES / "sources/manifest.json").read_bytes())
     papers = [{"paper_version_id": paper["paper_version_id"], "title": paper["attribution"]["title"]}
               for paper in manifest["papers"]]
     paper_ids = {paper["paper_version_id"] for paper in papers}
+
+    original_ids = set(json.loads((FIXTURES / "complete.json").read_bytes())["paper_version_ids"])
 
     @contextmanager
     def verified_index():
@@ -64,11 +79,11 @@ def create_app(*, index_dir: Path = INDEX_DIR, provider: GenerationProvider | No
             try:
                 index = resources.enter_context(open_index(index_dir, expected_encoder="fixture"))
                 indexed_ids = {row[0] for row in index.db.execute("SELECT paper_version_id FROM papers")}
-                if indexed_ids != paper_ids:
+                if indexed_ids != paper_ids and indexed_ids != original_ids:
                     raise ValueError("index does not contain the comparison fixture")
             except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
                 raise BundleUnavailable from exc
-            yield index
+            yield index, indexed_ids
 
     api = FastAPI(title="Project Nous")
 
@@ -95,8 +110,8 @@ def create_app(*, index_dir: Path = INDEX_DIR, provider: GenerationProvider | No
 
     @api.get("/papers")
     def library():
-        with verified_index():
-            return {"mode": "fixture", "papers": papers}
+        with verified_index() as (_, indexed_ids):
+            return {"mode": "fixture", "papers": [p for p in papers if p["paper_version_id"] in indexed_ids]}
 
     @api.post("/comparisons", response_model=ComparisonResult,
               responses={status: {"model": ErrorEnvelope} for status in set(HTTP_STATUS.values())})
@@ -104,7 +119,7 @@ def create_app(*, index_dir: Path = INDEX_DIR, provider: GenerationProvider | No
         request_id = request.state.request_id
         if not paper_ids.issuperset(selection.paper_version_ids):
             return error_response(ComparisonError(code="invalid_request", request_id=request_id))
-        with verified_index() as index:
+        with verified_index() as (index, _):
             result = compare(index, selection, provider=provider, request_id=request_id)
         if isinstance(result, ErrorEnvelope):
             return error_response(result.error)

@@ -76,3 +76,25 @@ def test_corrupt_index_fails_health_before_provider(comparison_index_dir, tmp_pa
     response = client.post("/comparisons", json={"paper_version_ids": fixture("complete")["paper_version_ids"]})
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "service_unavailable"
+
+
+@pytest.mark.parametrize("selection", [
+    ["nous-synthetic-retrieval-v1", "synthetic-alpha-v1"],
+    ["synthetic-beta-v1", "nous-synthetic-retrieval-v1"],
+    ["synthetic-beta-v1", "nous-synthetic-retrieval-v1", "synthetic-alpha-v1"],
+])
+def test_field_guide_selections_use_canonical_evidence(comparison_index_dir, selection):
+    client = TestClient(create_app(index_dir=comparison_index_dir))
+    response = client.post("/comparisons", json={"paper_version_ids": selection})
+    assert response.status_code == 200
+    matrix = response.json()
+    assert matrix["paper_version_ids"] == selection
+    assert len(matrix["cells"]) == 4 * len(selection)
+    evidence = {record["block_id"]: record for record in matrix["evidence"]}
+    for cell in matrix["cells"]:
+        record = evidence[cell["evidence_ids"][0]]
+        assert record["paper_version_id"] == cell["paper_version_id"]
+        if cell["paper_version_id"] == "nous-synthetic-retrieval-v1":
+            assert record["source_link"].startswith("tests/fixtures/corpus/synthetic.pdf#page=")
+            if cell["dimension_id"] == "retrieval_unit":
+                assert "retrieves one passage" in record["excerpt"]

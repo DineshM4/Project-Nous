@@ -52,11 +52,11 @@ The command verifies the pinned sources, prompts for the Free-project Gemini key
 
 ## Local fixture API
 
-Build the two-paper index once from the checked-in synthetic PDFs. The test dependency group includes the PDF parser used for this offline step.
+Build the three-paper index once from the checked-in synthetic PDFs. The test dependency group includes the PDF parser used for this offline step.
 
 ```sh
-uv run --locked --group test python -m ingestion.cli build --manifest tests/fixtures/comparisons/sources/manifest.json --out work/comparison-fixture-corpus
-uv run --locked --group test python -m backend.indexing build --blocks work/comparison-fixture-corpus/blocks.jsonl --out work/comparison-fixture-index --embedding fixture --fixture-manifest tests/fixtures/comparisons/sources/manifest.json
+uv run --locked --group test python -m ingestion.cli build --manifest tests/fixtures/comparisons/sources/manifest.json --out work/ui-fixture-corpus
+uv run --locked --group test python -m backend.indexing build --blocks work/ui-fixture-corpus/blocks.jsonl --out work/ui-fixture-index --embedding fixture --fixture-manifest tests/fixtures/comparisons/sources/manifest.json
 NOUS_MODE=fixture uv run --locked uvicorn backend.app:app --port 8000
 ```
 
@@ -69,4 +69,23 @@ curl -i http://localhost:8000/comparisons -H 'Content-Type: application/json' \
   -d '{"paper_version_ids":["synthetic-alpha-v1","synthetic-beta-v1"]}'
 ```
 
-Each response carries a server-generated `X-Request-ID` and `X-Nous-Mode: fixture`. The default example returns eight supported cells. Set `NOUS_FIXTURE_EXAMPLE=abstention` or `NOUS_FIXTURE_EXAMPLE=invalid-citation` when starting the service to exercise missing evidence or a 502 validation error. All three examples use local retrieval and citation validation without credentials.
+Each response carries a server-generated `X-Request-ID` and `X-Nous-Mode: fixture`. The complete example returns four supported cells per selected paper. Set `NOUS_FIXTURE_EXAMPLE=abstention` or `NOUS_FIXTURE_EXAMPLE=invalid-citation` when starting the service to exercise missing evidence or a 502 validation error. All three examples use local retrieval and citation validation without credentials.
+
+## Comparison screen
+
+Start the local fixture API on port 8000 using the instructions above. The three-paper index lives in its own directory, so an existing two-paper build can coexist with it. Run the frontend from the repository root with Node 24 and npm.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run dev
+```
+
+Open the local URL printed by Vite. The development server forwards the paper library and comparison requests to the API. Select two or three papers and choose **Compare papers**. Change the selection to clear the matrix and start another comparison.
+
+Run the browser checks with the complete three-paper fixture API running on port 8000. Playwright starts a separate frontend on port 5174.
+
+```sh
+npm --prefix frontend run build
+(cd frontend && npx playwright install chromium)
+npm --prefix frontend test
+```

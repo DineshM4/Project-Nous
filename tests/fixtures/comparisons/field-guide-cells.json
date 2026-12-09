@@ -1,0 +1,42 @@
+[
+  {
+    "cell_id": "field-guide.retrieval_timing",
+    "paper_version_id": "nous-synthetic-retrieval-v1",
+    "dimension_id": "retrieval_timing",
+    "status": "supported",
+    "claim": "Retrieval runs at the start of every query.",
+    "evidence_ids": [
+      "427c2382829be0955e865136ac00dd470246e6d0816e987904fe2ec69e875c69"
+    ]
+  },
+  {
+    "cell_id": "field-guide.retrieval_unit",
+    "paper_version_id": "nous-synthetic-retrieval-v1",
+    "dimension_id": "retrieval_unit",
+    "status": "supported",
+    "claim": "The method retrieves one passage per query.",
+    "evidence_ids": [
+      "427c2382829be0955e865136ac00dd470246e6d0816e987904fe2ec69e875c69"
+    ]
+  },
+  {
+    "cell_id": "field-guide.evidence_use",
+    "paper_version_id": "nous-synthetic-retrieval-v1",
+    "dimension_id": "evidence_use",
+    "status": "supported",
+    "claim": "The generator reads the selected passage as plain text.",
+    "evidence_ids": [
+      "8e57d0a7a60e9020f3d2b93d0b3984a773b64d7671e0701e1f985e2578a2b94e"
+    ]
+  },
+  {
+    "cell_id": "field-guide.training_requirements",
+    "paper_version_id": "nous-synthetic-retrieval-v1",
+    "dimension_id": "training_requirements",
+    "status": "supported",
+    "claim": "The fixture uses a fixed retriever and requires no training.",
+    "evidence_ids": [
+      "f29d53d0b9465bf0bc3a7d42842936dbfc2b0830a37218ccd8fba62cfa07f2c3"
+    ]
+  }
+]

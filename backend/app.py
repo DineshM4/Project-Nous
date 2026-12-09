@@ -4,10 +4,11 @@ import json
 import os
 import sqlite3
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -66,7 +67,9 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
     if provider is None:
         provider = fixture_provider(os.getenv("NOUS_FIXTURE_EXAMPLE", "complete"))
     manifest = json.loads((FIXTURES / "sources/manifest.json").read_bytes())
-    papers = [{"paper_version_id": paper["paper_version_id"], "title": paper["attribution"]["title"]}
+    sources = {p["pdf"]["path"]: p["pdf"]["pin"] for p in manifest["papers"]}
+    papers = [{"paper_version_id": paper["paper_version_id"], "title": paper["attribution"]["title"],
+               "source_path": paper["pdf"]["path"], "page_count": paper["pdf"]["pin"]["page_count"]}
               for paper in manifest["papers"]]
     paper_ids = {paper["paper_version_id"] for paper in papers}
 
@@ -112,6 +115,20 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
     def library():
         with verified_index() as (_, indexed_ids):
             return {"mode": "fixture", "papers": [p for p in papers if p["paper_version_id"] in indexed_ids]}
+
+    @api.get("/tests/fixtures/{path:path}", response_class=Response, include_in_schema=False)
+    def source_pdf(path: str):
+        source = f"tests/fixtures/{path}"
+        pin = sources.get(source)
+        if pin is None:
+            raise HTTPException(status_code=404)
+        try:
+            content = (ROOT / source).read_bytes()
+        except OSError as exc:
+            raise BundleUnavailable from exc
+        if sha256(content).hexdigest() != pin["sha256"]:
+            raise BundleUnavailable
+        return Response(content, media_type="application/pdf")
 
     @api.post("/comparisons", response_model=ComparisonResult,
               responses={status: {"model": ErrorEnvelope} for status in set(HTTP_STATUS.values())})

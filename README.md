@@ -80,7 +80,7 @@ npm --prefix frontend ci
 npm --prefix frontend run dev
 ```
 
-Open the local URL printed by Vite. The development server forwards the paper library and comparison requests to the API. Select two or three papers and choose **Compare papers**. Change the selection to clear the matrix and start another comparison.
+Open the local URL printed by Vite. The development server forwards the paper library and comparison requests to the API. Select two or three papers and choose **Compare papers**. Select a supported claim to inspect its canonical excerpts, paper version, and PDF page. Each source link opens the pinned PDF in a new tab. Use Escape or Close to return to the claim. Follow a synthesis link to jump to its supporting matrix cell. Changing the selection clears the comparison.
 
 Run the browser checks with the complete three-paper fixture API running on port 8000. Playwright starts a separate frontend on port 5174.
 

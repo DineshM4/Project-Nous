@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +22,8 @@ def test_library_and_health_are_offline(comparison_index_dir):
     assert library.headers["X-Nous-Mode"] == library.json()["mode"] == "fixture"
     manifest = fixture("sources/manifest")
     assert library.json()["papers"] == [
-        {"paper_version_id": p["paper_version_id"], "title": p["attribution"]["title"]} for p in manifest["papers"]
+        {"paper_version_id": p["paper_version_id"], "title": p["attribution"]["title"],
+         "source_path": p["pdf"]["path"], "page_count": p["pdf"]["pin"]["page_count"]} for p in manifest["papers"]
     ]
 
 
@@ -98,3 +100,13 @@ def test_field_guide_selections_use_canonical_evidence(comparison_index_dir, sel
             assert record["source_link"].startswith("tests/fixtures/corpus/synthetic.pdf#page=")
             if cell["dimension_id"] == "retrieval_unit":
                 assert "retrieves one passage" in record["excerpt"]
+
+
+def test_source_links_serve_only_pinned_fixture_pdfs():
+    client = TestClient(create_app())
+    for paper in fixture("sources/manifest")["papers"]:
+        pdf = paper["pdf"]
+        response = client.get("/" + pdf["path"])
+        assert response.status_code == 200 and response.headers["content-type"] == "application/pdf"
+        assert sha256(response.content).hexdigest() == pdf["pin"]["sha256"]
+    assert client.get("/tests/fixtures/comparisons/sources/manifest.json").status_code == 404

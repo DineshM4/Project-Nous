@@ -9,7 +9,11 @@ export const dimensions = {
 export type Dimension = keyof typeof dimensions
 export const dimensionIds = Object.keys(dimensions) as Dimension[]
 
-const paper = z.object({ paper_version_id: z.string(), title: z.string() })
+const paper = z.object({
+  paper_version_id: z.string(), title: z.string(),
+  source_path: z.string().regex(/^tests\/fixtures\/(?:[\w-]+\/)*[\w-]+\.pdf$/),
+  page_count: z.number().int().positive(),
+})
 export type Paper = z.infer<typeof paper>
 const library = z.object({ mode: z.literal('fixture'), papers: z.array(paper).min(2) })
 const cell = z.object({
@@ -18,7 +22,14 @@ const cell = z.object({
   z.object({ status: z.literal('supported'), claim: z.string().min(1), evidence_ids: z.array(z.string()).min(1) }),
   z.object({ status: z.literal('insufficient_evidence'), reason: z.string().min(1) }),
 ]))
+const evidence = z.object({
+  block_id: z.string().min(1), paper_version_id: z.string(), excerpt: z.string().min(1),
+  locator: z.object({ kind: z.literal('pdf_page'), value: z.number().int().positive() }),
+  source_link: z.string(),
+})
 const matrix = z.object({
+  evidence: z.array(evidence),
+  synthesis: z.array(z.object({ claim: z.string().min(1), cell_ids: z.array(z.string()).min(1) })).nullish(),
   schema_version: z.literal(1), error: z.never().optional(), paper_version_ids: z.array(z.string()), cells: z.array(cell),
 })
 export type Matrix = z.infer<typeof matrix>
@@ -54,7 +65,26 @@ export async function loadPapers(signal: AbortSignal) {
   return result.data.papers
 }
 
-export async function compare(ids: string[], signal: AbortSignal) {
+function verifyReferences(data: Matrix, papers: Paper[]) {
+  const cells = new Map(data.cells.map(cell => [cell.cell_id, cell]))
+  const sources = new Map(data.evidence.map(record => [record.block_id, record]))
+  const validSources = data.evidence.every(record => {
+    const paper = papers.find(p => p.paper_version_id === record.paper_version_id)
+    return paper && record.locator.value <= paper.page_count
+      && record.source_link === paper.source_path + '#page=' + record.locator.value
+  })
+  const validCells = data.cells.every(cell => cell.status !== 'supported' ||
+    cell.evidence_ids.every(ref => sources.get(ref)?.paper_version_id === cell.paper_version_id))
+  const validSynthesis = data.synthesis?.every(claim =>
+    claim.cell_ids.every(id => cells.get(id)?.status === 'supported')) ?? true
+  if (cells.size !== data.cells.length || sources.size !== data.evidence.length ||
+      !validSources || !validCells || !validSynthesis) {
+    throw new Error('The comparison contains an invalid evidence or synthesis reference.')
+  }
+}
+
+export async function compare(papers: Paper[], signal: AbortSignal) {
+  const ids = papers.map(p => p.paper_version_id)
   const result = matrix.safeParse(await json('/comparisons', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ paper_version_ids: ids }),
@@ -64,7 +94,10 @@ export async function compare(ids: string[], signal: AbortSignal) {
     const pairs = new Set(data.cells.map(c => JSON.stringify([c.paper_version_id, c.dimension_id])))
     if (data.paper_version_ids.length === ids.length && ids.every(id => data.paper_version_ids.includes(id))
       && data.cells.length === ids.length * dimensionIds.length
-      && ids.every(id => dimensionIds.every(dim => pairs.has(JSON.stringify([id, dim]))))) return data
+      && ids.every(id => dimensionIds.every(dim => pairs.has(JSON.stringify([id, dim]))))) {
+      verifyReferences(data, papers)
+      return data
+    }
   }
   throw new Error('The response did not contain a complete matrix for the selected papers.')
 }

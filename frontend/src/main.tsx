@@ -1,34 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { compare, dimensionIds, dimensions, loadPapers, type Matrix, type Paper } from './api'
+import { ComparisonMatrix, paperTitle } from './ComparisonMatrix'
 import './style.css'
 
 type Result = { kind: 'idle' | 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; matrix: Matrix }
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : 'The service could not be reached.'
-}
-
-function title(paper: Paper) {
-  return paper.title.replace(/ \(synthetic fixture, v1\)$/, '')
-}
-
-function MatrixTable({ matrix, papers }: { matrix: Matrix; papers: Paper[] }) {
-  return <div className="table-scroll" role="region" aria-label="Comparison matrix" tabIndex={0}>
-    <table>
-      <caption className="sr-only">Retrieval methods by dimension and selected paper</caption>
-      <thead><tr><th scope="col">Dimension</th>{papers.map(p =>
-        <th scope="col" key={p.paper_version_id}>{title(p)}</th>)}</tr></thead>
-      <tbody>{dimensionIds.map(dim => <tr key={dim}>
-        <th scope="row">{dimensions[dim][0]}</th>
-        {papers.map(p => {
-          const cell = matrix.cells.find(c => c.dimension_id === dim && c.paper_version_id === p.paper_version_id)!
-          return <td key={p.paper_version_id}>{cell.status === 'supported' ? cell.claim :
-            <><strong className="missing">Insufficient evidence</strong>{cell.reason}</>}</td>
-        })}
-      </tr>)}</tbody>
-    </table>
-  </div>
 }
 
 function App() {
@@ -55,13 +34,15 @@ function App() {
     setSelected(ids => ids.includes(id) ? ids.filter(i => i !== id) : [...ids, id])
   }
 
+  const selectedPapers = selected.map(id => papers.find(p => p.paper_version_id === id)!)
+
   async function run() {
     current.current?.abort()
     const request = new AbortController()
     current.current = request
     setResult({ kind: 'loading' })
     try {
-      const matrix = await compare(selected, request.signal)
+      const matrix = await compare(selectedPapers, request.signal)
       if (!request.signal.aborted) setResult({ kind: 'ready', matrix })
     } catch (error) {
       if (!request.signal.aborted) setResult({ kind: 'error', message: message(error) })
@@ -85,7 +66,7 @@ function App() {
               <input type="checkbox" checked={selected.includes(p.paper_version_id)}
                 disabled={!selected.includes(p.paper_version_id) && selected.length >= 3}
                 onChange={() => toggle(p.paper_version_id)} />
-              <span>{title(p)}<small>{p.paper_version_id}</small></span>
+              <span>{paperTitle(p)}<small>{p.paper_version_id}</small></span>
             </label>)}
           </fieldset>}
           <div className="selection-count" aria-live="polite">{selected.length} selected</div>
@@ -96,8 +77,8 @@ function App() {
         <section className="results" aria-labelledby="results">
           <h2 id="results">Comparison matrix</h2>
           {result.kind === 'ready' ? <>
-            <p className="hint" role="status">{result.matrix.paper_version_ids.length} papers · 4 dimensions</p>
-            <MatrixTable matrix={result.matrix} papers={selected.map(id => papers.find(p => p.paper_version_id === id)!)} />
+            <p className="hint" role="status">{result.matrix.paper_version_ids.length} papers · 4 dimensions. Select a claim to inspect its evidence.</p>
+            <ComparisonMatrix matrix={result.matrix} papers={selectedPapers} />
           </> : result.kind === 'error' ?
             <div className="error" role="alert"><h3>Comparison unavailable</h3><p>{result.message}</p></div> :
             result.kind === 'loading' ? <p className="notice" role="status">Comparing the selected papers…</p> :

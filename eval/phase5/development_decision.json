@@ -1,0 +1,380 @@
+{
+  "version": 1,
+  "split": "development",
+  "source_labels": "AI-assisted development evidence v3",
+  "selection_rule": "Carry forward the Phase 2 primary measure: count distinct tasks with every gold group in the packed context. At equal top-five cross-paper coverage and zero paper failures, one more complete task is the smallest gain that justifies an additional retrieval component. Break completeness ties on total supplied groups, then prefer the simpler mode. This development rule was fixed before final outputs.",
+  "selected_mode": "dense",
+  "generation_baseline": "lexical",
+  "final_retrieval_modes": [
+    "lexical",
+    "dense",
+    "hybrid"
+  ],
+  "comparison_design": "Run the same ten final cases under lexical and dense with identical generation model, schema, instructions, paper order and budgets. Score all 16 held-out retrieval tasks in all three modes.",
+  "fixed_settings": {
+    "command": "retrieval",
+    "split": "dev",
+    "modes": [
+      "lexical",
+      "dense",
+      "hybrid"
+    ],
+    "case_ids": [
+      "development-01",
+      "development-02",
+      "development-03",
+      "development-04",
+      "development-05",
+      "development-06",
+      "development-07",
+      "development-08",
+      "development-09",
+      "development-10"
+    ],
+    "retrieval_split_sha256": "153bdf0e7f2b211e603f1cadcc93f63139b45ab63448a0eae2ec7470e1b3a77d",
+    "cases_sha256": "d72c1eb09b3a6ceb418ee6e3c8ad333fe796f16ca235234b811373276187ac42",
+    "labels_sha256": "8279544ebff0d3656c8d3bb8d3701d8c43a09d615197d88e4315af8111d5955c",
+    "rubric_sha256": "493cd26cca80c8c0317fb2235ab0489f2f6c88aa5e3cf44fee5da446c809dd18",
+    "label_source": "provisional development v3",
+    "corpus_sha256": "ffb706ded411e5a896929b71d5a66c8043c797d9a77114fe57a3d075dbd4a02c",
+    "index_sha256": "e3af6590e24b5cb9a487de3a0ebb69bb6dbcd14e225a7e7eeb612be6c1b5ed53",
+    "blocks_sha256": "b95224910de15bd91580b020074faa770de25ee952cc80fbae0203cec948eb4d",
+    "embedding": {
+      "encoder": "gemini",
+      "model": "gemini-embedding-001",
+      "width": 768,
+      "normalization": "l2-float32",
+      "document_task": "RETRIEVAL_DOCUMENT",
+      "query_task": "RETRIEVAL_QUERY",
+      "query_version": 1,
+      "queries": [
+        {
+          "id": "retrieval_timing",
+          "text": "When does retrieval occur during training or inference?",
+          "sha256": "5e766db63f54aef05157200ea5c0f618b346dc8a930cfd23bd51905095021856"
+        },
+        {
+          "id": "retrieval_unit",
+          "text": "What units of text does the method retrieve?",
+          "sha256": "246dc75ead37abaea578380edca7ea541a3b1be51933e7b9d7fee5f99289af64"
+        },
+        {
+          "id": "evidence_use",
+          "text": "How does the generator incorporate retrieved evidence?",
+          "sha256": "5ba9060146c96261a1aeceb54ca64db813a68d3c4a9c34edb345b9bba15e658a"
+        },
+        {
+          "id": "training_requirements",
+          "text": "Which components are trained and what supervision is used?",
+          "sha256": "dbbfec53b6cfc45900546e964c97f406c8b7f4807e4ab113d7cf8ee558dd29b7"
+        }
+      ]
+    },
+    "top_k": 5,
+    "rrf_depth": 10,
+    "rrf_constant": 60,
+    "paper_limit": 3200,
+    "request_limit": 16384,
+    "count_rule": "utf8-bytes-v1",
+    "output_limit": 1600,
+    "model": "gemini-3.5-flash-lite",
+    "prompt_sha256": "e3da56fd68b8e49745b9d343f44487951507ac219ed133cc60532679a8038c0f",
+    "schema_sha256": "3afad810cf22aeeb3635726d2b4aac1c82f7ae95aef37d6a4ec281e4b4409165",
+    "scoring_sha256": "2a59dd10397082a05f80eb1bb923208e0615917be7c8768bc07e8c336bbbe88c",
+    "query_sha256": "2d7934bec3163b09f6fa45648dd1c11e375db5abab63ce3e2da4282a7902c452",
+    "implementation_sha256": {
+      "eval/run.py": "f5f333e6d9105d0ba975431ea777aae700de4212ef3555544af4d982d8ca5129",
+      "eval/score_context.py": "658882e059e2847a9dca2a32791f1be58a6aa6ac60b48d723cb42784431fb56c",
+      "backend/comparison.py": "5eba80d7b73df85d62b5cf3c8e33f55a7b1064760d23547a20ccfd788a285bd7",
+      "backend/retrieval.py": "3c8bf93a5d9604c9c58104b0a9760c542551c45c72cc04ae02ca523c5338c83d",
+      "backend/context.py": "796111bd458361501d7975418a5c912380019e34b126760ff5ddb8fa23b929e7",
+      "backend/generation.py": "0247486877082fc0678f4bdad165b8c16dd3c2bd3e7e2af267769edc80f76503",
+      "backend/evidence.py": "292bbcaea0cbe835032b0f9779bb5ba072985d8cf5cabf23089992c33b4f67c2"
+    },
+    "sample_plan_sha256": null
+  },
+  "primary_index_open_ms": 9.846291970461607,
+  "development_cases": 10,
+  "results": {
+    "lexical": {
+      "distinct_tasks": 16,
+      "answerability_counts": {
+        "present": 16
+      },
+      "evidence_recall_at_5": {
+        "numerator": 19,
+        "denominator": 22,
+        "value": 0.8636363636363636
+      },
+      "ranked_groups_retained": {
+        "numerator": 11,
+        "denominator": 19,
+        "value": 0.5789473684210527
+      },
+      "complete_supplied_tasks": {
+        "numerator": 8,
+        "denominator": 16,
+        "value": 0.5
+      },
+      "cross_paper_coverage_at_5": {
+        "numerator": 40,
+        "denominator": 40,
+        "value": 1.0
+      },
+      "paper_failure_rate": {
+        "numerator": 0,
+        "denominator": 4,
+        "value": 0.0
+      },
+      "supplied_groups": 12,
+      "packing_ms": {
+        "count": 8,
+        "min": 0.5459999665617943,
+        "median": 0.604292144998908,
+        "max": 0.802499707788229
+      },
+      "per_paper": {
+        "2112.04426v3": {
+          "complete_tasks": 2,
+          "incomplete_dimensions": [
+            "retrieval_timing",
+            "training_requirements"
+          ],
+          "supplied_bytes": 3124
+        },
+        "2310.11511v1": {
+          "complete_tasks": 3,
+          "incomplete_dimensions": [
+            "training_requirements"
+          ],
+          "supplied_bytes": 3031
+        },
+        "2403.14403v2": {
+          "complete_tasks": 2,
+          "incomplete_dimensions": [
+            "retrieval_timing",
+            "training_requirements"
+          ],
+          "supplied_bytes": 3165
+        },
+        "2511.05385v2": {
+          "complete_tasks": 1,
+          "incomplete_dimensions": [
+            "retrieval_timing",
+            "retrieval_unit",
+            "evidence_use"
+          ],
+          "supplied_bytes": 3051
+        }
+      }
+    },
+    "dense": {
+      "distinct_tasks": 16,
+      "answerability_counts": {
+        "present": 16
+      },
+      "evidence_recall_at_5": {
+        "numerator": 17,
+        "denominator": 22,
+        "value": 0.7727272727272727
+      },
+      "ranked_groups_retained": {
+        "numerator": 14,
+        "denominator": 17,
+        "value": 0.8235294117647058
+      },
+      "complete_supplied_tasks": {
+        "numerator": 12,
+        "denominator": 16,
+        "value": 0.75
+      },
+      "cross_paper_coverage_at_5": {
+        "numerator": 40,
+        "denominator": 40,
+        "value": 1.0
+      },
+      "paper_failure_rate": {
+        "numerator": 0,
+        "denominator": 4,
+        "value": 0.0
+      },
+      "supplied_groups": 15,
+      "packing_ms": {
+        "count": 8,
+        "min": 0.21979119628667831,
+        "median": 0.24500046856701374,
+        "max": 0.2869577147066593
+      },
+      "per_paper": {
+        "2112.04426v3": {
+          "complete_tasks": 3,
+          "incomplete_dimensions": [
+            "training_requirements"
+          ],
+          "supplied_bytes": 2730
+        },
+        "2310.11511v1": {
+          "complete_tasks": 4,
+          "incomplete_dimensions": [],
+          "supplied_bytes": 3027
+        },
+        "2403.14403v2": {
+          "complete_tasks": 3,
+          "incomplete_dimensions": [
+            "retrieval_timing"
+          ],
+          "supplied_bytes": 2786
+        },
+        "2511.05385v2": {
+          "complete_tasks": 2,
+          "incomplete_dimensions": [
+            "retrieval_timing",
+            "evidence_use"
+          ],
+          "supplied_bytes": 3067
+        }
+      }
+    },
+    "hybrid": {
+      "distinct_tasks": 16,
+      "answerability_counts": {
+        "present": 16
+      },
+      "evidence_recall_at_5": {
+        "numerator": 19,
+        "denominator": 22,
+        "value": 0.8636363636363636
+      },
+      "ranked_groups_retained": {
+        "numerator": 15,
+        "denominator": 19,
+        "value": 0.7894736842105263
+      },
+      "complete_supplied_tasks": {
+        "numerator": 11,
+        "denominator": 16,
+        "value": 0.6875
+      },
+      "cross_paper_coverage_at_5": {
+        "numerator": 40,
+        "denominator": 40,
+        "value": 1.0
+      },
+      "paper_failure_rate": {
+        "numerator": 0,
+        "denominator": 4,
+        "value": 0.0
+      },
+      "supplied_groups": 15,
+      "packing_ms": {
+        "count": 8,
+        "min": 0.5990001372992992,
+        "median": 0.6821455899626017,
+        "max": 0.9614997543394566
+      },
+      "per_paper": {
+        "2112.04426v3": {
+          "complete_tasks": 3,
+          "incomplete_dimensions": [
+            "training_requirements"
+          ],
+          "supplied_bytes": 2730
+        },
+        "2310.11511v1": {
+          "complete_tasks": 3,
+          "incomplete_dimensions": [
+            "training_requirements"
+          ],
+          "supplied_bytes": 3031
+        },
+        "2403.14403v2": {
+          "complete_tasks": 3,
+          "incomplete_dimensions": [
+            "retrieval_timing"
+          ],
+          "supplied_bytes": 3137
+        },
+        "2511.05385v2": {
+          "complete_tasks": 2,
+          "incomplete_dimensions": [
+            "retrieval_timing",
+            "evidence_use"
+          ],
+          "supplied_bytes": 3161
+        }
+      }
+    }
+  },
+  "retrieval_provider_calls": 0,
+  "incremental_provider_cost_usd": 0,
+  "cost_scope": "Precomputed query and document embeddings. Local packing timings exclude index open, one-time indexing, generation and human review.",
+  "limitations": [
+    "Four development papers, all 16 tasks source-present. Abstention quality and generated claim support are unmeasured here.",
+    "RETRO supervision is present in the PDF but neither labeled page-four alternative appears in the approved index. Dense also loses a required span for the separate retrofit-weights group during packing.",
+    "40 comparison/dimension instances reuse 16 distinct retrieval tasks. Local stage timings are descriptive."
+  ],
+  "review_sampling": {
+    "seed": "nous-phase5-paired-v1",
+    "method": "Per comparison size, select up to eight cells, round-robin across nonempty answerability strata (present, absent, unresolved). Within each stratum, cycle the four fixed dimensions, taking the lowest SHA-256 of seed|case_id|paper_version_id|dimension_id in each dimension. Select one pair and one triple for synthesis by lowest hash of seed|case_id. Review every synthesis claim and its linked evidence on both variants. Record empty strata and actual judgments.",
+    "counts_per_variant": [
+      {
+        "comparison_size": 2,
+        "answerability": "present",
+        "eligible": 45,
+        "selected": 5
+      },
+      {
+        "comparison_size": 2,
+        "answerability": "absent",
+        "eligible": 3,
+        "selected": 3
+      },
+      {
+        "comparison_size": 2,
+        "answerability": "unresolved",
+        "eligible": 0,
+        "selected": 0
+      },
+      {
+        "comparison_size": 3,
+        "answerability": "present",
+        "eligible": 45,
+        "selected": 5
+      },
+      {
+        "comparison_size": 3,
+        "answerability": "absent",
+        "eligible": 3,
+        "selected": 3
+      },
+      {
+        "comparison_size": 3,
+        "answerability": "unresolved",
+        "eligible": 0,
+        "selected": 0
+      }
+    ],
+    "synthesis_case_ids": [
+      "final-04",
+      "final-10"
+    ]
+  },
+  "freeze": {
+    "source_label_provenance": "Owner authorized AI source review in place of human source-label adjudication. Each judgment was made against a pinned PDF after choosing the retriever and before any final runs. Independent human verification of these source labels was not performed.",
+    "private_source_labels": "work/phase5-review/final-source-ai.json",
+    "private_sample": "work/phase5-review/final-sample.json",
+    "source_worksheet_sha256": "7a53f62bb1415b1b4371fe0da6e02b508ebe52d415644e009680af3e864dcb34",
+    "sample_sha256": "29a8629a65fea6a0ca70bb9087e018fd26ce7c423ce2a4851a3e7411a22c3723",
+    "config_files": [
+      "final_retrieval.json",
+      "final_comparison.json"
+    ],
+    "status": "Prepared before final retrieval or generation. No final measurements in this record."
+  },
+  "reproduction": {
+    "development": "python -m eval.run retrieval --split dev --bundle work/phase2-release --modes lexical,dense,hybrid --top-k 5 --out work/eval-dev-new",
+    "repeat": "Use a fresh output directory and reverse the mode order. Compare per-mode summaries, rankings, packed spans and task scores. Elapsed times vary.",
+    "trace_check": "Primary and reverse-order runs returned identical rankings, supplied span traces and deterministic scores across all 48 paper/dimension/mode observations."
+  },
+  "sample_generator_sha256": "d2af8e030d815ea9b7e42b734687ccd752e57136721a690959bcd4a21bc260aa"
+}

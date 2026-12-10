@@ -4,7 +4,7 @@ Offline example with an existing three-paper synthetic comparison index:
     python -m eval.run comparison --split fixture --bundle work/fixture-index --out work/check
 
 For dev, --bundle defaults to work/phase2-release. --labels accepts a completed
-source worksheet; dev defaults to the versioned, provisional Phase 2 labels.
+source worksheet; dev defaults to the versioned, provisional development labels.
 For final, supply --labels, --sample-plan and --freeze. Add --prepare-freeze
 to write the configuration without running it; omit it to verify and execute.
 Use a new output directory for each run. A partial records.jsonl retains
@@ -89,8 +89,8 @@ def dataset(args, index):
             raise ValueError("development pilot refers to a different release")
         sheet = cases.source_worksheet(side, split, corpus, rubric, pilot)
         for row in sheet["tasks"]:
-            row.update(answerability="present", reviewer=pilot["reviewer"], pages_examined="Phase 2 source ranges",
-                       rationale="Provisional Phase 2 development labels")
+            row.update(answerability="present", reviewer=pilot["reviewer"], pages_examined="Versioned development source ranges",
+                       rationale=f"Provisional development labels v{pilot['version']}")
     else:
         raise ValueError("final evaluation requires adjudicated source labels")
     labels = scoring.reviewed_tasks(sheet, papers, rubric)
@@ -255,7 +255,7 @@ def main(argv=None):
             "command": args.command, "split": args.split, "modes": modes, "case_ids": [c.case_id for c in selected],
             "retrieval_split_sha256": digest(split), "cases_sha256": digest([c.model_dump() for c in selected]),
             "labels_sha256": digest(sheet), "rubric_sha256": digest(sheet["rubric"]),
-            "label_source": "worksheet" if args.labels else ("synthetic" if fixture else "Phase 2 provisional"),
+            "label_source": "worksheet" if args.labels else ("synthetic" if fixture else f"provisional development v{sheet['suggestions_version']}"),
             "corpus_sha256": indexing.checksum(corpus_path), "index_sha256": digest(index.metadata),
             "blocks_sha256": index.metadata["blocks_sha256"], "embedding": index.metadata["embedding"],
             "top_k": retrieval.MAX_HITS, "rrf_depth": retrieval.RRF_DEPTH, "rrf_constant": retrieval.RRF_CONSTANT,

@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "reviewer": "Codex development review of pinned sources and release passages",
+  "version": 3,
+  "reviewer": "Codex development source review; v3 adds the RETRO supervision requirement from the pre-benchmark calibration",
   "matching": "Within one pinned paper, a locator is physical PDF page:native text block. Each group requires every locator in one alternative. All matches use whole approved canonical blocks covering the labeled source span. The unit of recall is an evidence group. Required raw character ranges are half-open and paper-specific.",
   "blocks_sha256": "b95224910de15bd91580b020074faa770de25ee952cc80fbae0203cec948eb4d",
   "papers": {
@@ -8,7 +8,7 @@
       "retrieval_timing": {"precomputed training neighbours and online lookup": [["4:16"]]},
       "retrieval_unit": {"neighbour chunk and continuation": [["4:14"]]},
       "evidence_use": {"encoded neighbours enter cross-attention": [["5:2"], ["6:26"]]},
-      "training_requirements": {"retrofit freezes base and trains added layers": [["13:7", "13:8"]]}
+      "training_requirements": {"retrofit freezes base and trains added layers": [["13:7", "13:8"]], "autoregressive token prediction conditioned on preceding text and retrieved neighbours": [["4:1"], ["4:12"]]}
     },
     "2310.11511v1": {
       "retrieval_timing": {"decide before each new segment": [["4:8"]]},
@@ -33,6 +33,8 @@
     "2112.04426v3": {
       "13:7": [0, 93],
       "13:8": [0, 634],
+      "4:1": [63, 198],
+      "4:12": [111, 334],
       "4:14": [0, 522],
       "4:16": [0, 778],
       "5:2": [0, 792],

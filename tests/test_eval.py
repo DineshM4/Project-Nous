@@ -102,3 +102,47 @@ def test_source_review_cli_keeps_suggestions_separate_and_preserves_edits(tmp_pa
     result = subprocess.run(command, cwd=cases.DATA.parent, capture_output=True, text=True)
     assert result.returncode != 0 and "worksheet already exists" in result.stderr
     assert path.read_text() == "review in progress"
+
+
+@pytest.mark.parametrize("mutation, message", [
+    ("paper", "unexpected, stale or duplicate"),
+    ("pin", "unexpected, stale or duplicate"),
+    ("duplicate", "unexpected, stale or duplicate"),
+    ("pending", "documented verdict"),
+    ("absence_with_spans", "only for present"),
+    ("empty_alternative", "empty evidence alternative"),
+    ("bad_range", "invalid raw source span"),
+    ("missing_task", "every selected paper"),
+])
+def test_reviewed_worksheet_cannot_silently_change_denominators(mutation, message):
+    from eval.scoring import reviewed_tasks
+
+    corpus = cases.CorpusManifest.model_validate(read("../corpus/manifest.json"))
+    split = read("retrieval_split.json")
+    rubric = read("review_rubric.json")
+    papers = [p for p in corpus.papers if p.paper_version_id in split["development"]]
+    sheet = cases.source_worksheet("development", split, corpus, rubric)
+    for row in sheet["tasks"]:
+        row.update(answerability="unresolved", reviewer="test reviewer",
+                   pages_examined="1–4", rationale="fixture ambiguity")
+    row = sheet["tasks"][0]
+    row.update(answerability="present", evidence_groups={"fact": [[{"page_block": "1:0", "range": [0, 1]}]]})
+    assert len(reviewed_tasks(sheet, papers, rubric)) == 16
+    if mutation == "paper":
+        row["paper_version_id"] = split["final"][0]
+    elif mutation == "pin":
+        row["pdf_sha256"] = "0" * 64
+    elif mutation == "duplicate":
+        sheet["tasks"].append(row)
+    elif mutation == "pending":
+        row["answerability"] = None
+    elif mutation == "absence_with_spans":
+        row["answerability"] = "absent"
+    elif mutation == "empty_alternative":
+        row["evidence_groups"]["fact"] = [[]]
+    elif mutation == "bad_range":
+        row["evidence_groups"]["fact"][0][0]["range"] = [3, 3]
+    else:
+        sheet["tasks"].pop()
+    with pytest.raises(ValueError, match=message):
+        reviewed_tasks(sheet, papers, rubric)

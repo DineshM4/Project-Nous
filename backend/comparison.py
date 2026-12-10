@@ -52,7 +52,14 @@ def compare(index: Index, request: ComparisonInput, *, provider: GenerationProvi
         packed = context.assemble(index, request.paper_version_ids)
     except UnknownPaper:
         return ErrorEnvelope(schema_version=1, error=ComparisonError(code="invalid_request", request_id=request_id))
-    generation = GenerationRequest(INSTRUCTIONS, packed["context"], generation_schema())
+    return compare_packed(index, request, packed["context"], provider=provider, request_id=request_id,
+                          started=started)
+
+
+def compare_packed(index: Index, request: ComparisonInput, supplied_context: str, *,
+                   provider: GenerationProvider, request_id: str, started: float) -> ComparisonResponse:
+    """Use one packing pass for both the evaluator trace and the actual provider request."""
+    generation = GenerationRequest(INSTRUCTIONS, supplied_context, generation_schema())
     # Reserve output before dispatch and count all model-facing input, including schema and instructions.
     serialized = context.serialize([generation.system_instruction, generation.context, generation.schema])
     try:

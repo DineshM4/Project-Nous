@@ -68,3 +68,11 @@ def test_error_trace_preserves_unknown_usage(sample, code):
     report = smoke.live_sample(index, blocks, failed, "test-run")
     assert report["status"] == code and report["provider_calls"] == 1
     assert report["reported_usage"] is None and "cells" not in report
+
+
+
+def test_live_check_rejects_different_source_manifest_before_credentials(tmp_path):
+    (tmp_path / "corpus").mkdir()
+    (tmp_path / "corpus/manifest.json").write_text("{}")
+    with pytest.raises(ValueError, match="corpus manifest differs"):
+        smoke.main(["live-check", "--data-root", str(tmp_path)])

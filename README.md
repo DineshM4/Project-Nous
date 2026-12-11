@@ -91,8 +91,20 @@ For frontend development with hot reload, keep the API on port 8000 and run `npm
 
 Dense remains the default retriever. On four held-out papers it supplied all labeled evidence for 9 of 15 answerable tasks, tied with hybrid and ahead of lexical at 7/15. All three modes found 13 of 20 gold groups in the top five. The full normalized extraction contained all 20, and the approved release index contained a labeled alternative for 13.
 
-**Live generation is blocked for release.** Only 3 of 20 Gemini comparisons produced valid matrices (2/10 lexical, 1/10 dense). All eight three-paper attempts failed. Thirteen invalid outputs reported 1,581–1,584 candidate tokens under a 1,600-token cap. Four provider failures had unknown usage. The records do not establish the underlying causes.
+**The frozen benchmark blocked live release at commit `614165f`.** Only 3 of 20 Gemini comparisons produced valid matrices (2/10 lexical, 1/10 dense). All eight three-paper attempts failed. Thirteen invalid outputs reported 1,581–1,584 candidate tokens under a 1,600-token cap. Four provider failures had unknown usage. The records do not establish the underlying causes.
 
 The paired sample contained 16 cell positions per variant. Twelve per variant were lost to request errors. One shared case yielded all six graded claims. Five had full citation support, one was partially supported, and both variants answered one of six source-absent positions with a valid abstention. Both selected synthesis cases failed under both modes. Source labels and claim judgments were AI-reviewed. [Measured results, grading verdicts and open blocker](eval/phase5/final_results.json) · [Development selection and sampling design](eval/phase5/development_decision.json)
 
 With the original private artifacts, `python -m eval.verify_final --work /path/to/work` checks the frozen configurations, scores and sampled claim coverage offline.
+
+### Live generation repair
+
+Gemini returned `MAX_TOKENS` when the original three-paper development request ran out of its 1,600-token allowance. The service now reserves up to 3,200 output tokens and asks for one short answer per dimension. It still checks the serialized SDK request plus the output reserve against the 16,384-unit limit and makes one attempt per comparison. Diagnostics retain the finish category or HTTP status when available. The public error envelope carries the request ID.
+
+The repaired dense configuration returned complete eight- and twelve-cell matrices on the development pair and triple and on two previously failing, exposed benchmark cases. All 45 citation references across the four repaired responses resolved to supplied same-paper evidence. The original four generic provider failures did not recur and lack enough diagnostic data for attribution. These are live repair checks; the original benchmark scores remain the held-out measurement. [Before/after results](eval/phase5/generation_repair.json)
+
+With the original pinned PDFs, verified release bundles, and approved Free-project key, run the two development comparisons from the phase checkout. If the private data is in another checkout, pass its repository root with `--data-root`.
+
+```sh
+uv run --locked --group test python -m backend.smoke live-check --data-root /path/to/Project-Nous
+```

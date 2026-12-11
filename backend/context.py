@@ -14,7 +14,8 @@ from .retrieval import MAX_HITS, MODES, inspect
 COUNT_RULE = "utf8-bytes-v1"
 PAPER_LIMIT = 3200
 REQUEST_LIMIT = 16384
-OUTPUT_LIMIT = 1600
+# A complete twelve-cell matrix repeats canonical citation IDs in its JSON.
+OUTPUT_LIMIT = 3200
 # Development run: dense supplied complete labeled evidence for 12 of 16 tasks.
 DEFAULT_MODE = "dense"
 

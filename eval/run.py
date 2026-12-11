@@ -125,6 +125,7 @@ def compare_case(index, case, mode, provider, labels):
         try:
             reply = provider(request)
         except generation.GenerationFailure as error:
+            record["failure_detail"] = error.detail
             record["usage"] = error.usage or None
             raise
         finally:
@@ -141,6 +142,8 @@ def compare_case(index, case, mode, provider, labels):
                                            request_id=request_id, started=started)
         record["status"] = result.error.code if isinstance(result, ErrorEnvelope) else "success"
         record["response"] = result.model_dump(mode="json")
+        if record["status"] == "invalid_model_output" and "raw_output" in record:
+            record["failure_detail"] = "matrix_validation"
     except (ValueError, KeyError, sqlite3.Error, OSError) as error:
         record.update(status="local_failure", error_type=type(error).__name__, response={})
     times["total"] = (monotonic() - started) * 1000

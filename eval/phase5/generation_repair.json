@@ -1,0 +1,146 @@
+{
+  "baseline_commit": "614165f7bc595b191b4a2d703bae6e06bf032fcf",
+  "model": "gemini-3.5-flash-lite",
+  "mode": "dense",
+  "type": "paired development checks and post-exposure regression",
+  "baseline": "Original generation code with redacted finish/HTTP diagnostics; unchanged original prompt, schema and 1,600-token allocation.",
+  "after": "One short answer per dimension, minimal sufficient citations, one optional synthesis and 3,200 output tokens. Same schema, index, validation, timeout, 16,384 combined budget and one provider attempt.",
+  "index_blocks_sha256": "b95224910de15bd91580b020074faa770de25ee952cc80fbae0203cec948eb4d",
+  "raw_trace_sha256": "e99a6013c61edc334f7d3706543c9082cf4debfe39362b69fc820a624ee936c5",
+  "offline_wire_checks": {
+    "two_paper_requests": 84,
+    "three_paper_requests": 168,
+    "max_wire_bytes_two": 9495,
+    "max_wire_bytes_three": 12692,
+    "minimum_remaining_after_output_reservation": 492
+  },
+  "live_attempts": [
+    {
+      "variant": "before",
+      "case": "development-01",
+      "started_at": "2026-12-11T00:49:02.709894+00:00",
+      "paper_count": 2,
+      "outcome": "success",
+      "failure_detail": null,
+      "cells": 8,
+      "supported_cells": 8,
+      "valid_citations": 9,
+      "synthesis_claims": 1,
+      "elapsed_ms": 3540,
+      "usage": {
+        "candidates_token_count": 1571,
+        "prompt_token_count": 1835,
+        "total_token_count": 3406
+      }
+    },
+    {
+      "variant": "before",
+      "case": "development-07",
+      "started_at": "2026-12-11T00:49:10.256224+00:00",
+      "paper_count": 3,
+      "outcome": "invalid_model_output",
+      "failure_detail": "max_tokens",
+      "cells": 0,
+      "supported_cells": 0,
+      "valid_citations": 0,
+      "synthesis_claims": 0,
+      "elapsed_ms": 3516,
+      "usage": {
+        "candidates_token_count": 1583,
+        "prompt_token_count": 2663,
+        "total_token_count": 4246
+      }
+    },
+    {
+      "variant": "before",
+      "case": "final-04",
+      "started_at": "2026-12-11T00:49:17.777671+00:00",
+      "paper_count": 2,
+      "outcome": "success",
+      "failure_detail": null,
+      "cells": 8,
+      "supported_cells": 7,
+      "valid_citations": 8,
+      "synthesis_claims": 1,
+      "elapsed_ms": 4071,
+      "usage": {
+        "candidates_token_count": 1414,
+        "prompt_token_count": 1867,
+        "total_token_count": 3281
+      }
+    },
+    {
+      "variant": "after",
+      "case": "development-01",
+      "started_at": "2026-12-11T00:49:25.851112+00:00",
+      "paper_count": 2,
+      "outcome": "success",
+      "failure_detail": null,
+      "cells": 8,
+      "supported_cells": 8,
+      "valid_citations": 9,
+      "synthesis_claims": 1,
+      "elapsed_ms": 3391,
+      "usage": {
+        "candidates_token_count": 1425,
+        "prompt_token_count": 1845,
+        "total_token_count": 3270
+      }
+    },
+    {
+      "variant": "after",
+      "case": "development-07",
+      "started_at": "2026-12-11T00:49:33.247212+00:00",
+      "paper_count": 3,
+      "outcome": "success",
+      "failure_detail": null,
+      "cells": 12,
+      "supported_cells": 12,
+      "valid_citations": 15,
+      "synthesis_claims": 1,
+      "elapsed_ms": 5225,
+      "usage": {
+        "candidates_token_count": 2192,
+        "prompt_token_count": 2673,
+        "total_token_count": 4865
+      }
+    },
+    {
+      "variant": "after",
+      "case": "final-04",
+      "started_at": "2026-12-11T00:49:42.476558+00:00",
+      "paper_count": 2,
+      "outcome": "success",
+      "failure_detail": null,
+      "cells": 8,
+      "supported_cells": 7,
+      "valid_citations": 10,
+      "synthesis_claims": 1,
+      "elapsed_ms": 4900,
+      "usage": {
+        "candidates_token_count": 1589,
+        "prompt_token_count": 1877,
+        "total_token_count": 3466
+      }
+    },
+    {
+      "variant": "after",
+      "case": "final-10",
+      "started_at": "2026-12-11T00:49:51.381884+00:00",
+      "paper_count": 3,
+      "outcome": "success",
+      "failure_detail": null,
+      "cells": 12,
+      "supported_cells": 11,
+      "valid_citations": 11,
+      "synthesis_claims": 1,
+      "elapsed_ms": 4210,
+      "usage": {
+        "candidates_token_count": 1984,
+        "prompt_token_count": 2720,
+        "total_token_count": 4704
+      }
+    }
+  ],
+  "limitations": "Previously exposed final cases measure regression only. The four original generic provider errors had no retained status or body. That error class did not recur in these seven calls. Its original cause cannot be assigned."
+}

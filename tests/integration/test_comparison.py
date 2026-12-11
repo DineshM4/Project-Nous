@@ -144,3 +144,53 @@ def test_provider_schema_describes_only_generated_fields():
     assert all(s["additionalProperties"] is False for s in states)
     for keyword in ("discriminator", "oneOf", "const", "minLength", "pattern"):
         assert f'"{keyword}":' not in json.dumps(schema)
+
+
+@pytest.mark.parametrize("size", [2, 3])
+def test_wire_budget_and_canonical_citations_for_supported_sizes(comparison_index, size):
+    from backend.app import fixture_provider
+
+    papers = list(fixture("complete")["paper_version_ids"])
+    if size == 3:
+        papers.append(fixture("field-guide-cells")[0]["paper_version_id"])
+    selection = ComparisonInput(paper_version_ids=papers)
+    replay = fixture_provider("complete")
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        wire = json.loads(request.content)
+        reserve = wire["generationConfig"]["maxOutputTokens"]
+        assert reserve == context.OUTPUT_LIMIT == 3200
+        assert len(request.content) + reserve <= context.REQUEST_LIMIT
+        supplied = wire["contents"][0]["parts"][0]["text"]
+        reply = replay(generation.GenerationRequest("", supplied, {}))
+        return httpx2.Response(200, json=response_body(reply.text))
+
+    result = run_mock(comparison_index, selection, handler)
+    assert len(requests) == 1 and len(result.cells) == size * 4
+    owners = {e.block_id: e.paper_version_id for e in result.evidence}
+    assert all(owners[ref] == c.paper_version_id for c in result.cells
+               if c.status == "supported" for ref in c.evidence_ids)
+
+
+@pytest.mark.parametrize("http_status,body,detail", [
+    (200, response_body("truncated", "MAX_TOKENS"), "max_tokens"),
+    (200, response_body("{}", "CONTINUATION"), "incomplete_finish"),
+    (200, response_body("invalid JSON"), "matrix_validation"),
+    (400, {}, "http_400"), (503, {}, "http_503"),
+])
+def test_live_diagnostic_is_redacted_and_does_not_change_public_error(
+    comparison_index, selection, caplog, http_status, body, detail
+):
+    calls = []
+    def handler(request):
+        calls.append(request)
+        payload = body if http_status == 200 else {"error": {"code": http_status, "message": KEY}}
+        return httpx2.Response(http_status, json=payload)
+
+    caplog.set_level(logging.INFO, logger=comparison.__name__)
+    result = run_mock(comparison_index, selection, handler)
+    assert len(calls) == 1 and isinstance(result, ErrorEnvelope)
+    assert set(result.error.model_dump()) == {"code", "request_id"}
+    assert f"detail={detail} " in caplog.text and KEY not in caplog.text

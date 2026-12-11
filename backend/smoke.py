@@ -1,4 +1,4 @@
-"""Developer walkthrough for the offline fixtures and one approved live comparison."""
+"""Offline fixture walkthrough and bounded live checks on approved development papers."""
 
 import argparse
 import getpass
@@ -74,10 +74,10 @@ def walkthrough(index):
             "invalid_citation": invalid.model_dump(mode="json"), "provider_error": failed.model_dump(mode="json")}
 
 
-def _credential():
+def _credential(message="One Gemini generation request using approved RETRO and Self-RAG passages."):
     if not sys.stdin.isatty():
         raise ValueError("run live mode in an interactive Terminal")
-    print("One Gemini generation request using approved RETRO and Self-RAG passages.")
+    print(message)
     if input("Confirm the key belongs to a Free project with no linked billing account. Type FREE: ").strip() != "FREE":
         raise ValueError("Free project confirmation required")
     with warnings.catch_warnings():
@@ -88,17 +88,18 @@ def _credential():
     return key
 
 
-def live_sample(index, approved, provider, request_id):
+def live_sample(index, approved, provider, request_id, *, selection=None):
+    selection = selection or LIVE_SELECTION
     started = monotonic()
     report = {"mode": "live", "request_id": request_id, "started_at": datetime.now(UTC).isoformat(),
               "model": MODEL, "prompt_version": PROMPT_VERSION, "retrieval_mode": context.DEFAULT_MODE,
-              "paper_version_ids": LIVE_SELECTION.paper_version_ids, "timeout_ms": TIMEOUT_MS,
+              "paper_version_ids": selection.paper_version_ids, "timeout_ms": TIMEOUT_MS,
               "output_token_limit": context.OUTPUT_LIMIT, "provider_calls": 0, "reported_usage": None}
     def audited(request):
         if report["provider_calls"]:
             raise ValueError("live sample already submitted")
         papers = json.loads(request.context)["papers"]
-        if [p["paper_version_id"] for p in papers] != LIVE_SELECTION.paper_version_ids:
+        if [p["paper_version_id"] for p in papers] != selection.paper_version_ids:
             raise ValueError("unexpected live selection")
         supplied = []
         for paper in papers:
@@ -116,13 +117,14 @@ def live_sample(index, approved, provider, request_id):
         try:
             reply = provider(request)
         except GenerationFailure as failure:
+            report["failure_detail"] = failure.detail
             report["reported_usage"] = failure.usage or None
             raise
         report["reported_usage"] = reply.usage or None
         return reply
 
     try:
-        result = compare(index, LIVE_SELECTION, provider=audited, request_id=request_id)
+        result = compare(index, selection, provider=audited, request_id=request_id)
     except Exception:
         # Preserve the dispatch count on local failures without persisting exception text.
         report["status"] = "local_failure"
@@ -131,6 +133,8 @@ def live_sample(index, approved, provider, request_id):
         report["elapsed_ms"] = round((monotonic() - started) * 1000)
     if isinstance(result, ErrorEnvelope):
         report["status"] = result.error.code
+        if result.error.code == "invalid_model_output" and "failure_detail" not in report:
+            report["failure_detail"] = "matrix_validation"
     else:
         report["status"] = "success"
         report["cells"] = [
@@ -144,7 +148,8 @@ def live_sample(index, approved, provider, request_id):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["fixture", "live"])
+    parser.add_argument("mode", choices=["fixture", "live", "live-check"])
+    parser.add_argument("--data-root", type=Path, default=indexing.ROOT, help="checkout containing pinned PDFs and work bundles")
     args = parser.parse_args(argv)
     if args.mode == "fixture":
         with TemporaryDirectory() as tmp:
@@ -157,27 +162,36 @@ def main(argv=None):
         return 0
 
     # Never print provider body text or SDK diagnostics in the credential-bearing CLI.
+    if (args.data_root / "corpus/manifest.json").read_bytes() != (indexing.ROOT / "corpus/manifest.json").read_bytes():
+        raise ValueError("data-root corpus manifest differs from this checkout")
     logging.disable(logging.CRITICAL)
-    work = indexing.ROOT / "work"
-    release = verify_bundle(work / "phase1-release", root=indexing.ROOT, release=True)
+    work = args.data_root / "work"
+    release = verify_bundle(work / "phase1-release", root=args.data_root, release=True)
     checked = json.loads(release["report.json"])
     blocks = map(json.loads, release["blocks.jsonl"].splitlines())
     approved = {block["block_id"]: block for block in blocks}
     with indexing.open_index(work / "phase2-release", expected_encoder="gemini") as index:
         if any(index.metadata[k] != checked[k] for k in ("manifest_sha256", "blocks_sha256")):
             raise ValueError("release index does not match verified corpus")
-        key = _credential()
-        request_id = uuid4().hex
+        selections = [LIVE_SELECTION]
         folder = work / "phase3-smoke"
+        if args.mode == "live-check":
+            selections.append(ComparisonInput(paper_version_ids=[*LIVE_SELECTION.paper_version_ids, "2403.14403v2"]))
+            folder = work / "generation-check"
+        key = _credential(f"{len(selections)} sequential Gemini request(s) using approved development passages.")
         folder.mkdir(exist_ok=True)
-        path = folder / f"{request_id}.json"
-        with path.open("x") as output:
-            with gemini_provider(key) as provider:
-                report = live_sample(index, approved, provider, request_id)
-            json.dump(report, output, indent=2)
-            output.write("\n")
-    print(f"Live result: {report['status']}. Redacted trace: {path}")
-    return 0 if report["status"] == "success" else 1
+        ok = True
+        with gemini_provider(key) as provider:
+            for selection in selections:
+                request_id = uuid4().hex
+                path = folder / f"{request_id}.json"
+                with path.open("x") as output:
+                    report = live_sample(index, approved, provider, request_id, selection=selection)
+                    json.dump(report, output, indent=2)
+                    output.write("\n")
+                ok = ok and report["status"] == "success"
+                print(f"{len(selection.paper_version_ids)} papers: {report['status']}. Redacted trace: {path}")
+        return 0 if ok else 1
 
 
 if __name__ == "__main__":

@@ -86,3 +86,13 @@ npm --prefix frontend test
 ```
 
 For frontend development with hot reload, keep the API on port 8000 and run `npm --prefix frontend run dev` in a second terminal. Open the URL printed by Vite.
+
+## Held-out benchmark and live release blocker
+
+Dense remains the default retriever. On four held-out papers it supplied all labeled evidence for 9 of 15 answerable tasks, tied with hybrid and ahead of lexical at 7/15. All three modes found 13 of 20 gold groups in the top five. The full normalized extraction contained all 20, and the approved release index contained a labeled alternative for 13.
+
+**Live generation is blocked for release.** Only 3 of 20 Gemini comparisons produced valid matrices (2/10 lexical, 1/10 dense). All eight three-paper attempts failed. Thirteen invalid outputs reported 1,581–1,584 candidate tokens under a 1,600-token cap. Four provider failures had unknown usage. The records do not establish the underlying causes.
+
+The paired sample contained 16 cell positions per variant. Twelve per variant were lost to request errors. One shared case yielded all six graded claims. Five had full citation support, one was partially supported, and both variants answered one of six source-absent positions with a valid abstention. Both selected synthesis cases failed under both modes. Source labels and claim judgments were AI-reviewed. [Measured results, grading verdicts and open blocker](eval/phase5/final_results.json) · [Development selection and sampling design](eval/phase5/development_decision.json)
+
+With the original private artifacts, `python -m eval.verify_final --work /path/to/work` checks the frozen configurations, scores and sampled claim coverage offline.

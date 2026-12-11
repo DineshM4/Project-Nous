@@ -1,0 +1,521 @@
+{
+  "experiment": "Phase 5 frozen held-out evaluation",
+  "freeze_commit": "ef65eeafb91ae9ff4d1b1b43859ea4a024294a99",
+  "release_decision": {
+    "retrieval_default": "dense",
+    "live_generation": "blocked",
+    "reason": "Three of twenty attempts produced a valid matrix. No three-paper attempt succeeded.",
+    "blocker": {
+      "status": "open",
+      "title": "Seventeen of twenty generator attempts returned no valid comparison",
+      "evidence": "All eight three-paper trials failed. Thirteen invalid outputs returned no model body and reported 1,581–1,584 candidate tokens; four provider errors lacked usage.",
+      "diagnosis": "The original traces omit finish reasons. Output exhaustion is suspected but unconfirmed.",
+      "closure": "Capture redacted failure and finish reasons, diagnose both failure classes on development traffic, and demonstrate valid two- and three-paper comparisons under citation and request-budget checks. Label any post-exposure final runs as regression evidence."
+    }
+  },
+  "tasks": {
+    "development": 16,
+    "final": 16,
+    "papers_per_split": 4,
+    "shared_papers": [],
+    "shared_retrieval_tasks": 0,
+    "final_cases": 10,
+    "pairs": 6,
+    "triples": 4
+  },
+  "review": {
+    "source_labels": "Codex AI, owner-approved",
+    "claim_reviewer": "Codex AI, owner-approved, variant names hidden in the claim packet",
+    "rubric_version": 1,
+    "eligible_cells_per_mode": 96,
+    "selected_cells_per_mode": 16,
+    "synthesis_cases_per_mode": 2,
+    "source_answerability": {
+      "present": 15,
+      "absent": 1
+    },
+    "counts_by_stratum_per_mode": [
+      {
+        "comparison_size": 2,
+        "answerability": "present",
+        "eligible": 45,
+        "selected": 5
+      },
+      {
+        "comparison_size": 2,
+        "answerability": "absent",
+        "eligible": 3,
+        "selected": 3
+      },
+      {
+        "comparison_size": 2,
+        "answerability": "unresolved",
+        "eligible": 0,
+        "selected": 0
+      },
+      {
+        "comparison_size": 3,
+        "answerability": "present",
+        "eligible": 45,
+        "selected": 5
+      },
+      {
+        "comparison_size": 3,
+        "answerability": "absent",
+        "eligible": 3,
+        "selected": 3
+      },
+      {
+        "comparison_size": 3,
+        "answerability": "unresolved",
+        "eligible": 0,
+        "selected": 0
+      }
+    ],
+    "scope": "Each emitted sampled cell contained one claim. All material parts had to be supported for a full verdict. Sampled synthesis requires evidence behind linked cells. Error cases are incomplete. Descriptive responsiveness is additional to factual support.",
+    "claim_verdicts": [
+      {
+        "case": "final-05",
+        "mode": "lexical",
+        "kind": "cell",
+        "identity": "2611.01910v1/retrieval_timing",
+        "support": "full",
+        "answers_question": true,
+        "reason": "The two cited passages establish frontier-by-frontier traversal and both stopping conditions."
+      },
+      {
+        "case": "final-05",
+        "mode": "lexical",
+        "kind": "cell",
+        "identity": "2607.04008v1/retrieval_timing",
+        "support": "full",
+        "answers_question": false,
+        "reason": "The passage supports processing within the candidate set. The claim does not identify when retrieval happens relative to generating an answer."
+      },
+      {
+        "case": "final-05",
+        "mode": "lexical",
+        "kind": "cell",
+        "identity": "2611.01910v1/retrieval_unit",
+        "support": "full",
+        "answers_question": true,
+        "reason": "The cited source explicitly represents each explored passage using its content and descriptors."
+      },
+      {
+        "case": "final-05",
+        "mode": "dense",
+        "kind": "cell",
+        "identity": "2611.01910v1/retrieval_unit",
+        "support": "full",
+        "answers_question": true,
+        "reason": "The cited source describes passages as nodes containing content and descriptors and explains frontier assessment."
+      },
+      {
+        "case": "final-05",
+        "mode": "dense",
+        "kind": "cell",
+        "identity": "2611.01910v1/retrieval_timing",
+        "support": "insufficient_or_partial",
+        "answers_question": true,
+        "reason": "The passages support adaptive, bounded traversal from seed passages. They do not establish that the seed passages themselves are connected, as the answer describes them."
+      },
+      {
+        "case": "final-05",
+        "mode": "dense",
+        "kind": "cell",
+        "identity": "2607.04008v1/retrieval_timing",
+        "support": "full",
+        "answers_question": false,
+        "reason": "The candidate-pool claim is supported. Saying retrieval occurs during pipeline execution does not specify the query-time retrieval step before answer generation."
+      }
+    ]
+  },
+  "retrieval": {
+    "completed_at": "2026-12-10T18:48:55.642889+00:00",
+    "index_open_ms": 16.170541755855083,
+    "modes": {
+      "lexical": {
+        "distinct_tasks": 16,
+        "answerability_counts": {
+          "present": 15,
+          "absent": 1
+        },
+        "evidence_recall_at_5": {
+          "numerator": 13,
+          "denominator": 20,
+          "value": 0.65
+        },
+        "ranked_groups_retained": {
+          "numerator": 10,
+          "denominator": 13,
+          "value": 0.7692307692307693
+        },
+        "complete_supplied_tasks": {
+          "numerator": 7,
+          "denominator": 15,
+          "value": 0.4666666666666667
+        },
+        "cross_paper_coverage_at_5": {
+          "numerator": 13,
+          "denominator": 37,
+          "value": 0.35135135135135137
+        },
+        "paper_failure_rate": {
+          "numerator": 0,
+          "denominator": 4,
+          "value": 0.0
+        },
+        "packing_ms": {
+          "n": 4,
+          "min": 0.5711670964956284,
+          "median": 0.5970625206828117,
+          "max": 1.0387077927589417
+        },
+        "groups_supplied_any_dimension": 11,
+        "groups_indexed": 13,
+        "complete_tasks_by_paper": {
+          "2512.19134v2": 3,
+          "2607.04008v1": 1,
+          "2609.05152v2": 2,
+          "2611.01910v1": 1
+        }
+      },
+      "dense": {
+        "distinct_tasks": 16,
+        "answerability_counts": {
+          "present": 15,
+          "absent": 1
+        },
+        "evidence_recall_at_5": {
+          "numerator": 13,
+          "denominator": 20,
+          "value": 0.65
+        },
+        "ranked_groups_retained": {
+          "numerator": 12,
+          "denominator": 13,
+          "value": 0.9230769230769231
+        },
+        "complete_supplied_tasks": {
+          "numerator": 9,
+          "denominator": 15,
+          "value": 0.6
+        },
+        "cross_paper_coverage_at_5": {
+          "numerator": 13,
+          "denominator": 37,
+          "value": 0.35135135135135137
+        },
+        "paper_failure_rate": {
+          "numerator": 0,
+          "denominator": 4,
+          "value": 0.0
+        },
+        "packing_ms": {
+          "n": 4,
+          "min": 0.22954121232032776,
+          "median": 0.23699970915913582,
+          "max": 0.2838331274688244
+        },
+        "groups_supplied_any_dimension": 13,
+        "groups_indexed": 13,
+        "complete_tasks_by_paper": {
+          "2512.19134v2": 3,
+          "2607.04008v1": 3,
+          "2609.05152v2": 2,
+          "2611.01910v1": 1
+        }
+      },
+      "hybrid": {
+        "distinct_tasks": 16,
+        "answerability_counts": {
+          "present": 15,
+          "absent": 1
+        },
+        "evidence_recall_at_5": {
+          "numerator": 13,
+          "denominator": 20,
+          "value": 0.65
+        },
+        "ranked_groups_retained": {
+          "numerator": 13,
+          "denominator": 13,
+          "value": 1.0
+        },
+        "complete_supplied_tasks": {
+          "numerator": 9,
+          "denominator": 15,
+          "value": 0.6
+        },
+        "cross_paper_coverage_at_5": {
+          "numerator": 13,
+          "denominator": 37,
+          "value": 0.35135135135135137
+        },
+        "paper_failure_rate": {
+          "numerator": 0,
+          "denominator": 4,
+          "value": 0.0
+        },
+        "packing_ms": {
+          "n": 4,
+          "min": 0.62962481752038,
+          "median": 0.6375000812113285,
+          "max": 0.6737918592989445
+        },
+        "groups_supplied_any_dimension": 13,
+        "groups_indexed": 13,
+        "complete_tasks_by_paper": {
+          "2512.19134v2": 3,
+          "2607.04008v1": 3,
+          "2609.05152v2": 2,
+          "2611.01910v1": 1
+        }
+      }
+    },
+    "groups_in_full_normalized_extraction": 20
+  },
+  "generation": {
+    "completed_at": "2026-12-10T18:50:53.092168+00:00",
+    "index_open_ms": 11.660624761134386,
+    "modes": {
+      "lexical": {
+        "failure_rate": {
+          "numerator": 8,
+          "denominator": 10,
+          "value": 0.8
+        },
+        "status_counts": {
+          "provider_failure": 2,
+          "invalid_model_output": 6,
+          "success": 2
+        },
+        "cell_outcomes": {
+          "present/request_error": 75,
+          "absent/request_error": 5,
+          "present/supported": 15,
+          "absent/insufficient_evidence": 1
+        },
+        "correct_abstention": {
+          "numerator": 1,
+          "denominator": 6,
+          "value": 0.16666666666666666
+        },
+        "citation_validity": {
+          "numerator": 21,
+          "denominator": 21,
+          "value": 1.0
+        },
+        "zero_reference_outputs": 0,
+        "unmeasurable_reference_counts": 8,
+        "provider_calls": 10,
+        "calls_without_reported_usage": 2,
+        "reported_tokens": {
+          "candidates_token_count": 12545,
+          "prompt_token_count": 19573,
+          "total_token_count": 32118
+        },
+        "elapsed_ms": {
+          "count": 10,
+          "median": 3713.1329169496894,
+          "min": 717.4317920580506,
+          "max": 9240.98754208535
+        },
+        "reviewed_sample": {
+          "selected_cells": 16,
+          "eligible_answerable_cells": 10,
+          "claims_reviewed": 3,
+          "claim_verdicts": {
+            "full": 3
+          },
+          "fully_supported_answerable_cells": 3,
+          "fully_supported_and_directly_responsive": 2,
+          "cells_lost_to_request_errors": 12,
+          "sampled_answerable_abstentions": 0,
+          "synthesis_comparisons_selected": 2,
+          "synthesis_comparisons_failed": 2,
+          "synthesis_claims_reviewed": 0,
+          "reviewed_cases": [
+            "final-05"
+          ]
+        },
+        "successes_by_size": {
+          "2": {
+            "attempts": 6,
+            "successes": 2
+          },
+          "3": {
+            "attempts": 4,
+            "successes": 0
+          }
+        },
+        "stages_ms": {
+          "packing": {
+            "n": 10,
+            "min": 2.377917058765888,
+            "median": 9.233666816726327,
+            "max": 13.364417012780905
+          },
+          "generation": {
+            "n": 10,
+            "min": 705.7360829785466,
+            "median": 3699.2785630282015,
+            "max": 9228.037999942899
+          },
+          "preflight_and_validation": {
+            "n": 10,
+            "min": 0.5709580145776272,
+            "median": 2.4834368377923965,
+            "max": 5.180208012461662
+          }
+        },
+        "successful_total_ms": {
+          "n": 2,
+          "min": 6102.027290966362,
+          "median": 7671.507416525856,
+          "max": 9240.98754208535
+        },
+        "paid_equivalent_known_usage_usd": 0.0372344
+      },
+      "dense": {
+        "failure_rate": {
+          "numerator": 9,
+          "denominator": 10,
+          "value": 0.9
+        },
+        "status_counts": {
+          "invalid_model_output": 7,
+          "provider_failure": 2,
+          "success": 1
+        },
+        "cell_outcomes": {
+          "present/request_error": 83,
+          "absent/request_error": 5,
+          "present/supported": 7,
+          "absent/insufficient_evidence": 1
+        },
+        "correct_abstention": {
+          "numerator": 1,
+          "denominator": 6,
+          "value": 0.16666666666666666
+        },
+        "citation_validity": {
+          "numerator": 9,
+          "denominator": 9,
+          "value": 1.0
+        },
+        "zero_reference_outputs": 0,
+        "unmeasurable_reference_counts": 9,
+        "provider_calls": 10,
+        "calls_without_reported_usage": 2,
+        "reported_tokens": {
+          "candidates_token_count": 12533,
+          "prompt_token_count": 18549,
+          "total_token_count": 31082
+        },
+        "elapsed_ms": {
+          "count": 10,
+          "median": 3676.7450207844377,
+          "min": 823.6042084172368,
+          "max": 11404.429417103529
+        },
+        "reviewed_sample": {
+          "selected_cells": 16,
+          "eligible_answerable_cells": 10,
+          "claims_reviewed": 3,
+          "claim_verdicts": {
+            "insufficient_or_partial": 1,
+            "full": 2
+          },
+          "fully_supported_answerable_cells": 2,
+          "fully_supported_and_directly_responsive": 1,
+          "cells_lost_to_request_errors": 12,
+          "sampled_answerable_abstentions": 0,
+          "synthesis_comparisons_selected": 2,
+          "synthesis_comparisons_failed": 2,
+          "synthesis_claims_reviewed": 0,
+          "reviewed_cases": [
+            "final-05"
+          ]
+        },
+        "successes_by_size": {
+          "2": {
+            "attempts": 6,
+            "successes": 1
+          },
+          "3": {
+            "attempts": 4,
+            "successes": 0
+          }
+        },
+        "stages_ms": {
+          "packing": {
+            "n": 10,
+            "min": 1.7164158634841442,
+            "median": 3.7288335151970387,
+            "max": 5.266374908387661
+          },
+          "generation": {
+            "n": 10,
+            "min": 817.2818748280406,
+            "median": 3669.6876876521856,
+            "max": 11401.192542165518
+          },
+          "preflight_and_validation": {
+            "n": 10,
+            "min": 1.168833114206791,
+            "median": 2.5863333139568567,
+            "max": 3.6676665768027306
+          }
+        },
+        "successful_total_ms": {
+          "n": 1,
+          "min": 4147.948625031859,
+          "median": 4147.948625031859,
+          "max": 4147.948625031859
+        },
+        "paid_equivalent_known_usage_usd": 0.0368972
+      }
+    },
+    "invalid_output_candidate_tokens": {
+      "n": 13,
+      "min": 1581,
+      "median": 1584,
+      "max": 1584
+    },
+    "invalid_outputs_without_returned_body": 13,
+    "first_attempt_ms": 1087.9890420474112,
+    "subsequent_attempt_ms": {
+      "n": 19,
+      "min": 717.4317920580506,
+      "median": 3686.0325830057263,
+      "max": 11404.429417103529
+    }
+  },
+  "raw_artifact_sha256": {
+    "retrieval": {
+      "config.json": "1deefe213f348a92d7a0c8601badfe96b8c22bac4bdb57c4fb180c93eb2cdfc8",
+      "summary.json": "e56654d6fac537bb86ee688d2c8896bbcb1d7d3f6d52e101144d94475a25f8db",
+      "records.jsonl": "6975246858fd76321444c89e6cf097f6c4d8a4d056f1829abe9a88736d1b6ddd"
+    },
+    "comparison": {
+      "config.json": "51e650201b9e14aedd8cd3dcad3c16bc6f531bde9299423532907ae206f0ce77",
+      "summary.json": "cf5669d13f3ad4f5fbfebe51a082e3eac792eb600ca9a15b8af86563d623659e",
+      "records.jsonl": "207137aae858d59cc469cb70c27d7cba880e26bdb80f89cef94af68b011a535a"
+    }
+  },
+  "cost": {
+    "price_date": "2026-12-10",
+    "tier": "Gemini API Free, billing unlinked",
+    "source": "https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite",
+    "actual_estimated_usd": 0,
+    "actual_estimated_usd_per_success": 0,
+    "indexing": "Reused 57 cached document vectors and four cached query vectors. No embedding calls in this experiment. Historical release-index token usage was not measured here.",
+    "standard_paid_usd_per_million_input_tokens": 0.3,
+    "standard_paid_usd_per_million_output_tokens": 2.5,
+    "known_usage_tokens": 63200,
+    "paid_equivalent_known_usage_usd": 0.07413159999999999,
+    "attempts_without_usage": 4,
+    "paid_equivalent_scope": "Illustrative standard-tier price for reported text tokens only. Four failed attempts have unknown usage."
+  }
+}

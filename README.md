@@ -174,3 +174,25 @@ uv run --locked python -m backend.retrieval search --bundle work/phase-b/papers-
 Omit the document filter to search the corpus, or repeat `--document-id` to restrict eligible hits before top-k. BM25 term frequencies for each passage are scored against the same corpus-wide FTS5 index. Filtering changes the eligible list while document frequencies and average passage length remain corpus-wide. Scores use negated SQLite BM25, with higher values ranked first and passage ID breaking ties. Query terms are literal and OR-combined. A punctuation-only or unmatched query returns an empty list. Blank queries and unknown document filters produce an error.
 
 Each hit includes its dataset, original document ID, stable passage ID, text hash, attribution and source locator. SciFact title and abstract offsets are half-open Unicode character ranges in the joined text. For PDFs, raw spans and the one-based page refer to the pinned PDF revision. Rebuilding into the same directory verifies the existing snapshot. Use a new directory for changed inputs.
+
+## Phase C · Search API and context decisions
+
+Start the local search service from the repository root with either Phase B bundle present. The comparison fixture retains its own entry point, `backend.app:app`.
+
+```sh
+uv run --locked uvicorn backend.search:app --host 127.0.0.1 --port 8000
+```
+
+`GET /healthz` lists verified aliases and their immutable bundle IDs. `scifact` maps to `work/phase-b/scifact-lex` and `papers-local` to `work/phase-b/papers-lex`. Use `GET /healthz?bundle_id=scifact` to check one alias. Startup verifies each bundle independently. A changed or unavailable snapshot returns 503 for that alias. Restart after publishing a verified replacement.
+
+```sh
+curl -sS http://127.0.0.1:8000/healthz
+for budget in 1600 3200; do
+  curl -sS http://127.0.0.1:8000/search -H 'Content-Type: application/json' \
+    -d "{\"bundle_id\":\"scifact\",\"query\":\"cell growth\",\"k\":5,\"context_bytes\":$budget}"
+done
+```
+
+`POST /search` accepts a registered alias and a query of 1–1,024 characters. Optional settings are `mode` (lexical), `document_ids` (1–100 IDs), `k` (1–50, default 10) and `context_bytes` (13–32,768, default 3,200). An unknown alias, invalid filter, unavailable search mode or invalid budget returns 422. Match the response's `request_id` or `error.request_id` to the server-generated `X-Request-ID` header.
+
+Compare the two ordered `results` lists and the corresponding `context.decisions`. The packer considers whole passages by rank, skips duplicates and continues after a passage exceeds the cap. Each decision includes bytes before selection, the trial envelope size (null for duplicates), and the supplied half-open character span when selected. The exact UTF-8 byte count applies to the decoded `context.serialized` string, including the JSON envelope, escaping and separators. `supplied_ids` lists passages in that envelope. Generation and citation checks are marked `not_run`. Retrieval time includes the lexical query and canonical lookup. Packing time covers selection and context serialization. Both exclude HTTP transport.

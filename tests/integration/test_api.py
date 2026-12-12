@@ -110,3 +110,89 @@ def test_source_links_serve_only_pinned_fixture_pdfs():
         assert response.status_code == 200 and response.headers["content-type"] == "application/pdf"
         assert sha256(response.content).hexdigest() == pdf["pin"]["sha256"]
     assert client.get("/tests/fixtures/comparisons/sources/manifest.json").status_code == 404
+
+
+@pytest.fixture
+def lexical_bundle(comparison_index_dir, tmp_path):
+    from backend.lexical_index import build_pdf_lexical
+
+    target = tmp_path / "lexical"
+    build_pdf_lexical(comparison_index_dir.parent / "corpus", target,
+                      fixture_manifest=FIXTURES / "sources/manifest.json")
+    return target
+
+
+def test_search_same_ranking_two_budgets(lexical_bundle, monkeypatch):
+    from backend import search
+    from backend.lexical_index import open_lexical
+    from backend.retrieval import search as rank
+
+    body = {"bundle_id": "demo", "query": "  retrieval inference  ", "k": 5}
+    with open_lexical(lexical_bundle) as index:
+        expected = rank(index, body["query"], top_k=5)
+    with TestClient(search.create_app({"demo": lexical_bundle})) as client:
+        monkeypatch.setattr(search, "open_lexical", lambda *_: pytest.fail("reverified on request"))
+        health = client.get("/healthz?bundle_id=demo")
+        assert health.json()["bundles"] == {"demo": expected["bundle_id"]}
+        wide = client.post("/search", json={**body, "context_bytes": 32768})
+        assert wide.status_code == 200
+        full = wide.json()
+        assert wide.headers["X-Request-ID"] == full["request_id"]
+        assert full["config"]["query"] == "retrieval inference"
+        assert full["config"]["mode"] == "lexical"
+        assert full["bundle_id"] == expected["bundle_id"]
+        assert full["generation"] == full["citation_validation"] == "not_run"
+        assert full["retrieval_ms"] >= 0 and full["packing_ms"] >= 0
+        assert [(h["passage_id"], h["score"]) for h in full["results"]] == [
+            (h["passage_id"], h["score"]) for h in expected["results"]]
+        assert len(full["results"]) >= 2
+        assert full["context"]["supplied_ids"] == [h["passage_id"] for h in full["results"]]
+        cap = full["context"]["decisions"][0]["trial_bytes"]
+        tight = client.post("/search", json={**body, "context_bytes": cap}).json()
+        assert tight["request_id"] != full["request_id"]
+        assert tight["results"] == full["results"]
+        trace = tight["context"]
+        assert trace["supplied_ids"] == [full["results"][0]["passage_id"]]
+        assert trace["used_bytes"] == len(trace["serialized"].encode()) == cap
+        assert trace["decisions"][1]["decision"] == "over_budget"
+        assert trace["decisions"][1]["trial_bytes"] > cap
+        assert json.loads(trace["serialized"])["blocks"][0]["text"] == full["results"][0]["text"]
+
+
+def test_search_worker_connections_filters_and_empty_results(lexical_bundle):
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.search import create_app as search_app
+
+    with TestClient(search_app({"demo": lexical_bundle})) as client:
+        body = {"bundle_id": "demo", "query": "inference", "document_ids": ["synthetic-alpha-v1"]}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(lambda _: client.post("/search", json=body), range(8)))
+        assert all(r.status_code == 200 for r in responses)
+        assert len({r.headers["X-Request-ID"] for r in responses}) == 8
+        for r in responses:
+            data = r.json()
+            assert data["config"]["context_bytes"] == 3200 and data["config"]["k"] == 10
+            assert {h["document_id"] for h in data["results"]} == {"synthetic-alpha-v1"}
+        assert client.post("/search", json={**body, "document_ids": ["missing"]}).status_code == 422
+        empty = client.post("/search", json={**body, "query": "zzzxnohits"}).json()
+        assert empty["results"] == empty["context"]["decisions"] == []
+        small = client.post("/search", json={**body, "context_bytes": 13}).json()
+        assert small["results"] and small["context"]["supplied_ids"] == []
+
+
+def test_search_corrupt_or_changed_snapshot_fails_closed(lexical_bundle, tmp_path):
+    import shutil
+    from backend.search import create_app as search_app
+
+    damaged = tmp_path / "corrupt"
+    shutil.copytree(lexical_bundle, damaged)
+    (damaged / "index.sqlite").write_bytes(b"corrupt")
+    with TestClient(search_app({"ok": lexical_bundle, "bad": damaged})) as client:
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/healthz?bundle_id=bad").status_code == 503
+        (lexical_bundle / "bundle.json").write_text("{}")
+        assert client.get("/healthz").status_code == 503
+        for alias in ("bad", "ok"):
+            r = client.post("/search", json={"bundle_id": alias, "query": "example"})
+            assert r.status_code == 503 and str(tmp_path) not in r.text
+            assert r.json()["error"]["request_id"] == r.headers["X-Request-ID"]

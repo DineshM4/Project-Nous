@@ -53,3 +53,32 @@ def test_missing_frontend_build_preserves_fixture_api(comparison_index_dir, tmp_
     assert client.get("/").status_code == 503
     assert client.get("/healthz").status_code == 200
     assert client.get("/papers").json()["mode"] == "fixture"
+
+
+@pytest.mark.parametrize(("updates", "code"), [
+    ({"query": "  "}, "invalid_request"),
+    ({"query": "a" * 1025}, "invalid_request"),
+    ({"document_ids": []}, "invalid_request"),
+    ({"document_ids": ["d"] * 101}, "invalid_request"),
+    ({"bundle_id": "../papers"}, "invalid_request"),
+    ({"bundle_id": "unknown"}, "unknown_bundle"),
+    ({"k": True}, "invalid_request"),
+    ({"k": 51}, "invalid_request"),
+    ({"context_bytes": 12}, "invalid_request"),
+    ({"context_bytes": 32769}, "invalid_request"),
+    ({"context_bytes": "3200"}, "invalid_request"),
+    ({"mode": "hybrid"}, "unsupported_backend"),
+    ({"dense_backend": "qdrant"}, "unsupported_backend"),
+    ({"path": "/tmp/secret"}, "invalid_request"),
+])
+def test_invalid_search_configuration(updates, code):
+    from backend.search import create_app as search_app
+
+    with TestClient(search_app({})) as client:
+        response = client.post("/search", json={"query": "test", "bundle_id": "test", **updates},
+                               headers={"X-Request-ID": "caller"})
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["request_id"] == response.headers["X-Request-ID"] != "caller"
+    assert error["code"] == code
+    assert "/tmp/secret" not in response.text

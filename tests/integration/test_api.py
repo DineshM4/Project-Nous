@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 
 from backend.app import FIXTURES, create_app
 from backend.generation import GenerationFailure, GenerationReply
+from backend.indexing import ROOT, build_index
+from ingestion.cli import build_bundle
 
 
 def fixture(name):
@@ -65,6 +67,36 @@ def test_failure_after_success_returns_only_error(comparison_index_dir, code, st
     assert failure.json() == {"schema_version": 1, "error": {
         "code": code, "request_id": failure.headers["X-Request-ID"],
     }}
+
+
+@pytest.mark.parametrize("size", [2, 3])
+def test_fixture_index_must_match_source_metadata(tmp_path, size):
+    manifest = fixture("sources/manifest")
+    manifest["papers"] = manifest["papers"][:size]
+    selection = {"paper_version_ids": [p["paper_version_id"] for p in manifest["papers"]]}
+
+    def build(name):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(manifest))
+        corpus = tmp_path / f"{name}-corpus"
+        build_bundle(path, corpus, root=ROOT)
+        build_index(corpus / "blocks.jsonl", tmp_path / name, "fixture", fixture_manifest=path)
+        return tmp_path / name
+
+    client = TestClient(create_app(index_dir=build("matching")))
+    assert client.get("/healthz").status_code == 200
+    assert len(client.get("/papers").json()["papers"]) == size
+    assert len(client.post("/comparisons", json=selection).json()["cells"]) == 4 * size
+
+    # The bundle is internally consistent and the paper IDs have not changed.
+    manifest["papers"][0]["attribution"]["title"] = "Different source title"
+    client = TestClient(create_app(index_dir=build("stale"), provider=lambda _: pytest.fail("provider called")))
+    for route in ("/healthz", "/papers", "/comparisons"):
+        response = client.post(route, json=selection) if route == "/comparisons" else client.get(route)
+        assert response.status_code == 503
+        assert response.json() == {"schema_version": 1, "error": {
+            "code": "service_unavailable", "request_id": response.headers["X-Request-ID"],
+        }}
 
 
 def test_corrupt_index_fails_health_before_provider(comparison_index_dir, tmp_path):

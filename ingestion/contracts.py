@@ -1,5 +1,6 @@
 """Version 1 inputs and canonical evidence for the offline PDF pipeline."""
 
+import json
 import re
 from hashlib import sha256
 from pathlib import PurePosixPath
@@ -24,6 +25,10 @@ PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 NonnegativeInt = Annotated[int, Field(strict=True, ge=0)]
 ReusePermission = Literal["pending", "allowed", "excluded"]
 ARXIV_REVISION = re.compile(r"\d{4}\.\d{4,5}v[1-9]\d*")
+
+
+def stable_json(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 class Contract(BaseModel):
@@ -111,6 +116,9 @@ class CorpusManifest(Contract):
     kind: Literal["arxiv", "fixture"]
     parser: ParserConfig
     papers: Annotated[list[Paper], Field(min_length=1)]
+
+    def snapshot_bytes(self) -> bytes:
+        return stable_json(self.model_dump(mode="json")) + b"\n"
 
     @model_validator(mode="after")
     def validate_sources(self) -> Self:

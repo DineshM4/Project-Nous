@@ -7,8 +7,8 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .contracts import CanonicalBlock, CorpusManifest, Paper
-from .normalize import MAX_BLOCK_UTF8_BYTES, NormalizationError, normalize_paper, stable_json, validate_parser
+from .contracts import CanonicalBlock, CorpusManifest, Paper, stable_json
+from .normalize import MAX_BLOCK_UTF8_BYTES, NormalizationError, normalize_paper, validate_parser
 
 
 ARXIV_CORPUS_SIZE = 8
@@ -67,7 +67,7 @@ def render_bundle(manifest: CorpusManifest, root: Path, *, release: bool = False
             paper_report["excluded_block_count"] = len(result.blocks) - len(blocks)
         papers.append(paper_report)
 
-    snapshot = stable_json(manifest.model_dump(mode="json")) + b"\n"
+    snapshot = manifest.snapshot_bytes()
     blocks = b"\n".join(records) + b"\n"
     report = {
         "bundle_version": 1,

@@ -148,3 +148,45 @@ def test_published_train_run_is_internally_consistent():
     samples = json.loads((root / "latency.json").read_bytes())
     assert [s["qid"] for s in samples] == ids * 3
     assert ir.latency(samples) == manifest["latency"]
+
+
+@pytest.mark.parametrize(("split", "size"), [("train", 100), ("test", 300)])
+def test_published_modes_share_selection_and_cutoff(split, size):
+    from csv import DictReader
+
+    name = "hybrid" if split == "train" else "test"
+    frozen = json.loads((ir.ROOT / f"experiments/scifact-{name}.json").read_bytes())
+    assert frozen["component_depth"] == 20 and frozen["rrf_constant"] == 60
+    assert len(set(frozen["query_ids"])) == size
+    if split == "train":
+        assert frozen["query_ids"] == json.loads((ir.ROOT / "experiments/scifact-lex.json").read_bytes())["query_ids"]
+    identities = set()
+    for mode in ir.MODES:
+        root = ir.ROOT / "eval/scifact-local" / split / mode
+        report = json.loads((root / "manifest.json").read_bytes())
+        assert report["status"] == "complete"
+        assert report["config"]["query_ids"] == frozen["query_ids"]
+        assert report["config"]["mode"] == mode and report["config"]["k"] == 10
+        assert report["config"]["split"] == split
+        assert report["latency"]["count"] == size * 3
+        if mode != "lexical":
+            assert report["encoding"]["count"] == size * 3
+            assert not report["query_cache"]
+        identities.add((report["bundle_id"], report["code_sha256"], report["lock_sha256"]))
+        for artifact in ("run.trec", "metrics.tsv"):
+            assert ir.checksum(root / artifact) == report["artifact_sha256"][artifact]
+        with (root / "metrics.tsv").open() as stream:
+            rows = list(DictReader(stream, delimiter="\t"))
+        assert [row["qid"] for row in rows] == frozen["query_ids"]
+        assert sum(int(row["relevant"]) for row in rows) == report["metrics"]["positive_pairs"]
+        for metric in ("recall@10", "ndcg@10"):
+            assert sum(float(row[metric]) for row in rows) / size == pytest.approx(report["metrics"][metric])
+    assert len(identities) == 1
+
+
+def test_partial_test_split_rejected(experiment, tmp_path):
+    data = json.loads(experiment.read_bytes())
+    data["split"] = "test"
+    experiment.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="every positive test ID"):
+        ir.run(experiment, tmp_path / "partial-test")

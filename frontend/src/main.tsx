@@ -99,7 +99,7 @@ function App() {
         <a href="/lab" aria-current={lab ? 'page' : undefined}>Retrieval Lab</a>
         <a href="/" aria-current={lab ? undefined : 'page'}>Comparison matrix</a>
       </nav>
-      <span className="mode">{lab ? 'Lexical · FTS5' : 'Fixture example'}</span>
+      <span className="mode">{lab ? 'Local search' : 'Fixture example'}</span>
     </div></header>
     {lab ? <SearchLab /> : <Comparison />}
   </>

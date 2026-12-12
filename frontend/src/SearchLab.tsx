@@ -41,7 +41,10 @@ function membership(d: Decision) {
   return d.decision === 'supplied' ? 'Selected' : 'Omitted'
 }
 
-function Passage({ hit, trace, previous, comparing }: {
+const modeNames = { lexical: 'Lexical', dense: 'Dense', hybrid: 'Hybrid RRF' }
+
+function Passage({ hit, trace, previous, comparing, branches }: {
+  branches: Run['branches']
   hit: Hit; trace: Decision; previous?: Decision; comparing: boolean
 }) {
   const title = typeof hit.attribution === 'string' ? hit.title : hit.attribution.title
@@ -52,6 +55,14 @@ function Passage({ hit, trace, previous, comparing }: {
       <code>Score {hit.score}</code>
       <span className={selected ? 'selected' : 'omitted'}>{membership(trace)}</span>
     </div>
+    {branches.dense && <div className="components">
+      {Object.entries(branches).map(([name, list]) => {
+        const row = list.find(candidate => candidate.passage_id === hit.passage_id)
+        return <small key={name}>{name === 'dense' ? 'Cosine' : 'BM25'} {row
+          ? '#' + row.rank + ' · ' + row.score + (row.contribution ? ' · RRF +' + row.contribution.toFixed(6) : '')
+          : 'outside candidate list · RRF +0'}</small>
+      })}
+    </div>}
     {comparing && <p className="delta">{previous
       ? (previous.rank === hit.rank ? 'Rank unchanged' : 'Rank ' + previous.rank + ' → ' + hit.rank)
         + ' · ' + (membership(previous) === membership(trace) ? 'Selection unchanged' :
@@ -81,15 +92,20 @@ function Summary({ run }: { run: Run }) {
   const c = run.config
   return <>
     <p className="run-query">“{c.query}”</p>
-    <p className="run-meta">{names[run.dataset_id] ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
+    <p className="run-meta">{modeNames[c.mode]}
+      {c.mode === 'hybrid' && ' · depth ' + c.component_depth + ' · constant ' + c.rrf_constant}
+      {' · '}{names[run.dataset_id] ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
       {' · k = '}{c.k} · {run.results.length} ranked · {run.context.supplied_ids.length} selected</p>
+    {run.query_truncated && <p className="notice">MiniLM truncated the query at {run.encoder?.max_wordpieces} wordpieces.</p>}
     <div className="usage">
       <progress aria-label="Context bytes used" max={c.context_bytes} value={run.context.used_bytes} />
       <strong>{run.context.used_bytes} / {c.context_bytes} bytes</strong>
     </div>
     <details>
       <summary>Run details</summary>
-      <p>Lexical retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
+      <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
+      <p>{Object.entries(run.timings_ms).map(([stage, ms]) => stage + ' ' + ms.toFixed(2) + ' ms').join(' · ')}</p>
+      {run.encoder && <small>NumPy · {run.encoder.model} · {run.encoder.revision}</small>}
       <p>UTF-8 bytes include the JSON envelope. Generation and citation validation did not run.</p>
       <small>Request {run.request_id}</small>
       <small>Dataset {run.dataset_id} · {c.bundle_id}</small>
@@ -118,7 +134,7 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
     {!run.results.length ? <p className="notice">No matching passages. Try different terms or a wider scope.</p> :
       !run.context.supplied_ids.length && <p className="notice">No passages selected. Increase the byte budget to fit a passage.</p>}
     <ol className="hits">{run.results.map((hit, i) =>
-      <Passage key={hit.rank} hit={hit} trace={run.context.decisions[i]}
+      <Passage key={hit.rank} branches={run.branches} hit={hit} trace={run.context.decisions[i]}
         previous={old.get(hit.passage_id)} comparing={!!previous} />)}</ol>
   </>
 }
@@ -127,6 +143,7 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
   const pdf = catalog.filter(b => b.papers.length)
   const [explore, setExplore] = useState(false)
   const [corpus, setCorpus] = useState(catalog[0])
+  const [mode, setMode] = useState<Run['config']['mode']>('lexical')
   const [paper, setPaper] = useState('')
   const [runs, setRuns] = useState<Run[]>([])
   const [pending, setPending] = useState(false)
@@ -154,7 +171,10 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
     setPending(true)
     try {
       const run = await search(corpus, {
-        bundle_id: corpus.alias, query, mode: 'lexical', document_ids: paper ? [paper] : null,
+        bundle_id: corpus.alias, query, mode,
+        dense_backend: mode === 'lexical' ? null : 'numpy',
+        component_depth: mode === 'hybrid' ? Number(form.get('depth')) : null,
+        rrf_constant: mode === 'hybrid' ? Number(form.get('constant')) : null, document_ids: paper ? [paper] : null,
         k: Number(form.get('k')), context_bytes: Number(form.get('budget')),
       }, request.signal)
       if (!request.signal.aborted) setRuns(last => [run, ...last.slice(0, 1)])
@@ -175,27 +195,43 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
         }}>Corpus search</button>
         <button type="button" aria-pressed={explore} onClick={() => {
           change(); setExplore(true)
-          if (!corpus.papers.length) setCorpus(pdf[0])
+          if (!corpus.papers.length) {
+            setCorpus(pdf[0])
+            setMode('lexical')
+          }
         }}>Research Explorer</button>
       </div>}
       <label>Query<input type="search" name="query" required placeholder="Try inference time" /></label>
       <label>Corpus<select value={corpus.alias} onChange={e => {
+        setMode('lexical')
         setCorpus(catalog.find(b => b.alias === e.target.value)!)
         setPaper('')
       }}>
         {(explore ? pdf : catalog).map(b =>
-          <option key={b.alias} value={b.alias}>{names[b.dataset_id] ?? b.alias}</option>)}
+          <option key={b.alias} value={b.alias}>
+            {names[b.dataset_id] ?? b.alias}{b.modes.includes('dense') ? ' + MiniLM' :
+              b.alias.endsWith('-dense') ? ' (' + b.alias + ', lexical only)' : ''}
+          </option>)}
       </select></label>
       {explore && <label>Paper<select value={paper} onChange={e => setPaper(e.target.value)}>
         <option value="">All papers</option>
         {corpus.papers.map(p => <option key={p.id} value={p.id}>{p.title} · {p.id}</option>)}
       </select></label>}
-      <div className="limits">
+      {corpus.modes.length > 1 && <label>Mode<select value={mode} onChange={e =>
+        setMode(e.target.value as Run['config']['mode'])}>
+        {corpus.modes.map(m => <option key={m} value={m}>{modeNames[m]}</option>)}
+      </select></label>}
+      {mode === 'hybrid' && <div className="limits">
+        <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
+        <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
+      </div>}
+      <div className="limits" key="limits">
         <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
         <label>Byte budget<input name="budget" type="number" min="13" max="32768" required defaultValue="3200" /></label>
       </div>
       <button className="compare" type="submit">{runs.length ? 'Run again' : 'Run search'} <span aria-hidden="true">→</span></button>
-      <p className="hint">Search matches any query term. The budget limits which whole passages enter the context.</p>
+      <p className="hint">{{ lexical: 'Search matches any query term.', dense: 'MiniLM ranks passages by cosine similarity.',
+        hybrid: 'RRF combines lexical and dense ranks. Set each list’s depth to at least k.' }[mode]} The budget limits which whole passages enter the context.</p>
     </form>
     <section className="results" aria-labelledby="ranked">
       <h2 id="ranked">Ranked passages</h2>

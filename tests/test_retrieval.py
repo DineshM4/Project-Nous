@@ -212,3 +212,131 @@ def test_pdf_lexical_rankings_match_v1(comparison_index, comparison_index_dir, t
                 expected = retrieval.retrieve(comparison_index, paper, dimension, "lexical")
                 hits = retrieval.search(index, text, top_k=5, document_ids=[paper])["results"]
                 assert [(h["passage_id"], h["score"]) for h in hits] == [(h.block_id, h.score) for h in expected]
+
+
+@pytest.fixture
+def vector_index(tmp_path, monkeypatch):
+    from backend import dense
+    from backend.lexical_index import add_dense, build_lexical
+    from ingestion.scifact import corpus_records
+
+    docs, passages = corpus_records(
+        b'{"_id":"a","title":"pebble","text":"alpha"}\n'
+        b'{"_id":"b","title":"pebble","text":"beta"}\n'
+        b'{"_id":"c","title":"sand","text":"gamma"}')
+    for passage in passages:
+        passage["passage_id"] = passage["document_id"]
+    base = tmp_path / "lex"
+    output = tmp_path / "vectors"
+    build_lexical(base, {"dataset_id": "toy"}, docs, passages)
+    calls = []
+
+    def fake(texts, *, query):
+        calls.append((query, texts))
+        values = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+        for i, text in enumerate(texts):
+            values[i, :2] = (1, 0) if query or "gamma" in text else (.6, .8)
+        return values, 0
+
+    monkeypatch.setattr(dense, "encode", fake)
+    monkeypatch.setattr(dense, "available", lambda: True)
+    monkeypatch.setattr(dense, "BATCH", 2)
+    first = add_dense(base, output)
+    assert add_dense(base, output) == first
+    assert [len(batch) for _, batch in calls] == [2, 1]
+    calls.clear()
+    return base, output, calls
+
+
+def test_exact_filtered_and_hybrid_search(vector_index):
+    from backend.lexical_index import open_lexical
+
+    base, output, calls = vector_index
+    with open_lexical(base) as lexical, open_lexical(output) as index:
+        assert not index.dense.vectors.flags.writeable
+        assert retrieval.search(index, "pebble")["results"] == retrieval.search(lexical, "pebble")["results"]
+        with pytest.raises(ValueError, match="unavailable"):
+            retrieval.search(lexical, "pebble", mode="dense")
+        assert not calls
+        exact = retrieval.search(index, "pebble", mode="dense")
+        assert [h["passage_id"] for h in exact["results"]] == ["c", "a", "b"]
+        assert [h["score"] for h in exact["results"]] == pytest.approx([1, .6, .6])
+        filtered = retrieval.search(index, "pebble", mode="hybrid", top_k=1, component_depth=1,
+                                    document_ids=["b"], rrf_constant=3)
+        assert filtered["results"][0]["passage_id"] == "b"
+        assert filtered["results"][0]["score"] == .5
+        assert all(branch[0]["passage_id"] == "b" for branch in filtered["branches"].values())
+        tied = retrieval.search(index, "pebble", mode="hybrid", top_k=1, component_depth=1)
+        assert [b[0]["passage_id"] for b in tied["branches"].values()] == ["a", "c"]
+        assert tied["results"][0]["passage_id"] == "a"
+        assert tied["results"][0]["score"] == 1 / 61
+        deep = retrieval.search(index, "pebble", mode="hybrid", top_k=1, component_depth=2)
+        assert deep["results"][0]["score"] == 1 / 61 + 1 / 62
+        assert len(deep["branches"]["dense"]) == 2
+        assert calls == [(True, ["pebble"])] * 4
+        only = retrieval.search(index, "absent", mode="hybrid")
+        assert not only["branches"]["lexical"] and only["results"][0]["score"] == 1 / 61
+        for options in ({"component_depth": 9}, {"component_depth": 101}, {"rrf_constant": 0},
+                        {"rrf_constant": True}, {"dense_backend": "qdrant"}):
+            with pytest.raises(ValueError):
+                retrieval.search(index, "pebble", mode="hybrid", **options)
+
+
+@pytest.mark.parametrize("fault", ["zero", "bad_norm", "nan", "revision", "text", "row_map", "checksum"])
+def test_invalid_dense_snapshot_never_reused(vector_index, fault):
+    import json
+    from backend.indexing import checksum
+    from backend.lexical_index import add_dense, digest, open_lexical
+
+    base, output, calls = vector_index
+    path = output / "documents.npy"
+    metadata = output / "bundle.json"
+    meta = json.loads(metadata.read_bytes())
+    if fault == "revision":
+        meta["dense"]["encoder"]["revision"] = "wrong"
+    elif fault in ("text", "row_map"):
+        meta["dense"]["records_sha256" if fault == "text" else "row_map_sha256"] = "0" * 64
+    else:
+        matrix = np.load(path, allow_pickle=False)
+        matrix[0] *= {"zero": 0, "bad_norm": 2, "nan": np.nan, "checksum": -1}[fault]
+        np.save(path, matrix, allow_pickle=False)
+        if fault != "checksum":
+            meta["dense"]["matrix_sha256"] = checksum(path)
+    del meta["bundle_id"]
+    meta["bundle_id"] = digest(meta)
+    metadata.write_text(json.dumps(meta))
+    with pytest.raises(ValueError):
+        with open_lexical(output):
+            pass
+    with pytest.raises(ValueError):
+        add_dense(base, output)
+    assert not calls
+
+
+def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend import dense
+    from backend.search import create_app
+
+    base, output, calls = vector_index
+    with TestClient(create_app({"vector": output, "text": base})) as client:
+        catalog = {b["alias"]: b["modes"] for b in client.get("/search/catalog").json()}
+        assert catalog == {"vector": ["lexical", "dense", "hybrid"], "text": ["lexical"]}
+        monkeypatch.setattr(dense, "read_rows", lambda *_: pytest.fail("reopened matrix"))
+        body = {"query": "pebble", "bundle_id": "vector"}
+        assert client.post("/search", json=body).status_code == 200
+        assert not calls
+        for mode in ("dense", "hybrid"):
+            result = client.post("/search", json={**body, "mode": mode}).json()
+            assert result["encoder"] == dense.CONTRACT and result["config"]["dense_backend"] == "numpy"
+            assert result["timings_ms"]["encoding"] >= 0
+            assert result["context"]["decisions"][0]["passage_id"] == result["results"][0]["passage_id"]
+            if mode == "hybrid":
+                assert result["config"]["component_depth"] == 20
+                assert result["branches"]["dense"][0]["contribution"] == 1 / 61
+        assert len(calls) == 2
+        for options in ({"component_depth": 1}, {"rrf_constant": 0}, {"dense_backend": "qdrant"}):
+            assert client.post("/search", json={**body, "mode": "hybrid", **options}).status_code == 422
+        (output / "documents.npy").write_bytes(b"changed")
+        assert client.post("/search", json={**body, "mode": "dense"}).status_code == 503
+        assert client.post("/search", json={**body, "bundle_id": "text"}).status_code == 200

@@ -135,3 +135,47 @@ for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle']) 
     await expect(page.locator('.hit')).toHaveCount(0)
   })
 }
+
+
+test('mode controls follow the catalog and reject a forged fusion contribution', async ({ page }) => {
+  // Exercise the UI contract without requiring the optional model in the browser test profile.
+  await page.route('**/search/catalog', async route => {
+    const entries = await (await route.fetch()).json()
+    const fixture = entries.find((b: { alias: string }) => b.alias === 'fixture')
+    await route.fulfill({ json: [fixture, { ...fixture, alias: 'vector', modes: ['lexical', 'dense', 'hybrid'] }] })
+  })
+  let corrupt = false
+  await page.route('**/search', async route => {
+    const body = route.request().postDataJSON()
+    const response = await route.fetch({ postData: {
+      bundle_id: 'fixture', query: body.query, k: body.k, context_bytes: body.context_bytes,
+    } })
+    const run = await response.json()
+    run.config = body
+    run.encoder = { model: 'synthetic', revision: 'test', snapshot_sha256: '1'.repeat(64), max_wordpieces: 256 }
+    run.timings_ms.encoding = 3
+    run.timings_ms.dense = 1
+    const list = run.branches.lexical
+    for (const hit of list) hit.contribution = 1 / (body.rrf_constant + hit.rank)
+    run.branches.dense = structuredClone(list)
+    for (const hit of run.results) hit.score = 2 / (body.rrf_constant + hit.rank)
+    if (corrupt) run.branches.dense[0].contribution += 1
+    await route.fulfill({ json: run })
+  })
+  await page.reload()
+  const mode = page.getByRole('combobox', { name: 'Mode' })
+  await expect(mode).toHaveCount(0)
+  await page.getByRole('combobox', { name: 'Corpus' }).selectOption('vector')
+  await mode.selectOption('hybrid')
+  await page.getByLabel('Depth').fill('12')
+  await page.getByLabel('RRF constant').fill('40')
+  const run = await submit(page, 'inference')
+  expect(run.config).toMatchObject({ mode: 'hybrid', component_depth: 12, rrf_constant: 40, dense_backend: 'numpy' })
+  await expect(page.locator('.components').first()).toContainText('Cosine #1')
+  await expect(page.locator('.components').first()).toContainText('RRF +0.024390')
+  corrupt = true
+  await page.getByRole('button', { name: 'Run again' }).click()
+  await expect(page.getByRole('alert')).toContainText('did not match')
+  await mode.selectOption('dense')
+  await expect(page.getByLabel('Depth')).toHaveCount(0)
+})

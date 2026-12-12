@@ -3,12 +3,16 @@
 import errno
 import hashlib
 import json
+import shutil
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
+
+from . import dense
 from .indexing import FTS_INTEGRITY_CHECK, ROOT, checksum, write_database_rows
 
 
@@ -21,6 +25,7 @@ def digest(value):
 class LexicalIndex:
     db: sqlite3.Connection
     manifest: dict
+    dense: "dense.DenseRows | None" = None
 
 
 def _verify_rows(db, meta):
@@ -39,20 +44,25 @@ def _verify_rows(db, meta):
             or digest([documents, passages]) != meta["records_sha256"]
             or corpus != [(digest(meta["source"]), meta["records_sha256"])]):
         raise ValueError("lexical bundle row map, records or source version mismatch")
+    return tuple(p["passage_id"] for p in passages)
 
 
 @contextmanager
 def open_lexical(directory):
     directory = Path(directory)
-    if directory.is_symlink() or {p.name for p in directory.iterdir()} != {"index.sqlite", "bundle.json"}:
+    names = {p.name for p in directory.iterdir()}
+    base = {"index.sqlite", "bundle.json"}
+    if directory.is_symlink() or names not in (base, base | {"documents.npy"}):
         raise ValueError("expected a complete v2 lexical bundle")
     path = directory / "index.sqlite"
     manifest_path = directory / "bundle.json"
-    if any(p.is_symlink() or not p.is_file() for p in (path, manifest_path)):
+    if any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
         raise ValueError("bundle artifacts must be regular files")
     meta = json.loads(manifest_path.read_bytes())
     if not isinstance(meta, dict) or not isinstance(meta.get("source"), dict):
         raise ValueError("invalid lexical bundle manifest")
+    if ("dense" in meta) != ("documents.npy" in names):
+        raise ValueError("incomplete dense bundle")
     dataset = meta["source"].get("dataset_id")
     if not isinstance(dataset, str) or not dataset.strip():
         raise ValueError("missing dataset ID")
@@ -62,7 +72,7 @@ def open_lexical(directory):
     if meta.get("bundle_id") != digest(identity) or checksum(path) != meta.get("sqlite_sha256"):
         raise ValueError("lexical bundle checksum mismatch")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        _verify_rows(db, meta)
+        ids = _verify_rows(db, meta)
         # FTS5 checks its postings against the content table via a write command.
         # Run it on a disposable copy so the published database stays immutable.
         with closing(sqlite3.connect(":memory:")) as check:
@@ -71,7 +81,8 @@ def open_lexical(directory):
                 check.execute(FTS_INTEGRITY_CHECK)
             except sqlite3.Error as exc:
                 raise ValueError("invalid lexical FTS5 index") from exc
-        yield LexicalIndex(db, meta)
+        rows = dense.read_rows(directory / "documents.npy", meta, ids) if "dense" in meta else None
+        yield LexicalIndex(db, meta, rows)
 
 
 def build_lexical(output, source, documents, passages):
@@ -108,7 +119,7 @@ def build_lexical(output, source, documents, passages):
 
     def existing():
         with open_lexical(output) as index:
-            if any(index.manifest[key] != val for key, val in meta.items()):
+            if index.dense is not None or any(index.manifest[key] != val for key, val in meta.items()):
                 raise ValueError("different corpus or configuration at output; choose a new directory")
             return index.manifest
 
@@ -162,3 +173,52 @@ def build_pdf_lexical(bundle, output, *, root=ROOT, fixture_manifest=None):
                          "locator": {**b["locator"], "source_link": b["source_link"],
                                      "source_spans": b["source_spans"], "revision": b["paper_version_id"]}})
     return build_lexical(output, source, documents, passages)
+
+
+def add_dense(source, output):
+    """Extend a verified immutable lexical snapshot in a fresh sibling staging directory."""
+    output = Path(output)
+    with open_lexical(source) as index:
+        if index.dense is not None:
+            raise ValueError("expected a lexical-only source")
+
+        def reuse():
+            with open_lexical(output) as existing:
+                base = {k: v for k, v in existing.manifest.items() if k not in ("dense", "bundle_id")}
+                if existing.dense is None or digest(base) != index.manifest["bundle_id"]:
+                    raise ValueError("different source or encoder at output")
+                return existing.manifest
+
+        if output.exists() or output.is_symlink():
+            return reuse()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output.parent) as tmp:
+            stage = Path(tmp) / "dense"
+            stage.mkdir()
+            shutil.copyfile(Path(source) / "index.sqlite", stage / "index.sqlite")
+            meta = dict(index.manifest)
+            del meta["bundle_id"]
+            matrix = np.empty((meta["passage_count"], dense.WIDTH), dtype=np.float32)
+            cursor = index.db.execute("SELECT text FROM blocks ORDER BY rowid")
+            truncated = 0
+            for start in range(0, len(matrix), dense.BATCH):
+                texts = [row[0] for row in cursor.fetchmany(dense.BATCH)]
+                batch, count = dense.encode(texts, query=False)
+                matrix[start:start + len(texts)] = batch
+                truncated += count
+            path = stage / "documents.npy"
+            np.save(path, matrix, allow_pickle=False)
+            meta["dense"] = {"encoder": dense.CONTRACT, "matrix_sha256": checksum(path),
+                             "records_sha256": meta["records_sha256"], "row_map_sha256": meta["row_map_sha256"],
+                             "truncated_documents": truncated}
+            meta["bundle_id"] = digest(meta)
+            (stage / "bundle.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            with open_lexical(stage):
+                pass
+            try:
+                stage.rename(output)
+            except OSError as exc:
+                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+                return reuse()
+            return meta

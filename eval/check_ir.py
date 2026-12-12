@@ -43,15 +43,16 @@ def main():
 
     root = args.directory
     manifest = json.loads((root / "manifest.json").read_bytes())
-    if manifest["status"] != "complete" or manifest["config"]["split"] != "train":
-        raise ValueError("expected a complete train run")
+    if manifest["status"] != "complete":
+        raise ValueError("expected a complete run")
     for name in ("metrics.tsv", "run.trec"):
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != manifest["artifact_sha256"][name]:
             raise ValueError(f"artifact changed: {name}")
+    filename = "qrels/" + manifest["config"]["split"] + ".tsv"
     with ZipFile(args.archive) as archive:
-        data = archive.read("scifact/qrels/train.tsv")
-    if hashlib.sha256(data).hexdigest() != manifest["source"]["input_sha256"]["qrels/train.tsv"]:
-        raise ValueError("train judgments differ")
+        data = archive.read("scifact/" + filename)
+    if hashlib.sha256(data).hexdigest() != manifest["source"]["input_sha256"][filename]:
+        raise ValueError("judgments differ")
     with (root / "metrics.tsv").open(encoding="utf-8") as stream:
         scores = {r["qid"]: r for r in csv.DictReader(stream, delimiter="\t")}
     if list(scores) != manifest["config"]["query_ids"]:

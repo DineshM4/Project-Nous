@@ -178,10 +178,23 @@ def main():
     lexical.add_argument("--out", type=Path, required=True)
     lexical.add_argument("--data-root", type=Path, default=ROOT, help="checkout with pinned PDFs and manifest")
     lexical.add_argument("--fixture-manifest", type=Path)
+    extend = commands.add_parser("add-dense")
+    extend.add_argument("--from-bundle", type=Path, required=True)
+    extend.add_argument("--encoder", choices=["minilm"], required=True)
+    extend.add_argument("--out", type=Path, required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("--bundle", type=Path, required=True)
     verify.add_argument("--embedding", choices=MODELS)
     args = parser.parse_args()
+    if args.command == "add-dense":
+        from .dense import EncoderUnavailable
+        from .lexical_index import add_dense
+
+        try:
+            print(json.dumps(add_dense(args.from_bundle, args.out), indent=2))
+        except EncoderUnavailable as exc:
+            parser.exit(1, f"{exc}: {exc.__cause__}\n")
+        return
     if args.command == "build-lexical":
         from ingestion.cli import BundleError
         from .lexical_index import build_pdf_lexical
@@ -196,9 +209,9 @@ def main():
         from .lexical_index import open_lexical
 
         if args.embedding is not None:
-            raise ValueError("a lexical-only bundle has no embedding model")
+            raise ValueError("--embedding applies to v1 indexes only")
         with open_lexical(args.bundle) as index:
-            print(f"Verified lexical bundle {index.manifest['bundle_id']}, {index.manifest['passage_count']} passages")
+            print(f"Verified v2 bundle {index.manifest['bundle_id']}, {index.manifest['passage_count']} passages")
         return
     if args.command == "build":
         build_index(args.blocks, args.out, args.embedding, fixture_manifest=args.fixture_manifest)

@@ -1,4 +1,4 @@
-"""Reproduce the frozen lexical SciFact development run without generation."""
+"""Reproduce the frozen SciFact runs without generation."""
 
 import argparse
 import csv
@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.indexing import ROOT, checksum
 from backend.lexical_index import digest, open_lexical
-from backend.retrieval import search
+from backend.retrieval import MODES, search
 from ingestion import scifact
 
 
@@ -24,8 +24,10 @@ class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     version: Literal[1]
-    mode: Literal["lexical"]
-    split: Literal["train"]
+    mode: Literal["lexical", "dense", "hybrid"]
+    split: Literal["train", "test"]
+    component_depth: int | None = Field(default=None, ge=10, le=100)
+    rrf_constant: int | None = Field(default=None, ge=1, le=1000)
     k: Literal[10]
     seed: int
     input: str = Field(min_length=1)
@@ -57,6 +59,11 @@ def validate_inputs(config, manifest):
             or manifest["records_sha256"] != digest([docs, passages])):
         raise ValueError("index and pinned SciFact records or judgments differ")
     eligible = select_train(queries, labels, config.seed)
+    if config.split == "test":
+        test_ids = sorted((q for q in labels["test"] if labels["test"][q]), key=int)
+        if config.query_ids != test_ids:
+            raise ValueError("test run requires every positive test ID in numeric order")
+        return queries, labels["test"], len(eligible)
     if config.query_ids != eligible[:len(config.query_ids)]:
         raise ValueError("query IDs do not match the seeded train selection")
     return queries, labels["train"], len(eligible)
@@ -87,34 +94,42 @@ def score(ranked, relevant):
             "recall@10": len(ranks) / len(relevant), "ndcg@10": dcg / ideal}
 
 
-def measure(index, queries, labels, ids, k):
-    """Time serial retrieval, including canonical fetch, on one verified connection."""
-    rankings, errors = {}, {}
-    samples = []
-    warmups = ids[:10]
-    for n, order in enumerate([warmups, ids, ids, ids]):
+def measure(index, queries, labels, config, modes):
+    """Interleave variants per query, rotating first position across the three passes."""
+    ids = config.query_ids
+    rankings, errors, traces = {}, {}, {}
+    samples = {mode: [] for mode in modes}
+    for n, order in enumerate([ids[:10], ids, ids, ids]):
+        offset = (n - 1) % len(modes)
         for q in order:
-            try:
-                start = perf_counter()
-                hits = search(index, queries[q], top_k=k)["results"]
-                elapsed = (perf_counter() - start) * 1000
-                if n == 0:
-                    continue
-                docs = rank_documents(hits, k)
-                if rankings.setdefault(q, docs) != docs:
-                    raise ValueError("ranking changed between passes")
-                samples.append({"pass": n, "qid": q, "ms": elapsed})
-            except Exception as exc:
-                # Record a zero for this query and fail the run after scoring all IDs.
-                errors.setdefault(q, []).append({"pass": n, "error": type(exc).__name__, "message": str(exc)})
+            for mode in modes[offset:] + modes[:offset]:
+                key = mode, q
+                try:
+                    start = perf_counter()
+                    result = search(index, queries[q], top_k=config.k, mode=mode,
+                                    component_depth=config.component_depth if mode == "hybrid" else None,
+                                    rrf_constant=config.rrf_constant if mode == "hybrid" else None)
+                    elapsed = (perf_counter() - start) * 1000
+                    if not n:
+                        continue
+                    docs = rank_documents(result["results"], config.k)
+                    if rankings.setdefault(key, docs) != docs:
+                        raise ValueError("ranking changed between passes")
+                    if mode != "lexical":
+                        traces[key] = {"branches": result["branches"], "query_truncated": result["query_truncated"]}
+                    samples[mode].append({"pass": n, "qid": q, "ms": elapsed, **result["timings_ms"]})
+                except Exception as exc:
+                    errors.setdefault(key, []).append({"pass": n, "error": type(exc).__name__, "message": str(exc)})
 
-    rows = []
-    for q in ids:
-        docs = [] if q in errors else rankings[q]
-        metrics = score([d["document_id"] for d in docs], labels[q])
-        rows.append({"qid": q, "ranking": docs, "relevant_ids": sorted(labels[q]), "metrics": metrics,
-                     "errors": errors.get(q, [])})
-    return rows, samples
+    for mode in modes:
+        rows = []
+        for q in ids:
+            key = mode, q
+            docs = [] if key in errors else rankings[key]
+            metrics = score([d["document_id"] for d in docs], labels[q])
+            rows.append({"qid": q, "ranking": docs, "relevant_ids": sorted(labels[q]), "metrics": metrics,
+                         "errors": errors.get(key, []), **traces.get(key, {})})
+        yield mode, rows, samples[mode]
 
 
 def aggregate(rows, k):
@@ -128,8 +143,8 @@ def aggregate(rows, k):
     }
 
 
-def latency(samples):
-    times = sorted(s["ms"] for s in samples)
+def latency(samples, field="ms"):
+    times = sorted(s[field] for s in samples if field in s)
     if not times:
         return {"count": 0}
     return {"count": len(times), "p50_ms": median(times), "p95_ms": times[math.ceil(.95 * len(times)) - 1]}
@@ -140,6 +155,7 @@ def write_json(path, value):
 
 
 def export(out, rows, samples, queries, summary):
+    tag = {"lexical": "lex", "dense": "dense", "hybrid": "rrf"}[summary["config"]["mode"]]
     with (out / "metrics.tsv").open("w", newline="", encoding="utf-8") as table, \
             (out / "run.trec").open("w", encoding="utf-8") as trec, \
             (out / "queries.jsonl").open("w", encoding="utf-8") as details:
@@ -152,39 +168,67 @@ def export(out, rows, samples, queries, summary):
             for doc in row["ranking"]:
                 # TREC readers sort by score. Preserve the engine's tie break with a rank score.
                 rank = doc["rank"]
-                trec.write(f"{q} Q0 {doc['document_id']} {rank} {11 - rank} nous-lex\n")
+                trec.write(f"{q} Q0 {doc['document_id']} {rank} {11 - rank} nous-{tag}\n")
     write_json(out / "latency.json", samples)
     summary["artifact_sha256"] = {f.name: checksum(f) for f in sorted(out.iterdir())}
     write_json(out / "manifest.json", summary)
 
 
-def run(config_path, out):
+def run(config_path, out, *, compare=False):
     config = Config.model_validate_json(config_path.read_bytes())
+    if config.mode == "hybrid":
+        if config.component_depth is None or config.rrf_constant is None:
+            raise ValueError("freeze component_depth and rrf_constant before running hybrid")
+    elif compare or config.component_depth is not None or config.rrf_constant is not None:
+        raise ValueError("comparison and fusion parameters require a hybrid config")
+    modes = MODES if compare else (config.mode,)
     out.mkdir(parents=True, exist_ok=False)
+    reports = {}
     try:
         start = perf_counter()
         with open_lexical(ROOT / config.bundle) as index:
-            queries, labels, eligible = validate_inputs(config, index.manifest)
-            setup_ms = (perf_counter() - start) * 1000
-            rows, samples = measure(index, queries, labels, config.query_ids, config.k)
+            if config.mode != "lexical" and index.dense is None:
+                raise ValueError("dense and hybrid runs require a verified dense bundle")
             manifest = index.manifest
-        metrics = aggregate(rows, config.k)
-        resolved = config.model_dump()
-        files = ["eval/ir.py", "ingestion/scifact.py", "backend/indexing.py",
-                 "backend/lexical_index.py", "backend/retrieval.py"]
-        summary = {
-            "status": "failed" if metrics["failed"] else "complete",
-            "config": resolved, "config_sha256": digest(resolved), "bundle_id": manifest["bundle_id"],
-            "code_sha256": digest({name: checksum(ROOT / name) for name in files}),
-            "lock_sha256": checksum(ROOT / "uv.lock"),
-            "python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
-            "source": manifest["source"], "documents": manifest["document_count"],
-            "eligible_train": eligible, "zero_positive_train": sorted(q for q, docs in labels.items() if not docs),
-            "metrics": metrics, "setup_ms": setup_ms, "warmups": min(10, len(rows)),
-            "latency": latency(samples),
-            "passes": [latency([s for s in samples if s["pass"] == n]) for n in (1, 2, 3)],
-        }
-        export(out, rows, samples, queries, summary)
+            queries, labels, eligible = validate_inputs(config, manifest)
+            setup_ms = (perf_counter() - start) * 1000
+            files = ["eval/ir.py", "ingestion/scifact.py", "backend/indexing.py", "backend/dense.py",
+                     "backend/lexical_index.py", "backend/retrieval.py"]
+            shared = {
+                "bundle_id": manifest["bundle_id"], "code_sha256": digest({n: checksum(ROOT / n) for n in files}),
+                "lock_sha256": checksum(ROOT / "uv.lock"),
+                "python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
+                "source": manifest["source"], "documents": manifest["document_count"],
+                "eligible_train": eligible, "zero_positive_ids": sorted(q for q, docs in labels.items() if not docs),
+                "setup_ms": setup_ms, "interleaved_modes": list(modes),
+            }
+            for mode, rows, samples in measure(index, queries, labels, config, modes):
+                resolved = config.model_dump(exclude_none=True)
+                resolved["mode"] = mode
+                if mode != "hybrid":
+                    resolved.pop("component_depth", None)
+                    resolved.pop("rrf_constant", None)
+                metrics = aggregate(rows, config.k)
+                report = {
+                    **shared, "status": "failed" if metrics["failed"] else "complete",
+                    "config": resolved, "config_sha256": digest(resolved),
+                    "metrics": metrics, "warmups": min(10, len(rows)), "latency": latency(samples),
+                    "passes": [latency([s for s in samples if s["pass"] == n]) for n in (1, 2, 3)],
+                }
+                if mode != "lexical":
+                    report.update(dense=manifest["dense"], dense_backend="numpy", query_cache=False,
+                                  truncated_queries=sum(r.get("query_truncated", False) for r in rows),
+                                  encoding=latency(samples, "encoding"))
+                dest = out / mode if compare else out
+                if compare:
+                    dest.mkdir()
+                export(dest, rows, samples, queries, report)
+                reports[mode] = report
+        if not compare:
+            return reports[config.mode]
+        summary = {"status": "complete" if all(r["status"] == "complete" for r in reports.values()) else "failed",
+                   "metrics": {mode: r["metrics"] for mode, r in reports.items()}}
+        write_json(out / "manifest.json", summary)
         return summary
     except Exception as exc:
         write_json(out / "manifest.json", {"status": "failed", "error": str(exc)})
@@ -196,9 +240,10 @@ def main():
     command = parser.add_subparsers(dest="command", required=True).add_parser("run")
     command.add_argument("--config", type=Path, required=True)
     command.add_argument("--out", type=Path, required=True)
+    command.add_argument("--compare", action="store_true", help="interleave all three modes on this hybrid config")
     args = parser.parse_args()
     try:
-        result = run(args.config, args.out)
+        result = run(args.config, args.out, compare=args.compare)
     except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
         parser.exit(1, f"Experiment failed: {exc}\n")
     print(json.dumps(result["metrics"], indent=2))

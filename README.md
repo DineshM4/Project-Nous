@@ -1,6 +1,6 @@
 # Project Nous
 
-Search scientific passages locally and trace each result to its source. The **Retrieval Lab, v2 command line and search API** accept arbitrary queries over SQLite FTS5 indexes built from pinned PDFs or BEIR SciFact. The **v1 comparison demo** uses four fixed questions and shows the evidence behind each answer.
+Search scientific passages locally and trace each result to its source. The **Retrieval Lab, v2 command line and search API** accept arbitrary queries over pinned PDFs or BEIR SciFact using SQLite FTS5, optional local MiniLM search or reciprocal rank fusion (RRF). The **v1 comparison demo** uses four fixed questions and shows the evidence behind each answer.
 
 ## Try a search without credentials
 
@@ -32,7 +32,7 @@ uv run --locked uvicorn backend.app:app --host 127.0.0.1 --port 8000
 
 Open [Retrieval Lab](http://127.0.0.1:8000/lab). Search the synthetic papers for **training inference plain text passages** with k = 5 and a 3,200-byte budget. Open the first PDF link with Enter. Change only the budget to 165 bytes and select **Run again**. The same five passages keep their ranks and scores. Only the first fits.
 
-Choose **Research Explorer** and select Alpha to restrict the next search to one paper. Both presets use the same lexical search. The inspector keeps the two latest successful runs in memory and matches passages by ID. **Save run JSON** includes the query and passage text. Check reuse terms before sharing it.
+Choose **Research Explorer** and select Alpha to restrict the next search to one paper. Both presets use the same search service. The inspector keeps the two latest successful runs in memory and matches passages by ID. **Save run JSON** includes the query and passage text. Check reuse terms before sharing it.
 
 The app lists verified indexes at `/search/catalog` and reports search readiness at `/search/healthz`. The [comparison matrix](http://127.0.0.1:8000/) uses a separate fixture index described below. Search works independently.
 
@@ -63,15 +63,73 @@ for budget in 1600 3200; do
 done
 ```
 
-`POST /search` accepts a registered alias and a query of 1–1,024 characters. Optional settings are `mode` (lexical), `document_ids` (1–100 IDs), `k` (1–50, default 10) and `context_bytes` (13–32,768, default 3,200). An unknown alias, invalid filter, unsupported search mode or invalid budget returns 422. Match the response's `request_id` or `error.request_id` to the server-generated `X-Request-ID` header.
+`POST /search` accepts a registered alias and a query of 1–1,024 characters. Optional settings are `mode` (lexical by default, dense or hybrid with MiniLM), `document_ids` (1–100 IDs), `k` (1–50, default 10) and `context_bytes` (13–32,768, default 3,200). An unknown alias, invalid filter, unsupported search mode or invalid budget returns 422. Match the response's `request_id` or `error.request_id` to the server-generated `X-Request-ID` header.
 
 Compare the two ordered `results` lists and the corresponding `context.decisions`. The packer considers whole passages by rank, skips duplicates and continues after a passage exceeds the cap. Each decision includes bytes before selection, the trial envelope size (null for duplicates), and the supplied half-open character span when selected.
 
-The exact UTF-8 byte count applies to the decoded `context.serialized` string, including the JSON envelope, escaping and separators. `supplied_ids` lists passages in that envelope. Generation and citation checks are marked `not_run`. Retrieval time includes the lexical query and canonical lookup. Packing time covers selection and context serialization. Both exclude HTTP transport.
+The exact UTF-8 byte count applies to the decoded `context.serialized` string, including the JSON envelope, escaping and separators. `supplied_ids` lists passages in that envelope. Generation and citation checks are marked `not_run`. Retrieval time includes the requested ranking stages and canonical lookup. Packing time covers selection and context serialization. Both exclude HTTP transport.
+
+## Local dense and hybrid search
+
+Build the [SciFact lexical index](docs/reproduction.md#scifact) and follow the [pinned MiniLM setup](docs/reproduction.md#offline-minilm-check) once. The optional `local-model` group supplies Sentence Transformers and CPU Torch. Keep the ten pinned files in the Hugging Face cache. After setup, run these commands from the repository root with the model environment active.
+
+```sh
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+.venv/bin/python -m backend.indexing add-dense --from-bundle work/phase-b/scifact-lex --encoder minilm --out work/scifact-dense
+.venv/bin/python -m backend.indexing verify --bundle work/scifact-dense
+.venv/bin/python -m backend.retrieval search --bundle work/scifact-dense --mode hybrid --component-depth 20 --rrf-constant 60 --query "How does disrupted sleep affect the ability to recall a new skill?"
+.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+After building the frontend, open [Retrieval Lab](http://127.0.0.1:8000/lab), select **BEIR SciFact + MiniLM**, and compare **Lexical**, **Dense** and **Hybrid RRF**. Run details show the snapshot, encoder revision and stage timings. Each hybrid hit shows the two ranks, raw scores and contributions. Both presets use `POST /search`. To add a paper collection, repeat `add-dense` with the corresponding paths below and restart the server.
+
+| Lexical source | Dense output | API alias |
+|---|---|---|
+| `work/phase-b/scifact-lex` | `work/scifact-dense` | `scifact-dense` |
+| `work/demo-lex` | `work/demo-dense` | `fixture-dense` |
+| `work/phase-b/papers-lex` | `work/papers-dense` | `papers-dense` |
+
+```sh
+curl --fail http://127.0.0.1:8000/search -H 'Content-Type: application/json' \
+  -d '{"bundle_id":"scifact-dense","query":"cell growth","mode":"hybrid","dense_backend":"numpy","k":10,"component_depth":20,"rrf_constant":60}'
+```
+
+The builder stages a copy of the verified SQLite snapshot and a 384-column float32 matrix. Reuse requires matching source, ordered passage IDs, encoder and file checksums. Changed inputs need a fresh destination. MiniLM uses the pinned tokenizer, empty prompts for both roles, mean pooling and L2 normalization. The service shares read-only vectors and loads the CPU model on first use. Lexical requests skip inference. Each dense or hybrid request encodes its query once.
+
+Both branches apply the same document filter before ranking. NumPy scores every eligible vector by dot product. For hybrid, each list supplies up to `component_depth` results (k–100, default the larger of 20 and k). A passage gets `1 / (rrf_constant + rank)` per list where it appears, using one-based ranks and a constant of 1–1,000 (default 60). Missing entries contribute zero. Ties use ascending passage ID. Set depth and constant only in hybrid mode.
+
+### SciFact comparison
+
+The [training config](experiments/scifact-hybrid.json) uses the same 100 queries as the lexical benchmark. We froze the depth at 20 and the constant at 60 before evaluating [all 300 test queries](experiments/scifact-test.json) in numeric order. All modes searched the same 5,183 documents and returned ten results per query. The 339 positive test pairs are document judgments. All six runs completed without errors or underfills. Future comparisons on this exposed test split are regressions.
+
+| Mode | Train Recall@10 | Train nDCG@10 | Test Recall@10 | Test nDCG@10 | Test p50 / p95 | Encoding p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| [Lexical](eval/scifact-local/test/lexical) | 0.8150 | 0.7091 | 0.7956 | 0.6683 | 6.27 / 12.72 ms | — |
+| [Dense](eval/scifact-local/test/dense) | 0.8250 | 0.7269 | 0.7833 | 0.6451 | 4.78 / 5.53 ms | 3.09 ms |
+| [Hybrid](eval/scifact-local/test/hybrid) | 0.8850 | 0.7700 | 0.8393 | 0.6957 | 11.04 / 18.22 ms | 3.09 ms |
+
+Hybrid had the highest average scores and the longest median latency. Dense alone scored lower than lexical on the test split. MiniLM truncated 3,681 documents and zero measured queries at 256 wordpieces including special tokens. FTS5 saw the full text. These results do not isolate the effect of truncation.
+
+**A ranking loss.** For test query 3, judged document `14717500` was first lexically and third by cosine. Its RRF score was `1/61 + 1/63 = 0.032266`. Document `2739854` was second lexically and first by cosine, scoring `1/62 + 1/61 = 0.032522`. The judged hit moved to second. Recall stayed at 1 and nDCG fell from 1 to 0.6309. The judgments leave the usefulness of the new first result uncertain.
+
+**Timing boundaries.** On the same M4 host, adding vectors in batches of 32 took 57.05 s and peaked at 784 MiB process RSS. The first live query's encoding stage took 4.79 s including model loading. Warm timings include uncached query encoding, search, fusion when used and final record lookup. They exclude HTTP, context packing and startup. After ten warmups per mode, three serial passes interleaved the modes for each query, rotating their order each pass. Each test mode had 900 samples. These timings describe this local workload.
+
+### Repeat and verify
+
+Choose fresh output paths. Use `--compare` with a hybrid config to run all three modes. For individual runs, omit that flag or use [the dense config](experiments/scifact-dense.json).
+
+```sh
+.venv/bin/python -m eval.ir run --config experiments/scifact-hybrid.json --out work/hybrid-01
+.venv/bin/python -m eval.ir run --compare --config experiments/scifact-hybrid.json --out work/local-train
+.venv/bin/python -m eval.ir run --compare --config experiments/scifact-test.json --out work/local-test
+```
+
+[Published results](eval/scifact-local) include the manifests, per-query scores and TREC rankings. Local runs also save timing samples and query text with branch ranks and scores. Keep these files and the matrices local. The [independent checker](eval/check_ir.py) accepts each mode directory, for example `work/local-test/hybrid`, using the isolated command below.
 
 ## Reproduce the lexical benchmark
 
-The [frozen SciFact run](eval/scifact-lex/manifest.json) uses SQLite FTS5 over all 5,183 titles and abstracts. It scores **documents** by original ID on a development slice. The 300 test queries remain reserved.
+The [frozen SciFact run](eval/scifact-lex/manifest.json) uses SQLite FTS5 over all 5,183 titles and abstracts. It scores **documents** by original ID on a development slice. This development run excluded all 300 test queries.
 
 | Split | Queries | Positive query–document pairs | Recall@10 | nDCG@10 | Failed / empty / underfilled |
 |---|---:|---:|---:|---:|---:|
@@ -162,6 +220,6 @@ With Chrome installed, use `BROWSER_CHANNEL=chrome npm --prefix frontend test` i
 
 ## Scope and results
 
-Arbitrary search currently uses lexical ranking. The SciFact results above cover a frozen training slice. Local semantic search is still a separate encoder experiment.
+The local search service supports lexical retrieval, exact dense retrieval and RRF. Search runs without generation or provider keys.
 
 The [frozen comparison benchmark](eval/phase5/final_results.json) measured fixed questions. Only 3 of 20 live comparisons returned valid matrices. The comparison service remains fixture-only. [Reproduction notes](docs/reproduction.md) cover the original scores, later repair checks, offline verification, MiniLM and the parser and provider pilots.

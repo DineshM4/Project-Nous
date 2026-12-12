@@ -5,6 +5,9 @@ import json
 import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from time import perf_counter
+
+from . import dense as minilm
 
 from .embeddings import QUERIES
 from .indexing import Index, lexical_query, open_index
@@ -47,12 +50,26 @@ def lexical_hits(db, query, limit, document_ids):
     """, (*params, limit)).fetchall()
 
 
-def search(index, query, *, top_k=10, document_ids=None):
-    """Rank literal query terms across the eligible v2 documents."""
+def search(index, query, *, top_k=10, document_ids=None, mode="lexical", component_depth=None,
+           rrf_constant=None, dense_backend=None):
+    """Rank a v2 snapshot once and hydrate only the final unique hits."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 1024:
         raise ValueError("query must contain 1 to 1024 characters")
     if type(top_k) is not int or not 1 <= top_k <= 50:
         raise ValueError("top_k must be an integer between 1 and 50")
+    if mode not in MODES or (mode != "lexical" and index.dense is None):
+        raise ValueError("mode unavailable for this index")
+    if dense_backend is not None and (dense_backend != "numpy" or mode == "lexical"):
+        raise ValueError("incompatible dense backend")
+    if mode == "hybrid":
+        component_depth = max(top_k, 20) if component_depth is None else component_depth
+        rrf_constant = RRF_CONSTANT if rrf_constant is None else rrf_constant
+        if type(component_depth) is not int or not top_k <= component_depth <= 100:
+            raise ValueError("component depth must be between k and 100")
+        if type(rrf_constant) is not int or not 1 <= rrf_constant <= 1000:
+            raise ValueError("RRF constant must be between 1 and 1000")
+    elif component_depth is not None or rrf_constant is not None:
+        raise ValueError("fusion settings require hybrid mode")
     if document_ids is not None:
         if not isinstance(document_ids, (list, tuple)) or not 1 <= len(document_ids) <= 100:
             raise ValueError("select between 1 and 100 document IDs")
@@ -66,7 +83,36 @@ def search(index, query, *, top_k=10, document_ids=None):
             raise ValueError("unknown document ID in filter")
     dataset_id = index.manifest["source"]["dataset_id"]
     query = query.strip()
-    hits = lexical_hits(index.db, query, top_k, document_ids)
+    depth = component_depth or top_k
+    timings, branches = {}, {}
+    truncated = False
+    if mode != "dense":
+        start = perf_counter()
+        branches["lexical"] = lexical_hits(index.db, query, depth, document_ids)
+        timings["lexical"] = (perf_counter() - start) * 1000
+    if mode != "lexical":
+        start = perf_counter()
+        vector, count = minilm.encode([query], query=True)
+        truncated = bool(count)
+        timings["encoding"] = (perf_counter() - start) * 1000
+        start = perf_counter()
+        allowed = None
+        if document_ids is not None:
+            allowed = [row[0] for row in index.db.execute(
+                f"SELECT block_id FROM blocks WHERE paper_version_id IN ({placeholders})", document_ids)]
+        branches["dense"] = index.dense.nearest(vector, depth, allowed)
+        timings["dense"] = (perf_counter() - start) * 1000
+    if mode == "hybrid":
+        start = perf_counter()
+        fused = _fuse(branches["lexical"], branches["dense"], rrf_constant)
+        hits = [(hit.block_id, hit.score) for hit in fused[:top_k]]
+        timings["fusion"] = (perf_counter() - start) * 1000
+    else:
+        hits = branches[mode]
+    trace = {name: [{"passage_id": key, "rank": i, "score": value,
+                     "contribution": 1 / (rrf_constant + i) if mode == "hybrid" else None}
+                    for i, (key, value) in enumerate(branch, 1)] for name, branch in branches.items()}
+    start = perf_counter()
     results = []
     if hits:
         keys = [key for key, _ in hits]
@@ -79,8 +125,13 @@ def search(index, query, *, top_k=10, document_ids=None):
         for rank, (key, score) in enumerate(hits, 1):
             record, metadata = records[key]
             results.append({**metadata, **record, "dataset_id": dataset_id, "rank": rank, "score": score})
+    timings["fetch"] = (perf_counter() - start) * 1000
     return {"bundle_id": index.manifest["bundle_id"], "dataset_id": dataset_id,
-            "query": query, "mode": "lexical", "top_k": top_k, "document_ids": document_ids, "results": results}
+            "component_depth": component_depth, "rrf_constant": rrf_constant,
+            "dense_backend": "numpy" if mode != "lexical" else None,
+            "encoder": index.manifest["dense"]["encoder"] if mode != "lexical" else None,
+            "branches": trace, "timings_ms": timings, "query_truncated": truncated,
+            "query": query, "mode": mode, "top_k": top_k, "document_ids": document_ids, "results": results}
 
 
 def _dense(index, paper_id, dimension, limit):
@@ -96,13 +147,13 @@ def _dense(index, paper_id, dimension, limit):
     return sorted(ranked, key=lambda hit: (-hit[1], hit[0]))[:limit]
 
 
-def _fuse(lexical, dense):
+def _fuse(lexical, dense, constant=RRF_CONSTANT):
     lexical_ranks = {key: rank for rank, (key, _) in enumerate(lexical, 1)}
     dense_ranks = {key: rank for rank, (key, _) in enumerate(dense, 1)}
     candidates = []
     for key in lexical_ranks.keys() | dense_ranks.keys():
         ranks = lexical_ranks.get(key), dense_ranks.get(key)
-        score = sum(1 / (RRF_CONSTANT + rank) for rank in ranks if rank is not None)
+        score = sum(1 / (constant + rank) for rank in ranks if rank is not None)
         candidates.append(Candidate(key, score, *ranks))
     return sorted(candidates, key=lambda c: (-c.score, c.block_id))
 
@@ -156,10 +207,13 @@ def inspect(index, paper_id, dimension, mode, top_k):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    lexical = commands.add_parser("search", help="search an immutable v2 lexical bundle")
+    lexical = commands.add_parser("search", help="search an immutable v2 bundle")
     lexical.add_argument("--bundle", type=Path, required=True)
     lexical.add_argument("--query", required=True)
-    lexical.add_argument("--mode", choices=["lexical"], default="lexical")
+    lexical.add_argument("--mode", choices=MODES, default="lexical")
+    lexical.add_argument("--component-depth", type=int)
+    lexical.add_argument("--rrf-constant", type=int)
+    lexical.add_argument("--dense-backend", choices=["numpy"])
     lexical.add_argument("--top-k", type=int, default=10)
     lexical.add_argument("--document-id", action="append", dest="document_ids", help="repeat to include more documents")
     command = commands.add_parser("inspect")
@@ -174,11 +228,13 @@ def main():
             from .lexical_index import open_lexical
 
             with open_lexical(args.bundle) as index:
-                trace = search(index, args.query, top_k=args.top_k, document_ids=args.document_ids)
+                trace = search(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
+                               mode=args.mode, component_depth=args.component_depth,
+                               rrf_constant=args.rrf_constant, dense_backend=args.dense_backend)
         else:
             with open_index(args.bundle) as index:
                 trace = inspect(index, args.paper_id, args.dimension, args.mode, args.top_k)
-    except (ValueError, KeyError, OSError, sqlite3.Error) as error:
+    except (ValueError, KeyError, OSError, sqlite3.Error, minilm.EncoderUnavailable) as error:
         parser.exit(1, f"Retrieval error: {error}\n")
     print(json.dumps(trace, indent=2, ensure_ascii=False))
 

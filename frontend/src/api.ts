@@ -45,14 +45,14 @@ const errors: Record<string, string> = {
 }
 const envelope = z.object({ error: z.object({ code: z.string(), request_id: z.string() }) })
 
-async function json(path: string, init: RequestInit) {
+export async function json(path: string, init: RequestInit, messages = errors) {
   const response = await fetch(path, init)
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const problem = envelope.safeParse(body)
     if (problem.success) {
       const { code, request_id } = problem.data.error
-      throw new Error((errors[code] ?? 'The request failed.') + ' Request ID: ' + request_id)
+      throw new Error((messages[code] ?? 'The request failed.') + ' Request ID: ' + request_id)
     }
     throw new Error('The service returned HTTP ' + response.status + '. Try again.')
   }

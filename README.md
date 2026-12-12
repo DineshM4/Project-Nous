@@ -1,6 +1,6 @@
 # Project Nous
 
-Search scientific passages locally and trace each result to its source. The **v2 command line and search API** accept arbitrary queries over SQLite FTS5 indexes built from pinned PDFs or BEIR SciFact. The **v1 comparison demo** uses four fixed questions and shows the evidence behind each answer.
+Search scientific passages locally and trace each result to its source. The **Retrieval Lab, v2 command line and search API** accept arbitrary queries over SQLite FTS5 indexes built from pinned PDFs or BEIR SciFact. The **v1 comparison demo** uses four fixed questions and shows the evidence behind each answer.
 
 ## Try a search without credentials
 
@@ -20,6 +20,22 @@ Look for the original document ID, stable passage ID, score, text hash, attribut
 
 Terms are literal and joined with OR. Punctuation-only or unmatched queries return no hits. Blank queries and unknown document IDs are errors. Matching builds can reuse an existing output. Choose a fresh directory when inputs change.
 
+## Inspect a search in the browser
+
+After building the quickstart index, use Node 24 and npm to build the browser app.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
+uv run --locked uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+Open [Retrieval Lab](http://127.0.0.1:8000/lab). Search the synthetic papers for **training inference plain text passages** with k = 5 and a 3,200-byte budget. Open the first PDF link with Enter. Change only the budget to 165 bytes and select **Run again**. The same five passages keep their ranks and scores. Only the first fits.
+
+Choose **Research Explorer** and select Alpha to restrict the next search to one paper. Both presets use the same lexical search. The inspector keeps the two latest successful runs in memory and matches passages by ID. **Save run JSON** includes the query and passage text. Check reuse terms before sharing it.
+
+The app lists verified indexes at `/search/catalog` and reports search readiness at `/search/healthz`. The [comparison matrix](http://127.0.0.1:8000/) uses a separate fixture index described below. Search works independently.
+
 ## Search real sources
 
 - [BEIR SciFact](docs/reproduction.md#scifact) has 5,183 searchable titles and abstracts. The importer verifies checksums and judgments. Use the data locally and keep the test split out of tuning.
@@ -27,15 +43,15 @@ Terms are literal and joined with OR. Punctuation-only or unmatched queries retu
 
 ## Search API and context decisions
 
-Build at least one of the two indexes above. The example uses [SciFact](docs/reproduction.md#scifact). For the PDF index, replace `scifact` with `papers-local` in the request. The synthetic quickstart index is CLI-only.
+Build at least one search index. The example uses [SciFact](docs/reproduction.md#scifact). For the PDF index, replace `scifact` with `papers-local` in the request. Use `fixture` for the synthetic quickstart index at `work/demo-lex`.
 
-Start the search service from the repository root. The comparison demo uses a separate app on the same port, so stop one before starting the other.
+The browser app already serves the search API. To run the API alone, stop the browser server on port 8000 and run the following command from the repository root.
 
 ```sh
 uv run --locked uvicorn backend.search:app --host 127.0.0.1 --port 8000
 ```
 
-In a second terminal, check service health and send the same query with two context budgets.
+In a second terminal, check standalone service health and send the same query with two context budgets. When using the browser app, substitute `/search/healthz` for `/healthz`.
 
 `GET /healthz` lists verified aliases and their immutable bundle IDs. `scifact` maps to `work/phase-b/scifact-lex` and `papers-local` to `work/phase-b/papers-lex`. Use `GET /healthz?bundle_id=scifact` to check one alias. Startup verifies each bundle independently. A changed or unavailable snapshot returns 503 for that alias. Restart after publishing a verified replacement.
 
@@ -76,7 +92,7 @@ Open the [comparison screen](http://127.0.0.1:8000/), choose two or three papers
 uv run --locked --group test python -m pytest -q tests
 ```
 
-The test group includes PDF ingestion. The optional `parser-pilot` and `local-model` groups are only needed for their respective experiments. With the fixture index and frontend dependencies ready, run the browser checks on port 8174.
+The test group includes PDF ingestion. The optional `parser-pilot` and `local-model` groups are only needed for their respective experiments. With both synthetic indexes and frontend dependencies ready, run the browser checks on port 8174.
 
 ```sh
 (cd frontend && npx playwright install chromium)
@@ -87,6 +103,6 @@ With Chrome installed, use `BROWSER_CHANNEL=chrome npm --prefix frontend test` i
 
 ## Scope and results
 
-Arbitrary search currently uses lexical ranking. A browser inspector for ranking and context budgets and a SciFact relevance benchmark are planned. Local semantic search is still a separate encoder experiment.
+Arbitrary search currently uses lexical ranking. A SciFact relevance benchmark is planned. Local semantic search is still a separate encoder experiment.
 
 The [frozen comparison benchmark](eval/phase5/final_results.json) measured fixed questions. Only 3 of 20 live comparisons returned valid matrices. The comparison service remains fixture-only. [Reproduction notes](docs/reproduction.md) cover the original scores, later repair checks, offline verification, MiniLM and the parser and provider pilots.

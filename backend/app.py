@@ -1,4 +1,4 @@
-"""Local HTTP interface for the verified comparison fixture."""
+"""Local browser service for search and the verified comparison fixture."""
 
 import json
 import os
@@ -18,6 +18,7 @@ from ingestion.contracts import CorpusManifest
 from .comparison import compare
 from .generation import GenerationProvider, GenerationReply, GenerationRequest
 from .indexing import ROOT, open_index
+from .search import invalid_search, search_router
 from .schemas import ComparisonError, ComparisonInput, ComparisonResult, ErrorEnvelope
 
 
@@ -63,6 +64,7 @@ class BundleUnavailable(Exception):
 
 
 def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | None = None,
+               search_bundles: dict[str, Path] | None = None,
                frontend_dist: Path = ROOT / "frontend/dist"):
     if os.getenv("NOUS_MODE", "fixture") != "fixture":
         raise ValueError("the local HTTP service currently supports NOUS_MODE=fixture")
@@ -98,17 +100,21 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
             yield index, indexed_ids
 
     api = FastAPI(title="Project Nous")
+    api.include_router(search_router(search_bundles, health_path="/search/healthz"))
 
     @api.middleware("http")
     async def identify_request(request: Request, call_next):
         request.state.request_id = uuid4().hex
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
-        response.headers["X-Nous-Mode"] = "fixture"
+        if not request.url.path.startswith("/search"):
+            response.headers["X-Nous-Mode"] = "fixture"
         return response
 
     @api.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/search"):
+            return await invalid_search(request, exc)
         return error_response(ComparisonError(code="invalid_request", request_id=request.state.request_id))
 
     @api.exception_handler(BundleUnavailable)
@@ -157,7 +163,8 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
         api.mount("/assets", StaticFiles(directory=assets), name="frontend-assets")
 
     @api.get("/", response_class=FileResponse, include_in_schema=False)
-    def comparison_screen():
+    @api.get("/lab", response_class=FileResponse, include_in_schema=False)
+    def browser_screen():
         index_html = frontend_dist / "index.html"
         if not has_assets or not index_html.is_file():
             raise HTTPException(status_code=503, detail="Build the frontend and restart the fixture service.")

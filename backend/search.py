@@ -1,5 +1,6 @@
 """Read-only Retrieval Lab API. Run with uvicorn backend.search:app."""
 
+import json
 import logging
 import sqlite3
 from contextlib import asynccontextmanager, closing
@@ -9,7 +10,7 @@ from time import perf_counter
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, Request, Response
+from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, StringConstraints
@@ -23,6 +24,7 @@ from .retrieval import search
 
 
 DEFAULT_BUNDLES = {
+    "fixture": ROOT / "work/demo-lex",
     "papers-local": ROOT / "work/phase-b/papers-lex",
     "scifact": ROOT / "work/phase-b/scifact-lex",
 }
@@ -92,6 +94,7 @@ class RegisteredBundle:
     directory: Path
     manifest: dict
     stamps: tuple
+    papers: list[dict]
 
     def ready(self):
         try:
@@ -105,7 +108,24 @@ def error(request, code, status, message):
                         status_code=status)
 
 
-def create_app(bundles: dict[str, Path] | None = None):
+async def invalid_search(request: Request, exc: RequestValidationError):
+    fields = {item["loc"][:2] for item in exc.errors()}
+    if fields.intersection({("body", "mode"), ("body", "dense_backend"), ("body", "backend")}):
+        return error(request, "unsupported_backend", 422, "Only lexical search with SQLite FTS5 is available.")
+    messages = {
+        "query": "Enter a query of 1 to 1024 characters.",
+        "k": "Choose an integer k from 1 to 50.",
+        "context_bytes": f"Choose a byte budget from {EMPTY_CONTEXT_BYTES} to {MAX_CONTEXT_BYTES}.",
+        "document_ids": "Select 1 to 100 document IDs or omit the filter.",
+        "bundle_id": "Choose a registered bundle alias.",
+    }
+    for key, message in messages.items():
+        if ("body", key) in fields:
+            return error(request, "invalid_request", 422, message)
+    return error(request, "invalid_request", 422, "Invalid search configuration or JSON body.")
+
+
+def search_router(bundles=None, *, health_path="/healthz"):
     paths = dict(DEFAULT_BUNDLES if bundles is None else bundles)
     verified: dict[str, RegisteredBundle] = {}
 
@@ -116,7 +136,11 @@ def create_app(bundles: dict[str, Path] | None = None):
             try:
                 stamps = fingerprint(directory)
                 with open_lexical(directory) as index:
-                    entry = RegisteredBundle(directory, index.manifest, stamps)
+                    papers = []
+                    if index.manifest["source"].get("transform") == "canonical-pdf-block-v1":
+                        rows = index.db.execute("SELECT paper_version_id, metadata FROM papers ORDER BY paper_version_id")
+                        papers = [{"id": key, "title": json.loads(data)["attribution"]["title"]} for key, data in rows]
+                    entry = RegisteredBundle(directory, index.manifest, stamps, papers)
                     if entry.ready():
                         verified[alias] = entry
             except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
@@ -124,33 +148,15 @@ def create_app(bundles: dict[str, Path] | None = None):
         yield
         verified.clear()
 
-    api = FastAPI(title="Nous Retrieval Lab", lifespan=lifespan)
+    api = APIRouter(lifespan=lifespan)
 
-    @api.middleware("http")
-    async def identify(request: Request, call_next):
-        request.state.request_id = uuid4().hex
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request.state.request_id
-        return response
+    @api.get("/search/catalog")
+    def catalog():
+        return [{"alias": alias, "bundle_id": entry.manifest["bundle_id"],
+                 "dataset_id": entry.manifest["source"]["dataset_id"], "papers": entry.papers}
+                for alias, entry in verified.items() if entry.ready()]
 
-    @api.exception_handler(RequestValidationError)
-    async def invalid(request: Request, exc: RequestValidationError):
-        fields = {item["loc"][:2] for item in exc.errors()}
-        if fields.intersection({("body", "mode"), ("body", "dense_backend"), ("body", "backend")}):
-            return error(request, "unsupported_backend", 422, "Only lexical search with SQLite FTS5 is available.")
-        messages = {
-            "query": "Enter a query of 1 to 1024 characters.",
-            "k": "Choose an integer k from 1 to 50.",
-            "context_bytes": f"Choose a byte budget from {EMPTY_CONTEXT_BYTES} to {MAX_CONTEXT_BYTES}.",
-            "document_ids": "Select 1 to 100 document IDs or omit the filter.",
-            "bundle_id": "Choose a registered bundle alias.",
-        }
-        for key, message in messages.items():
-            if ("body", key) in fields:
-                return error(request, "invalid_request", 422, message)
-        return error(request, "invalid_request", 422, "Invalid search configuration or JSON body.")
-
-    @api.get("/healthz")
+    @api.get(health_path)
     def health(response: Response, bundle_id: str | None = None):
         aliases = [bundle_id] if bundle_id is not None else paths
         available = {alias: verified[alias].manifest["bundle_id"] for alias in aliases
@@ -187,6 +193,21 @@ def create_app(bundles: dict[str, Path] | None = None):
                             dataset_id=ranked["dataset_id"], results=ranked["results"],
                             config=config.model_copy(update={"document_ids": ranked["document_ids"]}),
                             context=context, retrieval_ms=(retrieved - start) * 1000, packing_ms=packing_ms)
+
+    return api
+
+
+def create_app(bundles: dict[str, Path] | None = None):
+    api = FastAPI(title="Nous Retrieval Lab")
+    api.include_router(search_router(bundles))
+    api.add_exception_handler(RequestValidationError, invalid_search)
+
+    @api.middleware("http")
+    async def identify(request: Request, call_next):
+        request.state.request_id = uuid4().hex
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request.state.request_id
+        return response
 
     return api
 

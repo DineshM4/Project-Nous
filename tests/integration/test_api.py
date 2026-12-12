@@ -228,3 +228,32 @@ def test_search_corrupt_or_changed_snapshot_fails_closed(lexical_bundle, tmp_pat
             r = client.post("/search", json={"bundle_id": alias, "query": "example"})
             assert r.status_code == 503 and str(tmp_path) not in r.text
             assert r.json()["error"]["request_id"] == r.headers["X-Request-ID"]
+
+
+def test_lab_uses_verified_search_without_comparison_or_provider(lexical_bundle, tmp_path):
+    api = create_app(index_dir=tmp_path / "missing", provider=lambda _: pytest.fail("provider called"),
+                     search_bundles={"fixture": lexical_bundle, "missing": tmp_path / "missing"})
+    with TestClient(api) as client:
+        assert client.get("/healthz").status_code == 503
+        health = client.get("/search/healthz").json()
+        catalog = client.get("/search/catalog").json()
+        assert len(catalog) == 1
+        corpus = catalog[0]
+        assert corpus["alias"] == "fixture"
+        assert corpus["bundle_id"] == health["bundles"]["fixture"]
+        assert corpus["dataset_id"] == "nous-fixture"
+        assert {p["id"]: p["title"] for p in corpus["papers"]} == {
+            p["paper_version_id"]: p["attribution"]["title"] for p in fixture("sources/manifest")["papers"]
+        }
+        body = {"bundle_id": "fixture", "query": "inference", "document_ids": ["synthetic-alpha-v1"]}
+        response = client.post("/search", json=body)
+        assert response.status_code == 200 and "X-Nous-Mode" not in response.headers
+        assert response.json()["bundle_id"] == corpus["bundle_id"]
+        assert response.json()["generation"] == "not_run"
+        assert {h["document_id"] for h in response.json()["results"]} == {"synthetic-alpha-v1"}
+        bad = client.post("/search", json={**body, "mode": "dense"})
+        assert bad.status_code == 422 and bad.json()["error"]["code"] == "unsupported_backend"
+        assert bad.headers["X-Request-ID"] == bad.json()["error"]["request_id"]
+        (lexical_bundle / "bundle.json").write_text("{}")
+        assert client.get("/search/catalog").json() == []
+        assert client.post("/search", json=body).status_code == 503

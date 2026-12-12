@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { compare, dimensionIds, dimensions, loadPapers, type Matrix, type Paper } from './api'
 import { ComparisonMatrix, paperTitle } from './ComparisonMatrix'
+import { SearchLab } from './SearchLab'
 import './style.css'
 
 type Result = { kind: 'idle' | 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; matrix: Matrix }
@@ -10,7 +11,7 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : 'The service could not be reached.'
 }
 
-function App() {
+function Comparison() {
   const [papers, setPapers] = useState<Paper[]>([])
   const [libraryError, setLibraryError] = useState('')
   const [libraryAttempt, setLibraryAttempt] = useState(0)
@@ -49,9 +50,7 @@ function App() {
     }
   }
 
-  return <>
-    <header><div className="bar"><span className="brand"><b aria-hidden="true">N</b>Project Nous</span>
-      <span className="mode">Fixture example</span></div></header>
+  return (
     <main>
       <h1>Compare papers</h1>
       <p className="intro">Compare retrieval methods across four dimensions using synthetic research papers.</p>
@@ -88,6 +87,21 @@ function App() {
         </section>
       </div>
     </main>
+  )
+}
+
+function App() {
+  const lab = location.pathname === '/lab'
+  document.title = (lab ? 'Retrieval Lab' : 'Compare papers') + ' · Project Nous'
+  return <>
+    <header><div className="bar"><span className="brand"><b aria-hidden="true">N</b>Project Nous</span>
+      <nav aria-label="Workspace">
+        <a href="/lab" aria-current={lab ? 'page' : undefined}>Retrieval Lab</a>
+        <a href="/" aria-current={lab ? undefined : 'page'}>Comparison matrix</a>
+      </nav>
+      <span className="mode">{lab ? 'Lexical · FTS5' : 'Fixture example'}</span>
+    </div></header>
+    {lab ? <SearchLab /> : <Comparison />}
   </>
 }
 

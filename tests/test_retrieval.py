@@ -197,3 +197,18 @@ def test_search_preserves_accented_words_in_decomposed_queries(tmp_path):
         hits = retrieval.search(index, "nai\u0308ve")["results"]
         assert hits == retrieval.search(index, "naïve")["results"]
         assert [hit["document_id"] for hit in hits] == ["1"]
+
+
+def test_pdf_lexical_rankings_match_v1(comparison_index, comparison_index_dir, tmp_path):
+    from backend.indexing import ROOT
+    from backend.lexical_index import build_pdf_lexical, open_lexical
+
+    manifest = ROOT / "tests/fixtures/comparisons/sources/manifest.json"
+    target = tmp_path / "lexical"
+    build_pdf_lexical(comparison_index_dir.parent / "corpus", target, fixture_manifest=manifest)
+    with open_lexical(target) as index:
+        for (paper,) in comparison_index.db.execute("SELECT paper_version_id FROM papers"):
+            for dimension, text in QUERIES.items():
+                expected = retrieval.retrieve(comparison_index, paper, dimension, "lexical")
+                hits = retrieval.search(index, text, top_k=5, document_ids=[paper])["results"]
+                assert [(h["passage_id"], h["score"]) for h in hits] == [(h.block_id, h.score) for h in expected]

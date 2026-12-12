@@ -13,6 +13,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from ingestion.contracts import CorpusManifest
+
 from .comparison import compare
 from .generation import GenerationProvider, GenerationReply, GenerationRequest
 from .indexing import ROOT, open_index
@@ -68,14 +70,19 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
         index_dir = LEGACY_INDEX_DIR if LEGACY_INDEX_DIR.exists() and not INDEX_DIR.exists() else INDEX_DIR
     if provider is None:
         provider = fixture_provider(os.getenv("NOUS_FIXTURE_EXAMPLE", "complete"))
-    manifest = json.loads((FIXTURES / "sources/manifest.json").read_bytes())
-    sources = {p["pdf"]["path"]: p["pdf"]["pin"] for p in manifest["papers"]}
-    papers = [{"paper_version_id": paper["paper_version_id"], "title": paper["attribution"]["title"],
-               "source_path": paper["pdf"]["path"], "page_count": paper["pdf"]["pin"]["page_count"]}
-              for paper in manifest["papers"]]
-    paper_ids = {paper["paper_version_id"] for paper in papers}
+    manifest = CorpusManifest.model_validate_json((FIXTURES / "sources/manifest.json").read_bytes())
+    sources = {p.pdf.path: p.pdf.pin for p in manifest.papers}
+    papers = [{"paper_version_id": p.paper_version_id, "title": p.attribution.title,
+               "source_path": p.pdf.path, "page_count": p.pdf.pin.page_count} for p in manifest.papers]
+    paper_ids = frozenset(p.paper_version_id for p in manifest.papers)
 
-    original_ids = set(json.loads((FIXTURES / "complete.json").read_bytes())["paper_version_ids"])
+    # The original two-paper index predates the third fixture PDF.
+    original_ids = frozenset(json.loads((FIXTURES / "complete.json").read_bytes())["paper_version_ids"])
+    original = manifest.model_copy(update={"papers": [p for p in manifest.papers if p.paper_version_id in original_ids]})
+    expected_digests = {
+        paper_ids: sha256(manifest.snapshot_bytes()).hexdigest(),
+        original_ids: sha256(original.snapshot_bytes()).hexdigest(),
+    }
 
     @contextmanager
     def verified_index():
@@ -83,9 +90,9 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
         with ExitStack() as resources:
             try:
                 index = resources.enter_context(open_index(index_dir, expected_encoder="fixture"))
-                indexed_ids = {row[0] for row in index.db.execute("SELECT paper_version_id FROM papers")}
-                if indexed_ids != paper_ids and indexed_ids != original_ids:
-                    raise ValueError("index does not contain the comparison fixture")
+                indexed_ids = frozenset(row[0] for row in index.db.execute("SELECT paper_version_id FROM papers"))
+                if index.metadata["manifest_sha256"] != expected_digests[indexed_ids]:
+                    raise ValueError("index differs from the fixture source manifest")
             except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
                 raise BundleUnavailable from exc
             yield index, indexed_ids
@@ -128,7 +135,7 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
             content = (ROOT / source).read_bytes()
         except OSError as exc:
             raise BundleUnavailable from exc
-        if sha256(content).hexdigest() != pin["sha256"]:
+        if sha256(content).hexdigest() != pin.sha256:
             raise BundleUnavailable
         return Response(content, media_type="application/pdf")
 

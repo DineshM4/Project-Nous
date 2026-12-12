@@ -1,6 +1,5 @@
 """Deterministic, page-local evidence blocks from pinned PDF text."""
 
-import json
 import re
 import unicodedata
 from collections.abc import Iterator
@@ -10,7 +9,7 @@ from pathlib import Path
 
 import pymupdf
 
-from .contracts import CanonicalBlock, PageLocator, Paper, ParserConfig, PdfPin, SourceSpan
+from .contracts import CanonicalBlock, PageLocator, Paper, ParserConfig, PdfPin, SourceSpan, stable_json
 from .ingest_papers import AcquisitionError, open_verified_pdf, pdf_cache_path
 
 
@@ -34,10 +33,6 @@ class NormalizedPaper:
     blocks: list[CanonicalBlock]
     empty_pages: list[int]
     corrected_pages: list[int]
-
-
-def stable_json(value: object) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def normalize_text(text: str) -> str:

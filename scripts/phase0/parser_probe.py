@@ -1,4 +1,4 @@
-"""Disposable Phase 0 parser probe. Run outside pytest's global Docling stub.
+"""Phase 0 parser probe with a supervised worker process.
 
 Writes previews and measurements, not production canonical blocks. RSS limits
 are polled safeguards; macOS does not provide a portable hard RSS limit here.

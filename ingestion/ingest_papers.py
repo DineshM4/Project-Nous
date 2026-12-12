@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
-import logging
 import os
 import re
 import ssl
 import stat
 import sys
-import tarfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -25,7 +22,6 @@ from typing import TYPE_CHECKING, BinaryIO, Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-import arxiv
 import requests
 
 if __package__:
@@ -36,121 +32,11 @@ else:
 if TYPE_CHECKING:
     from pymupdf import Document
 
-    from docling.document_converter import DocumentConverter
-
-
-logger = logging.getLogger(__name__)
 
 MAX_PDF_BYTES = 32 * 1024 * 1024
 SOCKET_TIMEOUT_SECONDS = 10
 DOWNLOAD_TIMEOUT_SECONDS = 60
 ARXIV_WATERMARK = re.compile(r"^arXiv:[ \t]*(\d{4}\.\d{4,5}v[1-9]\d*)\s+\[", re.MULTILINE)
-
-
-def download_file(url: str, dest_path: str, headers: dict = None) -> bool:
-    """Downloads a file safely using requests with custom headers."""
-    try:
-        response = requests.get(url, stream=True, headers=headers, timeout=30)
-        response.raise_for_status()
-        with open(dest_path, 'wb') as f:
-            for chunk in response.iter_content(chunk_size=8192):
-                if chunk:  # Filter out keep-alive new chunks
-                    f.write(chunk)
-        return True
-    except Exception as e:
-        logger.error(f"Failed to download {url}: {e}")
-        return False
-
-
-def fetch_raw(arxiv_id: str, client: arxiv.Client, converter: DocumentConverter, dest_dir: str = "raw") -> dict | None:
-    """
-    Legacy acquisition for callers that still consume LaTeX or Docling Markdown.
-    """
-    try:
-        search = arxiv.Search(id_list=[arxiv_id])
-        result = next(client.results(search), None)
-        if result is None:
-            logger.error(f"No results found for {arxiv_id}")
-            return None
-    except Exception as e:
-        logger.error(f"Error searching for {arxiv_id}: {e}")
-        return None
-
-    dest_path = Path(dest_dir)
-    dest_path.mkdir(parents=True, exist_ok=True)
-
-    meta = {
-        "arxiv_id": arxiv_id,
-        "title": result.title,
-        "authors": [a.name for a in result.authors],
-        "published": result.published.isoformat(),
-        "summary": result.summary
-    }
-
-    # Custom headers required by arXiv API to prevent rate-limiting/blocks
-    headers = {
-        "User-Agent": "MyRAGProject/1.0 (dineshkumar.madasamy@gmail.com)"}
-
-    # 1. Try LaTeX source
-    try:
-        logger.info(f"Downloading source for {arxiv_id}...")
-        source_url = f"https://arxiv.org/e-print/{arxiv_id}"
-        response = requests.get(source_url, headers=headers, timeout=30)
-
-        if response.status_code == 200:
-            # OPTIMIZATION: Collect text fragments in a list instead of string concatenation (+=)
-            tex_fragments = []
-
-            try:
-                with tarfile.open(fileobj=io.BytesIO(response.content), mode="r:gz") as tar:
-                    tex_members = sorted(
-                        [m for m in tar.getmembers() if m.name.endswith('.tex')],
-                        key=lambda x: x.name
-                    )
-
-                    for member in tex_members:
-                        try:
-                            f = tar.extractfile(member)
-                            if f:
-                                tex_fragments.append(
-                                    f"\n\n% --- File: {member.name} ---\n\n")
-                                tex_fragments.append(
-                                    f.read().decode('utf-8', errors='ignore'))
-                        except Exception as e:
-                            logger.warning(
-                                f"Could not read {member.name}: {e}")
-            except Exception as e:
-                logger.warning(
-                    f"Tarfile extraction failed for {arxiv_id}: {e}")
-
-            # Merge the fragments highly efficiently only if we found any text
-            if tex_fragments:
-                tex_content = "".join(tex_fragments)
-                logger.info(f"{arxiv_id}: Fetched via LaTeX")
-                return {**meta, "source_type": "latex", "content": tex_content}
-        else:
-            logger.warning(
-                f"Failed to fetch LaTeX for {arxiv_id}. HTTP {response.status_code}")
-
-    except Exception as e:
-        logger.warning(f"LaTeX fetch failed for {arxiv_id}: {e}")
-
-    # 2. Fallback to PDF via Docling
-    pdf_path = dest_path / f"{arxiv_id}.pdf"
-    try:
-        logger.info(f"Downloading PDF for {arxiv_id}...")
-        if download_file(result.pdf_url, str(pdf_path), headers=headers):
-            logger.info(f"{arxiv_id}: Converting PDF via Docling...")
-            conv_result = converter.convert(str(pdf_path))
-            doc_text = conv_result.document.export_to_markdown()
-            return {**meta, "source_type": "docling_pdf", "content": doc_text}
-    except Exception as e:
-        logger.error(f"PDF fetch/conversion failed for {arxiv_id}: {e}")
-        return None
-    finally:
-        # Clean up the PDF whether conversion succeeded or failed
-        if pdf_path.exists():
-            pdf_path.unlink()
 
 
 class AcquisitionError(Exception):

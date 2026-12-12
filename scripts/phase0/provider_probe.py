@@ -245,7 +245,7 @@ def self_test(output):
         return httpx2.Response(200, json={'candidates':[{'content':{'role':'model','parts':[{'text':json.dumps(fake_matrix(gap))}]},'finishReason':'STOP'}], 'usageMetadata':{'promptTokenCount':100,'candidatesTokenCount':100,'totalTokenCount':200}, 'modelVersion':GENERATION_MODEL})
     guard = RequestGuard()
     with make_client(sentinel, guard, httpx2.MockTransport(success)) as client:
-        report, error = run_probes(client, guard, output, sentinel, mode='mock_transport')
+        _, error = run_probes(client, guard, output, sentinel, mode='mock_transport')
     assert error is None and guard.attempts == 4
     for index, task in [(0,'RETRIEVAL_DOCUMENT'),(1,'RETRIEVAL_QUERY')]:
         body=json.loads(calls[index].content)
@@ -259,8 +259,6 @@ def self_test(output):
     assert guard.attempts == 4
     assert all(r.headers.get('x-goog-api-key') == sentinel for r in calls)
     assert all(sentinel.encode() not in r.content and sentinel not in str(r.url) for r in calls)
-    report['mode'] = 'mock_transport'; report['billing_evidence'] = 'No real account or network used.'
-    save(output/'provider-report.json', report, sentinel)
     failures=[]
     for status, expected in [(429,'quota_exhausted'),(403,'access_denied')]:
         count=[]
@@ -325,7 +323,7 @@ def main():
     guard=RequestGuard()
     try:
         with make_client(key,guard) as client:
-            report,error=run_probes(client,guard,output,key)
+            _, error = run_probes(client, guard, output, key)
         print('Secret-free report: '+str(output/'provider-report.json'))
         return 0 if error is None else 1
     except Exception as exc:

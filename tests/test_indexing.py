@@ -147,3 +147,159 @@ def test_fixture_manifest_cannot_override_release_verification(source, tmp_path)
         indexing.build_index(source, tmp_path / "index", "fixture",
                              fixture_manifest=indexing.ROOT / "tests/fixtures/comparisons/sources/manifest.json")
     assert not (tmp_path / "index").exists()
+
+
+def test_pdf_lexical_snapshot_and_rebuild(source, tmp_path):
+    from backend.lexical_index import build_pdf_lexical, open_lexical
+
+    first = tmp_path / "lexical"
+    meta = build_pdf_lexical(source.parent, first)
+    assert build_pdf_lexical(source.parent, first) == meta
+    assert build_pdf_lexical(source.parent, tmp_path / "rebuilt") == meta
+    original = {b["block_id"]: b for b in map(json.loads, source.read_text().splitlines())}
+    with open_lexical(first) as index:
+        assert index.manifest["document_count"] == 1
+        for key, canonical in index.db.execute("SELECT block_id, canonical FROM blocks ORDER BY rowid"):
+            record = json.loads(canonical)
+            assert record["passage_id"] == key
+            assert record["content_sha256"] == original[key]["content_sha256"]
+            assert record["locator"]["source_spans"] == original[key]["source_spans"]
+            assert record["locator"]["value"] == original[key]["locator"]["value"]
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            index.db.execute("DELETE FROM blocks")
+
+
+@pytest.mark.parametrize("damage", ["sqlite", "row_map", "version", "missing"])
+def test_lexical_bundle_rejects_damage(source, tmp_path, damage):
+    from backend.lexical_index import build_pdf_lexical, digest, open_lexical
+
+    target = tmp_path / "lexical"
+    meta = build_pdf_lexical(source.parent, target)
+    if damage == "missing":
+        (target / "index.sqlite").unlink()
+    elif damage == "sqlite":
+        with (target / "index.sqlite").open("ab") as f:
+            f.write(b"stale")
+    else:
+        if damage == "version":
+            meta["version"] = 3
+        else:
+            meta["row_map_sha256"] = digest(["wrong row"])
+        del meta["bundle_id"]
+        meta["bundle_id"] = digest(meta)
+        (target / "bundle.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError):
+        with open_lexical(target):
+            pass
+
+
+def test_scifact_rejects_unpinned_inputs(tmp_path):
+    from ingestion.scifact import INPUT_SHA256, read_inputs
+
+    (tmp_path / "qrels").mkdir()
+    for name in INPUT_SHA256:
+        (tmp_path / name).write_bytes(b"unverified")
+    with pytest.raises(ValueError, match="corpus.jsonl"):
+        read_inputs(tmp_path)
+    with pytest.raises(ValueError, match="archive checksum"):
+        read_inputs(tmp_path / "corpus.jsonl")
+
+
+def test_scifact_duplicate_ids_and_qrel_references():
+    from ingestion.scifact import records, split_counts
+
+    with pytest.raises(ValueError, match="duplicate record"):
+        list(records(b'{"_id":"a"}\n{"_id":"a"}', "corpus"))
+    header = b"query-id\tcorpus-id\tscore\n"
+    files = {"queries.jsonl": b'{"_id":"a","text":"x"}\n{"_id":"b","text":"y"}',
+             "qrels/train.tsv": header + b"a\tp\t1\n", "qrels/test.tsv": header + b"b\tq\t1\n"}
+    assert split_counts(files, {"p", "q"})["test"]["positive_pairs"] == 1
+    for rows, reason in [(b"a\tq\t1\n", "overlapping"), (b"b\tz\t1\n", "orphan"),
+                         (b"b\tq\t1\nb\tq\t1\n", "duplicate judgment"), (b"", "split IDs")]:
+        with pytest.raises(ValueError, match=reason):
+            split_counts({**files, "qrels/test.tsv": header + rows}, {"p", "q"})
+
+
+def test_dataset_passage_preserves_native_fields_and_identity():
+    import hashlib
+    from ingestion.scifact import corpus_records
+
+    source = {"_id": "0042", "title": "Café", "text": " First abstract sentence."}
+    documents, passages = corpus_records(json.dumps(source).encode())
+    passage, = passages
+    assert passage["document_id"] == "0042"
+    assert documents["0042"]["license"]["abstract_database"] == "ODC-By-1.0"
+    assert passage["locator"]["record_id"] == "0042"
+    for field, (start, end) in passage["locator"]["fields"].items():
+        assert passage["text"][start:end] == source[field]
+    assert passage["content_sha256"] == hashlib.sha256(passage["text"].encode()).hexdigest()
+    assert corpus_records(json.dumps(source).encode())[1] == passages
+
+
+@pytest.mark.parametrize("damage", ["rights", "parent", "text", "locator", "record_id", "passage_id", "dataset_id"])
+def test_bad_passage_never_publishes(tmp_path, damage):
+    from backend.lexical_index import build_lexical
+    from ingestion.scifact import corpus_records
+
+    documents, passages = corpus_records(b'{"_id":"1","title":"A","text":"An abstract."}')
+    source = {"dataset_id": "example"}
+    if damage == "rights":
+        del documents["1"]["license"]
+    elif damage == "parent":
+        passages[0]["document_id"] = "missing"
+    elif damage == "locator":
+        del passages[0]["locator"]
+    elif damage == "record_id":
+        passages[0]["locator"]["record_id"] = "another"
+    elif damage == "passage_id":
+        passages[0]["passage_id"] = ""
+    elif damage == "dataset_id":
+        source.clear()
+    else:
+        passages[0]["text"] = "wrong text"
+    output = tmp_path / "bad"
+    with pytest.raises(ValueError):
+        build_lexical(output, source, documents, passages)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("damage", [
+    "UPDATE blocks SET canonical = (SELECT canonical FROM blocks WHERE rowid = 1) WHERE rowid = 2",
+    "UPDATE blocks SET paper_version_id = 'wrong-parent' WHERE rowid = 1",
+    "UPDATE blocks SET text = 'unrelated' WHERE rowid = 1",
+    "UPDATE papers SET metadata = '{}'",
+    "DROP TABLE blocks_fts",
+    "INSERT INTO blocks_fts(blocks_fts) VALUES ('delete-all')",
+])
+def test_lexical_verification_checks_database_contents(source, tmp_path, damage):
+    from contextlib import closing
+
+    from backend.lexical_index import build_pdf_lexical, digest, open_lexical
+
+    target = tmp_path / "lexical"
+    meta = build_pdf_lexical(source.parent, target)
+    path = target / "index.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(damage)
+    # Simulate a faulty build that checksummed its output after the mistake.
+    meta["sqlite_sha256"] = indexing.checksum(path)
+    del meta["bundle_id"]
+    meta["bundle_id"] = digest(meta)
+    (target / "bundle.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError):
+        with open_lexical(target):
+            pass
+
+
+def test_scifact_warns_about_duplicate_query_text_across_distinct_ids():
+    from ingestion.scifact import split_counts
+
+    header = b"query-id\tcorpus-id\tscore\n"
+    files = {
+        "queries.jsonl": b'{"_id":"a","text":"same"}\n{"_id":"b","text":"same"}',
+        "qrels/train.tsv": header + b"a\tp\t1\n",
+        "qrels/test.tsv": header + b"b\tp\t1\n",
+    }
+    with pytest.warns(UserWarning, match="exclude train IDs from tuning: a"):
+        counts = split_counts(files, {"p"})
+    assert counts["train"]["queries"] == counts["test"]["queries"] == 1

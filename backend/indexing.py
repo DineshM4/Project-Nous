@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 import sys
+import unicodedata
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,20 +18,31 @@ import numpy as np
 from .embeddings import DOCUMENT, MODELS, QUERIES, QUERY, embedding_contract, normalized, offline_encoder
 
 
+FTS_INTEGRITY_CHECK = "INSERT INTO blocks_fts(blocks_fts, rank) VALUES ('integrity-check', 1)"
 ARTIFACTS = ("index.sqlite", "documents.npy", "queries.npy")
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def checksum(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def lexical_query(text):
     """Quote literal terms for a parameterized FTS5 MATCH query. Empty input has no hits."""
+    text = unicodedata.normalize("NFC", text)
     return " OR ".join(f'"{term}"' for term in re.findall(r"[^\W_]+", text, re.UNICODE))
 
 
 def write_database(path, papers, blocks, corpus):
+    paper_rows = ((p["paper_version_id"], json.dumps(p)) for p in papers)
+    block_rows = ((i, b["block_id"], b["paper_version_id"], b["text"], json.dumps(b))
+                  for i, b in enumerate(blocks, 1))
+    write_database_rows(path, paper_rows, block_rows, corpus)
+
+
+def write_database_rows(path, paper_rows, block_rows, corpus):
+    """Write the shared passage store and verify its external-content FTS5 index."""
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript("""
@@ -48,14 +60,10 @@ def write_database(path, papers, blocks, corpus):
         except sqlite3.OperationalError as error:
             raise ValueError("SQLite FTS5 is required to build the index") from error
         db.execute("INSERT INTO corpus VALUES (?, ?)", (corpus["manifest_sha256"], corpus["blocks_sha256"]))
-        db.executemany("INSERT INTO papers VALUES (?, ?)",
-                       [(p["paper_version_id"], json.dumps(p)) for p in papers])
-        db.executemany("INSERT INTO blocks VALUES (?, ?, ?, ?, ?)", [
-            (i, b["block_id"], b["paper_version_id"], b["text"], json.dumps(b))
-            for i, b in enumerate(blocks, 1)
-        ])
+        db.executemany("INSERT INTO papers VALUES (?, ?)", paper_rows)
+        db.executemany("INSERT INTO blocks VALUES (?, ?, ?, ?, ?)", block_rows)
         db.execute("INSERT INTO blocks_fts(blocks_fts) VALUES ('rebuild')")
-        db.execute("INSERT INTO blocks_fts(blocks_fts, rank) VALUES ('integrity-check', 1)")
+        db.execute(FTS_INTEGRITY_CHECK)
 
 
 @dataclass
@@ -165,10 +173,33 @@ def main():
     build.add_argument("--out", type=Path, required=True)
     build.add_argument("--embedding", choices=MODELS, required=True)
     build.add_argument("--fixture-manifest", type=Path, help="pinned source manifest for a synthetic fixture build")
+    lexical = commands.add_parser("build-lexical", help="adapt a verified PDF bundle for arbitrary lexical search")
+    lexical.add_argument("--source", type=Path, required=True)
+    lexical.add_argument("--out", type=Path, required=True)
+    lexical.add_argument("--data-root", type=Path, default=ROOT, help="checkout with pinned PDFs and manifest")
+    lexical.add_argument("--fixture-manifest", type=Path)
     verify = commands.add_parser("verify")
     verify.add_argument("--bundle", type=Path, required=True)
     verify.add_argument("--embedding", choices=MODELS)
     args = parser.parse_args()
+    if args.command == "build-lexical":
+        from ingestion.cli import BundleError
+        from .lexical_index import build_pdf_lexical
+
+        try:
+            meta = build_pdf_lexical(args.source, args.out, root=args.data_root, fixture_manifest=args.fixture_manifest)
+        except BundleError as exc:
+            raise ValueError(f"PDF source verification failed: {exc}") from exc
+        print(json.dumps(meta, indent=2))
+        return
+    if args.command == "verify" and json.loads((args.bundle / "bundle.json").read_bytes())["version"] == 2:
+        from .lexical_index import open_lexical
+
+        if args.embedding is not None:
+            raise ValueError("a lexical-only bundle has no embedding model")
+        with open_lexical(args.bundle) as index:
+            print(f"Verified lexical bundle {index.manifest['bundle_id']}, {index.manifest['passage_count']} passages")
+        return
     if args.command == "build":
         build_index(args.blocks, args.out, args.embedding, fixture_manifest=args.fixture_manifest)
         directory = args.out

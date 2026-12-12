@@ -1,4 +1,4 @@
-"""Rank evidence for one pinned paper and one fixed comparison dimension."""
+"""Search a versioned corpus or inspect a legacy paper comparison."""
 
 import argparse
 import json
@@ -25,16 +25,62 @@ class Candidate:
 
 
 def _lexical(index, paper_id, query, limit):
+    return lexical_hits(index.db, query, limit, [paper_id])
+
+
+def lexical_hits(db, query, limit, document_ids):
     # FTS5 uses corpus-wide term statistics and gives better matches lower scores.
     expression = lexical_query(query)
     if not expression:
         return []
-    return index.db.execute("""
+    params = [expression]
+    condition = ""
+    if document_ids is not None:
+        placeholders = ",".join("?" for _ in document_ids)
+        condition = f"AND b.paper_version_id IN ({placeholders})"
+        params.extend(document_ids)
+    return db.execute(f"""
         SELECT b.block_id, -bm25(blocks_fts) AS score
         FROM blocks_fts JOIN blocks AS b ON b.rowid = blocks_fts.rowid
-        WHERE b.paper_version_id = ? AND blocks_fts MATCH ?
+        WHERE blocks_fts MATCH ? {condition}
         ORDER BY score DESC, b.block_id ASC LIMIT ?
-    """, (paper_id, expression, limit)).fetchall()
+    """, (*params, limit)).fetchall()
+
+
+def search(index, query, *, top_k=10, document_ids=None):
+    """Rank literal query terms across the eligible v2 documents."""
+    if not isinstance(query, str) or not 1 <= len(query.strip()) <= 1024:
+        raise ValueError("query must contain 1 to 1024 characters")
+    if type(top_k) is not int or not 1 <= top_k <= 50:
+        raise ValueError("top_k must be an integer between 1 and 50")
+    if document_ids is not None:
+        if not isinstance(document_ids, (list, tuple)) or not 1 <= len(document_ids) <= 100:
+            raise ValueError("select between 1 and 100 document IDs")
+        if any(not isinstance(key, str) or not key.strip() for key in document_ids):
+            raise ValueError("invalid document ID")
+        document_ids = sorted(set(document_ids))
+        placeholders = ",".join("?" for _ in document_ids)
+        found = index.db.execute(f"SELECT count(*) FROM papers WHERE paper_version_id IN ({placeholders})",
+                                 document_ids).fetchone()[0]
+        if found != len(document_ids):
+            raise ValueError("unknown document ID in filter")
+    dataset_id = index.manifest["source"]["dataset_id"]
+    query = query.strip()
+    hits = lexical_hits(index.db, query, top_k, document_ids)
+    results = []
+    if hits:
+        keys = [key for key, _ in hits]
+        placeholders = ",".join("?" for _ in keys)
+        rows = index.db.execute(f"""
+            SELECT b.block_id, b.canonical, p.metadata FROM blocks b
+            JOIN papers p USING (paper_version_id) WHERE b.block_id IN ({placeholders})
+        """, keys)
+        records = {key: (json.loads(record), json.loads(metadata)) for key, record, metadata in rows}
+        for rank, (key, score) in enumerate(hits, 1):
+            record, metadata = records[key]
+            results.append({**metadata, **record, "dataset_id": dataset_id, "rank": rank, "score": score})
+    return {"bundle_id": index.manifest["bundle_id"], "dataset_id": dataset_id,
+            "query": query, "mode": "lexical", "top_k": top_k, "document_ids": document_ids, "results": results}
 
 
 def _dense(index, paper_id, dimension, limit):
@@ -109,7 +155,14 @@ def inspect(index, paper_id, dimension, mode, top_k):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    command = parser.add_subparsers(dest="command", required=True).add_parser("inspect")
+    commands = parser.add_subparsers(dest="command", required=True)
+    lexical = commands.add_parser("search", help="search an immutable v2 lexical bundle")
+    lexical.add_argument("--bundle", type=Path, required=True)
+    lexical.add_argument("--query", required=True)
+    lexical.add_argument("--mode", choices=["lexical"], default="lexical")
+    lexical.add_argument("--top-k", type=int, default=10)
+    lexical.add_argument("--document-id", action="append", dest="document_ids", help="repeat to include more documents")
+    command = commands.add_parser("inspect")
     command.add_argument("--bundle", type=Path, required=True)
     command.add_argument("--paper-id", required=True)
     command.add_argument("--dimension", choices=QUERIES, required=True)
@@ -117,8 +170,14 @@ def main():
     command.add_argument("--top-k", type=int, choices=range(1, MAX_HITS + 1), default=MAX_HITS)
     args = parser.parse_args()
     try:
-        with open_index(args.bundle) as index:
-            trace = inspect(index, args.paper_id, args.dimension, args.mode, args.top_k)
+        if args.command == "search":
+            from .lexical_index import open_lexical
+
+            with open_lexical(args.bundle) as index:
+                trace = search(index, args.query, top_k=args.top_k, document_ids=args.document_ids)
+        else:
+            with open_index(args.bundle) as index:
+                trace = inspect(index, args.paper_id, args.dimension, args.mode, args.top_k)
     except (ValueError, KeyError, OSError, sqlite3.Error) as error:
         parser.exit(1, f"Retrieval error: {error}\n")
     print(json.dumps(trace, indent=2, ensure_ascii=False))

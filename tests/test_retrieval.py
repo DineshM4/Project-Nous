@@ -126,3 +126,74 @@ def test_inspect_cli_is_repeatable_and_offline(tmp_path, monkeypatch, capsys):
         hits = json.loads(first)["candidates"]
         assert len(hits) == 5
         assert all(hit["evidence"]["paper_version_id"] == paper for hit in hits)
+
+
+def test_arbitrary_lexical_search_and_stale_output(tmp_path):
+    import hashlib
+    from backend.lexical_index import build_lexical, open_lexical
+    from backend.retrieval import search
+
+    passages = []
+    documents = {}
+    for key, text in [("a", "pebble pebble pebble"), ("b", "pebble sand"), ("c", "pebble sand")]:
+        documents[key] = {"attribution": "Test fixture", "license": "synthetic", "reuse": "tests only"}
+        passages.append({"passage_id": key, "document_id": key, "text": text,
+                         "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                         "locator": {"kind": "dataset_record", "record_id": key}})
+    target = tmp_path / "lex"
+    source = {"dataset_id": "unit-fixture"}
+    meta = build_lexical(target, source, documents, passages)
+    assert build_lexical(tmp_path / "again", source, documents, reversed(passages)) == meta
+    with pytest.raises(ValueError, match="different corpus"):
+        build_lexical(target, {"dataset_id": "other"}, documents, passages)
+    with open_lexical(target) as index:
+        all_hits = search(index, "  pebble  ")["results"]
+        assert [hit["document_id"] for hit in all_hits] == ["a", "b", "c"]
+        assert [hit["rank"] for hit in all_hits] == [1, 2, 3]
+        filtered = search(index, "pebble", top_k=1, document_ids=["c", "b"])["results"]
+        assert [h["document_id"] for h in filtered] == ["b"]
+        assert filtered[0]["score"] == all_hits[1]["score"]
+        assert search(index, 'pebble") OR *')["results"] == all_hits
+        assert not search(index, "water")["results"]
+        assert not search(index, '"*?!')["results"]
+        for options in [dict(query="  "), dict(query="x"*1025), dict(query="sand", top_k=0),
+                        dict(query="sand", document_ids=[]), dict(query="sand", document_ids=["absent"])]:
+            with pytest.raises(ValueError):
+                search(index, **options)
+
+
+def test_search_cli_returns_versioned_hits(comparison_index_dir, tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    from backend import retrieval
+    from backend.indexing import ROOT
+    from backend.lexical_index import build_pdf_lexical
+
+    target = tmp_path / "lexical"
+    manifest = ROOT / "tests/fixtures/comparisons/sources/manifest.json"
+    meta = build_pdf_lexical(comparison_index_dir.parent / "corpus", target, fixture_manifest=manifest)
+    monkeypatch.setattr(sys, "argv", ["retrieval", "search", "--bundle", str(target),
+                                     "--query", "inference time", "--document-id", "synthetic-alpha-v1"])
+    retrieval.main()
+    report = json.loads(capsys.readouterr().out)
+    assert report["bundle_id"] == meta["bundle_id"]
+    first = report["results"][0]
+    assert first["dataset_id"] == "nous-fixture"
+    assert first["document_id"] == "synthetic-alpha-v1"
+    assert first["rank"] == 1
+    assert first["locator"]["kind"] == "pdf_page"
+
+
+def test_search_preserves_accented_words_in_decomposed_queries(tmp_path):
+    from backend.lexical_index import build_lexical, open_lexical
+    from ingestion.scifact import corpus_records
+
+    documents, passages = corpus_records(
+        '{"_id":"1","title":"Naïve","text":"Example"}\n{"_id":"2","title":"Nai","text":"Example"}'.encode()
+    )
+    target = tmp_path / "lex"
+    build_lexical(target, {"dataset_id": "test"}, documents, passages)
+    with open_lexical(target) as index:
+        hits = retrieval.search(index, "nai\u0308ve")["results"]
+        assert hits == retrieval.search(index, "naïve")["results"]
+        assert [hit["document_id"] for hit in hits] == ["1"]

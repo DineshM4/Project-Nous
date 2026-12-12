@@ -57,14 +57,15 @@ def records(data, filename):
         yield key, row
 
 
-def split_counts(files, documents):
+def judgments(files, documents):
+    """Validate split membership once and retain the positive document IDs for scoring."""
     queries = {}
     for key, row in records(files["queries.jsonl"], "queries.jsonl"):
         text = row["text"].strip()
         if not text:
             raise ValueError(f"missing query text for {key}")
         queries[key] = text
-    split_ids = {}
+    relevant = {}
     splits = {}
     for split in ("train", "test"):
         filename = f"qrels/{split}.tsv"
@@ -72,22 +73,24 @@ def split_counts(files, documents):
         if next(rows, None) != ["query-id", "corpus-id", "score"]:
             raise ValueError(f"{filename}: invalid qrels header")
         seen = set()
-        positives = Counter()
+        positives = {}
         for query, doc, score in rows:
             if query not in queries or doc not in documents:
                 raise ValueError(f"{filename}: orphan judgment for {query}/{doc}")
             if (query, doc) in seen:
                 raise ValueError(f"{filename}: duplicate judgment")
             seen.add((query, doc))
-            positives[query] += 1 if int(score) > 0 else 0
-        split_ids[split] = set(positives)
-        histogram = Counter(positives.values())
+            positives.setdefault(query, set())
+            if int(score) > 0:
+                positives[query].add(doc)
+        relevant[split] = positives
+        histogram = Counter(map(len, positives.values()))
         splits[split] = {
             "queries": len(positives), "judgments": len(seen),
-            "positive_pairs": sum(positives.values()),
+            "positive_pairs": sum(map(len, positives.values())),
             "positive_count_histogram": {str(n): count for n, count in sorted(histogram.items())},
         }
-    train, test = split_ids["train"], split_ids["test"]
+    train, test = relevant["train"].keys(), relevant["test"].keys()
     if train & test:
         raise ValueError("overlapping query split")
     if train | test != queries.keys():
@@ -96,7 +99,11 @@ def split_counts(files, documents):
     overlap = sorted(key for key in train if queries[key] in test_texts)
     if overlap:
         warnings.warn(f"To avoid repeated test queries, exclude train IDs from tuning: {', '.join(overlap)}")
-    return splits
+    return queries, relevant, splits
+
+
+def split_counts(files, documents):
+    return judgments(files, documents)[2]
 
 
 def corpus_records(data):

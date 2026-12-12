@@ -1,0 +1,150 @@
+import json
+import math
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from backend.lexical_index import build_lexical
+from eval import ir
+from ingestion import scifact
+
+
+def test_hand_worked_document_ranking():
+    root = Path(__file__).parent / "fixtures/ir"
+    relevant, ranking = {}, {}
+    for line in (root / "qrels.txt").read_text().splitlines():
+        q, _, doc, _ = line.split()
+        relevant.setdefault(q, set()).add(doc)
+    for line in (root / "run.trec").read_text().splitlines():
+        q, _, doc, *_ = line.split()
+        ranking.setdefault(q, []).append(doc)
+    scores = [ir.score(ranking.get(q, []), labels) for q, labels in relevant.items()]
+    # A has one of two positives at rank 2. B is exact. C has no result.
+    discounted = (1 / math.log2(3)) / (1 + 1 / math.log2(3))
+    assert [s["recall@10"] for s in scores] == [0.5, 1, 0]
+    assert [s["ndcg@10"] for s in scores] == pytest.approx([discounted, 1, 0])
+    with pytest.raises(ValueError, match="zero-positive"):
+        ir.score(["a"], set())
+
+
+def test_parent_dedup_before_cutoff_and_binary_gain():
+    hits = [{"document_id": doc, "passage_id": str(i), "score": 1.0} for i, doc in enumerate("AABC")]
+    docs = ir.rank_documents(hits, 2)
+    assert [(d["document_id"], d["passage_id"], d["rank"]) for d in docs] == [("A", "0", 1), ("B", "2", 2)]
+    labels = {str(i) for i in range(11)}
+    scores = ir.score(["0", "0", *map(str, range(1, 11))], labels)
+    assert scores["recall@10"] == 10 / 11
+    assert scores["ndcg@10"] == 1
+    assert ir.score([*map(str, range(11))], {"10"})["hits"] == 0
+
+
+def test_seeded_train_only_no_text_leaks():
+    labels = {"train": {"1": {"a"}, "2": {"b"}, "3": {"c"}, "4": set(), "5": {"e"}}, "test": {"6": {"f"}}}
+    queries = dict(zip("123456", ["repeat", "same", "same", "zero", "other", "repeat"]))
+    ids = ir.select_train(queries, labels, 42)
+    assert set(ids) == {"2", "5"}
+    assert ids == ir.select_train(queries, labels, 42)
+
+
+@pytest.fixture
+def experiment(tmp_path, monkeypatch):
+    files = {
+        "corpus.jsonl": b'{"_id":"a","title":"red","text":"blue"}\n{"_id":"b","title":"cat","text":"dog"}',
+        "queries.jsonl": b'\n'.join(json.dumps({"_id": str(i), "text": text}).encode()
+                                   for i, text in enumerate(("red", "dog", "nomatch", "unseen"))),
+        "qrels/train.tsv": b"query-id\tcorpus-id\tscore\n0\ta\t1\n1\tb\t1\n2\ta\t1\n",
+        "qrels/test.tsv": b"query-id\tcorpus-id\tscore\n3\tb\t1\n",
+    }
+    docs, passages = scifact.corpus_records(files["corpus.jsonl"])
+    queries, labels, counts = scifact.judgments(files, docs)
+    source = {"dataset_id": scifact.DATASET, "transform": scifact.TRANSFORM, "splits": counts,
+              "archive_sha256": scifact.ARCHIVE_SHA256, "input_sha256": scifact.INPUT_SHA256}
+    build_lexical(tmp_path / "bundle", source, docs, passages)
+    monkeypatch.setattr(scifact, "read_inputs", lambda _: files)
+    config = {"version": 1, "split": "train", "mode": "lexical", "seed": 42, "k": 10, "input": "unused",
+              "bundle": str(tmp_path / "bundle"), "query_ids": ir.select_train(queries, labels, 42)}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    return path
+
+
+def test_repeat_and_no_overwrite(experiment, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    first, second = ir.run(experiment, a), ir.run(experiment, b)
+    assert first["status"] == "complete"
+    assert first["metrics"]["empty"] == 1
+    assert first["metrics"]["recall@10"] == pytest.approx(2 / 3)
+    assert first["latency"]["count"] == 9
+    assert first["warmups"] == 3
+    for key in ("config_sha256", "code_sha256", "lock_sha256", "bundle_id", "metrics"):
+        assert first[key] == second[key]
+    with pytest.raises(FileExistsError):
+        ir.run(experiment, a)
+    for name in ("metrics.tsv", "run.trec", "queries.jsonl"):
+        assert (a / name).read_bytes() == (b / name).read_bytes()
+    assert len((a / "run.trec").read_text().splitlines()) == 2
+
+
+def test_query_failure_stays_in_denominator(experiment, tmp_path, monkeypatch):
+    real_search = ir.search
+
+    def failing(index, query, **kwargs):
+        if query == "red":
+            raise sqlite3.OperationalError("forced failure")
+        return real_search(index, query, **kwargs)
+
+    monkeypatch.setattr(ir, "search", failing)
+    out = tmp_path / "failed"
+    result = ir.run(experiment, out)
+    assert result["status"] == "failed"
+    assert result["metrics"] == {"queries": 3, "positive_pairs": 3, "failed": 1, "empty": 1,
+                                 "underfilled": 3, "recall@10": 1 / 3, "ndcg@10": 1 / 3}
+    row = next(r for r in map(json.loads, (out / "queries.jsonl").read_text().splitlines()) if r["qid"] == "0")
+    assert not row["ranking"] and row["errors"][0]["message"] == "forced failure"
+
+
+@pytest.mark.parametrize("damage", ["test-id", "mismatched-index"])
+def test_mixed_inputs_never_complete(experiment, tmp_path, monkeypatch, damage):
+    out = tmp_path / "bad"
+    if damage == "test-id":
+        config = json.loads(experiment.read_bytes())
+        config["query_ids"] = ["3"]
+        experiment.write_text(json.dumps(config))
+    else:
+        monkeypatch.setattr(scifact, "TRANSFORM", "another-version")
+    with pytest.raises(ValueError):
+        ir.run(experiment, out)
+    assert json.loads((out / "manifest.json").read_bytes())["status"] == "failed"
+
+
+def test_published_train_run_is_internally_consistent():
+    import csv
+    from statistics import fmean
+
+    root = ir.ROOT / "eval/scifact-lex"
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    assert manifest["status"] == "complete"
+    config = json.loads((ir.ROOT / "experiments/scifact-lex.json").read_bytes())
+    assert manifest["config"] == config and manifest["config_sha256"] == ir.digest(config)
+    ids = config["query_ids"]
+    assert len(set(ids)) == len(ids) == 100
+    assert not {"871", "1291"}.intersection(ids)
+    for name in ("metrics.tsv", "run.trec", "latency.json"):
+        assert ir.checksum(root / name) == manifest["artifact_sha256"][name]
+    with (root / "metrics.tsv").open() as stream:
+        scores = list(csv.DictReader(stream, delimiter="\t"))
+    assert [r["qid"] for r in scores] == ids
+    assert sum(int(r["relevant"]) for r in scores) == manifest["metrics"]["positive_pairs"]
+    for metric in ("recall@10", "ndcg@10"):
+        assert fmean(float(r[metric]) for r in scores) == pytest.approx(manifest["metrics"][metric])
+    ranking = {q: [] for q in ids}
+    for line in (root / "run.trec").read_text().splitlines():
+        q, _, doc, rank, value, _ = line.split()
+        assert int(rank) == len(ranking[q]) + 1 and int(value) == 11 - int(rank)
+        assert doc not in ranking[q]
+        ranking[q].append(doc)
+    assert all(len(ranking[r["qid"]]) == int(r["retrieved"]) for r in scores)
+    samples = json.loads((root / "latency.json").read_bytes())
+    assert [s["qid"] for s in samples] == ids * 3
+    assert ir.latency(samples) == manifest["latency"]

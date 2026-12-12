@@ -69,6 +69,65 @@ Compare the two ordered `results` lists and the corresponding `context.decisions
 
 The exact UTF-8 byte count applies to the decoded `context.serialized` string, including the JSON envelope, escaping and separators. `supplied_ids` lists passages in that envelope. Generation and citation checks are marked `not_run`. Retrieval time includes the lexical query and canonical lookup. Packing time covers selection and context serialization. Both exclude HTTP transport.
 
+## Reproduce the lexical benchmark
+
+The [frozen SciFact run](eval/scifact-lex/manifest.json) uses SQLite FTS5 over all 5,183 titles and abstracts. It scores **documents** by original ID on a development slice. The 300 test queries remain reserved.
+
+| Split | Queries | Positive query–document pairs | Recall@10 | nDCG@10 | Failed / empty / underfilled |
+|---|---:|---:|---:|---:|---:|
+| SciFact train, seed 20261212 | 100 | 110 | 0.8150 | 0.7091 | 0 / 0 / 0 |
+
+The [config](experiments/scifact-lex.json) freezes the query order. Of 809 training IDs, two repeat test text and two repeat earlier training text. Keep the lowest numeric ID per distinct training text after excluding test repeats. Sort the 805 eligible IDs by SHA-256 of `seed:qid` and take the first 100. The benchmark uses the same literal lexical search as the Lab with no document filter.
+
+[Per-query scores](eval/scifact-lex/metrics.tsv) use binary gains. Recall divides the number of distinct judged positives retrieved by all positives for that query. nDCG discounts a hit at rank *r* by `1/log2(r+1)` and divides by the ideal top-ten gain. Both metrics average over queries. Zero-positive queries are reported separately. Empty or failed searches score zero. A failed query also marks the run failed and returns a nonzero exit status. Only consume a run whose manifest says `complete`.
+
+### Run twice
+
+From the repository root, install the locked environment and save the [BEIR SciFact archive](https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip) locally. Skip the download if the archive is already present. The importer verifies the archive and individual input hashes. See [data and reuse notes](docs/reproduction.md#scifact).
+
+```sh
+uv sync --locked --group test
+mkdir -p work/phase-b
+curl --fail --location https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip -o work/phase-b/scifact.zip
+```
+
+With those inputs cached, rebuild and run offline. Each run needs a fresh output directory. To rebuild the index from scratch, move any existing `work/phase-b/scifact-lex` aside first.
+
+```sh
+.venv/bin/python -m ingestion.scifact build --input work/phase-b/scifact.zip --out work/phase-b/scifact-lex
+.venv/bin/python -m eval.ir run --config experiments/scifact-lex.json --out work/lex-run-01
+.venv/bin/python -m eval.ir run --config experiments/scifact-lex.json --out work/lex-run-02
+for f in run.trec metrics.tsv queries.jsonl; do
+  cmp "work/lex-run-01/$f" "work/lex-run-02/$f"
+done
+cmp work/lex-run-01/metrics.tsv eval/scifact-lex/metrics.tsv
+cmp work/lex-run-01/run.trec eval/scifact-lex/run.trec
+```
+
+Compare the manifests' `config_sha256`, `bundle_id`, `code_sha256` and `lock_sha256` between repeated runs. Timings vary. The [TREC run](eval/scifact-lex/run.trec) uses `11 - rank` as its score to preserve the engine's tie order in external readers. Local `queries.jsonl` includes the query text, raw BM25 scores, passage and parent IDs, positive IDs and any errors. Keep it private. The published manifest includes its checksum for local comparison.
+
+An optional independent check uses an isolated environment. The hand-worked example has one of two positives at rank 2, a perfect query and a missing result. Its macro recall is 0.5 and nDCG is 0.462284. The checker also reads the original training judgments and checks all 200 per-query scores and both averages to absolute tolerance `1e-12`.
+
+```sh
+uv run --no-project --python 3.13 --with ir-measures==0.4.3 --with pytrec-eval-terrier==0.5.11 python -m eval.check_ir work/lex-run-01
+```
+
+### Replay a miss offline
+
+After the frontend build, start `.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000`. Select **BEIR SciFact** in [Retrieval Lab](http://127.0.0.1:8000/lab) and set **Top k** to 10. In another terminal, print the first query with no positive in the top ten and paste its text into the Lab.
+
+```sh
+.venv/bin/python -c 'import json; print(next(r["query"] for r in map(json.loads, open("work/lex-run-01/queries.jsonl")) if r["metrics"]["hits"] == 0))'
+```
+
+For query `187`, document `17374970` ranked first. The sole judged positive `16855829` was indexed and eligible. It matched when filtered by ID, but was absent even from the unfiltered top 50. Increasing the context budget cannot recover a document missing from the ranking. The judgments are incomplete. An unjudged result scores zero and may still be useful. This slice measures claim-to-document retrieval, with no sentence-level or generated-answer evaluation.
+
+### Local measurements
+
+On an Apple M4 with 16 GiB, macOS 26.6.2, low power mode off, Python 3.13.5 and SQLite 3.47.1, the verified index took 1.26 s to build from the cached archive and occupied 30,029,847 bytes. A fresh Uvicorn process with the synthetic and SciFact bundles reached loopback search readiness in 472 ms, polling every 10 ms with a warm OS cache. The standalone benchmark separately spent 317 ms opening and checking the index and inputs.
+
+After ten excluded warmups, three serial passes in frozen order produced [300 samples](eval/scifact-lex/latency.json). Median latency was **13.35 ms**, p95 **21.96 ms**. Pass medians ranged from 13.11 to 13.50 ms. The monotonic timer covers one in-process lexical search including canonical record lookup, excluding setup, scoring, HTTP and context packing. These observations describe one machine at concurrency one. The same runtime rebuilt identical SQLite bytes. Another SQLite writer version changed the file digest while the document rankings and scores matched.
+
 ## Run the comparison demo
 
 The browser runs real local retrieval and citation checks with replayed model responses. For a terminal walkthrough, run `uv run --locked --group ingestion python -m backend.smoke fixture`.
@@ -103,6 +162,6 @@ With Chrome installed, use `BROWSER_CHANNEL=chrome npm --prefix frontend test` i
 
 ## Scope and results
 
-Arbitrary search currently uses lexical ranking. A SciFact relevance benchmark is planned. Local semantic search is still a separate encoder experiment.
+Arbitrary search currently uses lexical ranking. The SciFact results above cover a frozen training slice. Local semantic search is still a separate encoder experiment.
 
 The [frozen comparison benchmark](eval/phase5/final_results.json) measured fixed questions. Only 3 of 20 live comparisons returned valid matrices. The comparison service remains fixture-only. [Reproduction notes](docs/reproduction.md) cover the original scores, later repair checks, offline verification, MiniLM and the parser and provider pilots.

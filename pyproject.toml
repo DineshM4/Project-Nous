@@ -14,16 +14,6 @@ provider = ["google-genai==3.6.1", "httpx2"]
 local-model = ["sentence-transformers", "torch==2.13.0", "transformers==5.8.1"]
 ingestion = ["pymupdf==1.28.2", "certifi==2026.11.20"]
 test = [{ include-group = "ingestion" }, { include-group = "provider" }, "pytest==9.1.1"]
-parser-pilot = [
-    { include-group = "ingestion" },
-    "docling==2.118.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "docling-core==2.91.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "docling-parse==7.10.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "psutil==7.2.2",
-    "torch==2.13.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "torchvision==0.28.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "transformers==5.8.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
-]
 qdrant = [
     "httpx2",
     "qdrant-client==1.18.0",

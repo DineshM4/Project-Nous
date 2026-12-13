@@ -18,11 +18,11 @@ Each passage joins title and abstract with a newline. Its locator stores half-op
 
 ## Approved PDFs
 
-The first command checks the cached PDFs. On a fresh machine, omit `--offline` for that command to acquire them from the exact URLs in [the manifest](../corpus/manifest.json). Subsequent steps use local data.
+The first command checks the cached PDFs. On a fresh machine, omit `--offline` for that command to acquire them from the exact URLs in [the manifest](../corpus/manifest.json). The separate `ingestion.cli build` command always uses local data.
 
 ```sh
 uv run --locked --group ingestion python -m ingestion.ingest_papers --manifest corpus/manifest.json --offline
-uv run --locked --group ingestion python -m ingestion.cli build --manifest corpus/manifest.json --out work/phase1-release --offline --release
+uv run --locked --group ingestion python -m ingestion.cli build --manifest corpus/manifest.json --out work/phase1-release --release
 uv run --locked --group ingestion python -m ingestion.cli verify --bundle work/phase1-release --release
 ```
 
@@ -110,9 +110,15 @@ With the original pinned PDFs, verified release bundles, and approved Free-proje
 uv run --locked --group ingestion --group provider python -m backend.smoke live-check --data-root /path/to/Project-Nous
 ```
 
+## CLI changes since Phase H
+
+Omit the former `--offline` on `ingestion.cli build`, `--encoder minilm` on `backend.indexing add-dense` and `--top-k 5` on `eval.run retrieval`. Those commands always build locally, use MiniLM and evaluate the fixed top five, respectively. Acquisition still supports `--offline`, and `backend.retrieval search` and `inspect` still accept `--top-k`.
+
 ## Offline MiniLM check
 
-From the repository root, install the optional CPU model group using Python 3.13 and uv 0.13.10. It shares the existing NumPy, torch and Transformers pins with the macOS parser pilot. The model group skips Docling and torchvision. The optional provider group supplies the Gemini SDK for legacy live commands. The Linux x86-64 lock selects the official PyTorch CPU wheel.
+For the small offline check, build `work/demo-lex` with the [synthetic quickstart](../README.md#try-a-search-without-credentials) before installing the model group. For SciFact alone, skip the synthetic build and fixture check.
+
+From the repository root, install the optional CPU model group using Python 3.13 and uv 0.13.10. The Linux x86-64 lock selects the official PyTorch CPU wheel.
 
 ```sh
 uv sync --locked --group local-model
@@ -128,15 +134,21 @@ For a machine with an empty Hugging Face cache, fetch the pinned snapshot files 
   special_tokens_map.json vocab.txt
 ```
 
-Run the commands below in one shell. The first Python process encodes two documents and exits. The second loads the pinned encoder again, encodes a new question and scores the saved vectors. Set a fresh output directory each time. Both runs check for finite, 384-dimensional, unit-length float32 vectors.
+Run the fixture check in separate Python processes with the model environment active.
 
 ```sh
-probe_dir=$(mktemp -d)
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OMP_NUM_THREADS=2 TOKENIZERS_PARALLELISM=false
-.venv/bin/python scripts/minilm_smoke.py "$probe_dir/documents.npy"
-.venv/bin/python scripts/minilm_smoke.py "$probe_dir/documents.npy" \
-  --query 'Which passage describes how to find useful excerpts for a reader’s question?'
+.venv/bin/python -m backend.indexing add-dense --from-bundle work/demo-lex --out work/demo-dense
+.venv/bin/python -m backend.retrieval search --bundle work/demo-dense --mode dense \
+  --query "When does a model retrieve evidence during inference?" --top-k 3
+.venv/bin/python -m backend.indexing verify --bundle work/demo-dense
 ```
+
+Use a fresh output directory for a first build. The second process encodes a new question and returns three ranked passages. Verification rechecks the saved matrix checksum, 384-dimensional float32 shape and finite unit-length rows. The same bundle also works with `--mode hybrid`.
+
+### Historical two-document probe
+
+The following measurements came from the retired `scripts/minilm_smoke.py` in the [historical checkout](#historical-parser-and-provider-pilots). The fixture commands above exercise the application with different inputs.
 
 On December 11, 2026 the baseline at `81dc07b` passed all 219 Python tests and rebuilt the keyless eight-cell fixture. The first Alpha citation matched characters [0, 62) of the canonical block and the text on physical PDF page 1. That passage ranked first for the timing question in both lexical and fixture-dense search.
 
@@ -153,14 +165,16 @@ OS caches were warm. These timings describe one smoke run. The Linux x86-64 CPyt
 
 ## Historical parser and provider pilots
 
-[Phase 0 scripts](../scripts/phase0/) reproduce isolated experiments. See the [pilot manifest](phase0/pilot-manifest.json), [parser measurements](phase0/parser-runs.json), [spot checks](phase0/parser-spotchecks.json) and [offline provider checks](phase0/provider-offline-checks.json). The parser pilot uses its own optional dependency group. Docling pins apply on macOS ARM64. Running the Docling worker also requires cached model files. The provider self-test uses a mock transport.
+Current PDF builds use PyMuPDF. The [pilot manifest](phase0/pilot-manifest.json), [parser measurements](phase0/parser-runs.json), [spot checks](phase0/parser-spotchecks.json), [offline provider checks](phase0/provider-offline-checks.json) and [original SDK requirements](phase0/provider-pilot-requirements.txt) preserve the Phase 0 evidence.
+
+The retired pilot scripts and their lock are available at `a1289bbdc3c09bcb4dde57046329ae6da12ed53e`. From the repository root, export that revision to a separate directory and run its mock provider check with Python 3.13 and uv 0.13.10. This check sends no provider requests.
 
 ```sh
-uv run --locked --group provider python scripts/phase0/provider_probe.py --self-test --output work/provider-check
-uv run --locked --group parser-pilot python scripts/phase0/parser_probe.py \
-  --parser pymupdf --paper 2112.04426v3 --output parsed/phase0/nous-pymupdf-2112.04426v3-full-1
+history_dir=$(mktemp -d)
+git archive a1289bbdc3c09bcb4dde57046329ae6da12ed53e | tar -x -C "$history_dir"
+(cd "$history_dir" && uv run --locked --group provider python scripts/phase0/provider_probe.py --self-test --output work/provider-check)
 ```
 
-Use new output directories, the pilot PDFs under `raw/phase0/` and the recorded run names. After preparing the full set of parser outputs, run `uv run --locked --group parser-pilot python scripts/phase0/review_parser_probe.py --runs-root parsed/phase0 --output work/parser-spotchecks.json`. Run Docling in supervised batches of at most ten pages. The [provider requirements](phase0/provider-pilot-requirements.txt) record the original SDK environment.
+For the parser experiments, follow the exported `docs/reproduction.md` in that directory. Supply the pinned PDFs under `raw/phase0/` separately. Docling needs macOS ARM64, cached model files and the historical process supervisor with batches of at most ten pages. Keep the recorded run names for the spot checks.
 
-The [archived chunker and requirements](archive/) describe an earlier design. The unversioned files in `raw/legacy/` are historical. For the former LaTeX-first acquisition helpers and their nine mocked tests, use revision `d7ea766` with its own lock. Current builds use pinned PDFs and PyMuPDF.
+The same revision contains the earlier `docs/archive/parse_and_chunk.py` and requirements. That chunker expects legacy JSON and a LangChain splitter absent from the archived requirements. Its environment is incomplete. For the earlier LaTeX-first acquisition helpers, use revision `d7ea766` with its own lock.

@@ -161,7 +161,6 @@ def main() -> int:
     build = commands.add_parser("build", help="build a local evidence bundle")
     build.add_argument("--manifest", type=Path, required=True)
     build.add_argument("--out", type=Path, required=True)
-    build.add_argument("--offline", action="store_true", help="use cached PDFs, the build default")
     build.add_argument("--release", action="store_true", help="build only blocks with recorded public reuse approval")
     verify = commands.add_parser("verify", help="rebuild from pinned sources and verify a local bundle")
     verify.add_argument("--bundle", type=Path, required=True)

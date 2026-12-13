@@ -53,7 +53,7 @@ def test_invalid_input_preserves_existing_bundle(tmp_path, monkeypatch, capsys):
     bad_manifest.write_text(json.dumps(data))
     monkeypatch.chdir(ROOT)
     monkeypatch.setattr(sys, "argv", [
-        "ingestion.cli", "build", "--manifest", str(bad_manifest), "--out", str(out), "--offline",
+        "ingestion.cli", "build", "--manifest", str(bad_manifest), "--out", str(out),
     ])
     assert main() == 1
     assert "PDF checksum mismatch" in capsys.readouterr().err

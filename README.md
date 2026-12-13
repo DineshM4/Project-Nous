@@ -102,7 +102,7 @@ Build the [SciFact lexical index](docs/reproduction.md#scifact) and follow the [
 ```sh
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
-.venv/bin/python -m backend.indexing add-dense --from-bundle work/phase-b/scifact-lex --encoder minilm --out work/scifact-dense
+.venv/bin/python -m backend.indexing add-dense --from-bundle work/phase-b/scifact-lex --out work/scifact-dense
 .venv/bin/python -m backend.indexing verify --bundle work/scifact-dense
 .venv/bin/python -m backend.retrieval search --bundle work/scifact-dense --mode hybrid --component-depth 20 --rrf-constant 60 --query "How does disrupted sleep affect the ability to recall a new skill?"
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
@@ -292,7 +292,7 @@ Open the [comparison screen](http://127.0.0.1:8000/), choose two or three papers
 uv run --locked --group test python -m pytest -q tests
 ```
 
-The test group includes PDF ingestion and the legacy Gemini provider for offline transport tests. The base Lab and comparison fixture run without the provider group. The optional `parser-pilot`, `local-model` and `qdrant` groups are only needed for their respective experiments. With both synthetic indexes and frontend dependencies ready, run the browser checks on port 8174.
+The test group includes PDF ingestion and the legacy Gemini provider for offline transport tests. The base Lab and comparison fixture run without the provider group. Install `local-model` for MiniLM and add `qdrant` for the optional service. With both synthetic indexes and frontend dependencies ready, run the browser checks on port 8174.
 
 ```sh
 (cd frontend && npx playwright install chromium)
@@ -305,7 +305,7 @@ For the full offline browser suite, prepare both synthetic indexes and the verif
 
 ```sh
 uv sync --locked --group test --group local-model --group qdrant
-.venv/bin/python -m backend.indexing add-dense --from-bundle work/demo-lex --encoder minilm --out work/demo-dense
+.venv/bin/python -m backend.indexing add-dense --from-bundle work/demo-lex --out work/demo-dense
 NOUS_QDRANT_TEST=1 .venv/bin/python -m pytest -q tests
 UV_NO_SYNC=1 NOUS_QDRANT_TEST=1 BROWSER_CHANNEL=chrome npm --prefix frontend test
 ```
@@ -324,4 +324,4 @@ Startup also hashes files, verifies records and checks an in-memory copy of the 
 
 The local search service supports lexical retrieval, exact dense retrieval, optional Qdrant search and RRF. Search runs without generation or provider keys.
 
-The [frozen comparison benchmark](eval/phase5/final_results.json) measured fixed questions. Only 3 of 20 live comparisons returned valid matrices. The comparison service remains fixture-only. [Reproduction notes](docs/reproduction.md) cover the original scores, later repair checks, offline verification, MiniLM and the parser and provider pilots.
+The [frozen comparison benchmark](eval/phase5/final_results.json) measured fixed questions. Only 3 of 20 live comparisons returned valid matrices. The comparison service remains fixture-only. [Reproduction notes](docs/reproduction.md) cover the original scores, later repair checks, offline verification, MiniLM and how to replay the historical pilots.

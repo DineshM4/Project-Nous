@@ -236,7 +236,6 @@ def main(argv=None):
         cmd.add_argument("--prepare-freeze", action="store_true", help="write freeze only; no measurements")
         if name == "retrieval":
             cmd.add_argument("--modes", default=",".join(retrieval.MODES))
-            cmd.add_argument("--top-k", type=int, choices=[retrieval.MAX_HITS], default=retrieval.MAX_HITS)
         else:
             cmd.add_argument("--baseline", choices=retrieval.MODES, default="lexical")
             cmd.add_argument("--variant", choices=retrieval.MODES, default="dense")

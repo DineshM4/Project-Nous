@@ -190,7 +190,6 @@ def main():
     lexical.add_argument("--fixture-manifest", type=Path)
     extend = commands.add_parser("add-dense")
     extend.add_argument("--from-bundle", type=Path, required=True)
-    extend.add_argument("--encoder", choices=["minilm"], required=True)
     extend.add_argument("--out", type=Path, required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("--bundle", type=Path, required=True)

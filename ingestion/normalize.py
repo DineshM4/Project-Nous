@@ -9,11 +9,10 @@ from pathlib import Path
 
 import pymupdf
 
-from .contracts import CanonicalBlock, PageLocator, Paper, ParserConfig, PdfPin, SourceSpan, stable_json
+from .contracts import MAX_BLOCK_UTF8_BYTES, CanonicalBlock, PageLocator, Paper, ParserConfig, PdfPin, SourceSpan, stable_json
 from .ingest_papers import AcquisitionError, open_verified_pdf, pdf_cache_path
 
 
-MAX_BLOCK_UTF8_BYTES = 2048
 OPTIONS_VERSION = "page-blocks-v1"
 NORMALIZATION_VERSION = "nfc-whitespace-v1"
 ADAPTIVE_CORRECTIONS_VERSION = "adaptive-columns-v1"

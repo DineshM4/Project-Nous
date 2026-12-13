@@ -32,6 +32,11 @@ CREDIT = {
 }
 
 
+def matches_release(source):
+    return (source.get("dataset_id") == DATASET and source.get("transform") == TRANSFORM
+            and source.get("archive_sha256") == ARCHIVE_SHA256 and source.get("input_sha256") == INPUT_SHA256)
+
+
 def read_inputs(path):
     if path.is_dir():
         files = {name: (path / name).read_bytes() for name in INPUT_SHA256}

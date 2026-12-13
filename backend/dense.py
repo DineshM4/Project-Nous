@@ -32,7 +32,6 @@ class EncoderUnavailable(RuntimeError):
     """The pinned local encoder could not serve this request."""
 
 
-@cache
 def snapshot():
     from huggingface_hub import snapshot_download
 
@@ -55,7 +54,9 @@ def available():
 def _load():
     from sentence_transformers import SentenceTransformer
 
-    model = SentenceTransformer(str(snapshot()), device="cpu", local_files_only=True, trust_remote_code=False)
+    # Recheck the files at first use. The local cache can change after catalog startup.
+    model = SentenceTransformer(str(snapshot()), device="cpu", local_files_only=True, trust_remote_code=False,
+                                model_kwargs={"use_safetensors": True})
     if model.max_seq_length != LIMIT:
         raise ValueError("incompatible MiniLM truncation limit")
     return model.eval().float()
@@ -104,13 +105,17 @@ class DenseRows:
 
 def read_rows(path, meta, ids, parents):
     info = meta["dense"]
-    if (info["encoder"] != CONTRACT or info["records_sha256"] != meta["records_sha256"]
+    if (not isinstance(info, dict) or type(info.get("truncated_documents")) is not int
+            or info["encoder"] != CONTRACT or info["records_sha256"] != meta["records_sha256"]
             or info["row_map_sha256"] != meta["row_map_sha256"]
             or not 0 <= info["truncated_documents"] <= len(ids)):
         raise ValueError("incompatible dense encoder or document fingerprint")
     if checksum(path) != info["matrix_sha256"]:
         raise ValueError("dense matrix checksum mismatch")
-    matrix = np.load(path, allow_pickle=False)
+    try:
+        matrix = np.load(path, allow_pickle=False)
+    except EOFError as exc:
+        raise ValueError("incomplete dense matrix") from exc
     check_vectors(matrix, len(ids))
     matrix.setflags(write=False)
     return DenseRows(matrix, ids, {key: i for i, key in enumerate(ids)}, parents)

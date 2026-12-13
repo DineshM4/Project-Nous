@@ -10,6 +10,7 @@ import sys
 import unicodedata
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -73,6 +74,15 @@ class Index:
     queries: dict
     block_ids: tuple
     metadata: dict
+
+    @cached_property
+    def paper_rows(self) -> dict[str, list[int]]:
+        """Vector positions in verified SQLite order, including papers with no blocks."""
+        positions = {paper: [] for paper, in self.db.execute("SELECT paper_version_id FROM papers")}
+        owners = self.db.execute("SELECT paper_version_id FROM blocks ORDER BY rowid")
+        for position, (paper,) in enumerate(owners):
+            positions[paper].append(position)
+        return positions
 
 
 @contextmanager

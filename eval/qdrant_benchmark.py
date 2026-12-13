@@ -15,9 +15,10 @@ from statistics import mean
 from fastapi.testclient import TestClient
 
 from backend import dense, qdrant_index as db
+from backend.indexing import checksum
 from backend.lexical_index import digest, open_lexical
 from backend.search import create_app
-from eval.ir import Config, latency, validate_inputs, write_json
+from eval.ir import Config, latency, run_identity, validate_inputs, write_json
 
 
 def measure(ids, variants, request, check, collection):
@@ -55,6 +56,13 @@ def measure(ids, variants, request, check, collection):
 
 
 def compare(index, config, experiment, out):
+    width = experiment["first_documents"]
+    breadths = experiment["search_ef"]
+    if index.dense is None or type(width) is not int or not 1 <= width <= 100:
+        raise ValueError("expected a dense bundle and a filter of 1 to 100 documents")
+    if (not isinstance(breadths, list) or len(breadths) != 2
+            or any(type(ef) is not int or ef < 1 for ef in breadths) or breadths[0] == breadths[1]):
+        raise ValueError("expected two distinct positive search ef values")
     queries, _, _ = validate_inputs(config, index.manifest)
     ids, k = config.query_ids, config.k
     if config.split != "train" or len(set(ids)) < 100:
@@ -66,11 +74,15 @@ def compare(index, config, experiment, out):
             cold = (perf_counter() - START) * 1000
 
     rows = index.dense
-    docs = list(dict.fromkeys(rows.parents))[:experiment["first_documents"]]
+    docs = list(dict.fromkeys(rows.parents))[:width]
     selected = [key for key, doc in zip(rows.ids, rows.parents, strict=True) if doc in docs]
     filters = {"all": (None, None), "filtered": (docs, selected)}
-    modes = {"numpy": None, "exact": None, **{f"ef{ef}": ef for ef in experiment["search_ef"]}}
-    summary = {"experiment": experiment, "workload_sha256": digest(config.model_dump(mode="json")),
+    modes = {"numpy": None, "exact": None, **{f"ef{ef}": ef for ef in breadths}}
+    workload = config.model_dump(mode="json")
+    summary = {**run_identity("eval/qdrant_benchmark.py", "backend/qdrant_index.py", "backend/search.py",
+                              "backend/context.py"),
+               "experiment": experiment, "workload": workload, "workload_sha256": digest(workload),
+               "source": index.manifest["source"], "encoder": dense.CONTRACT, "document_ids": docs,
                "k": k, "queries": len(ids), "seed": config.seed, "atol": db.TOL,
                "startup_through_first_encode_ms": cold, "platform": platform.platform(),
                "python": platform.python_version(), "versions": {p: version(p) for p in
@@ -78,8 +90,9 @@ def compare(index, config, experiment, out):
                "threads": {key: os.environ.get(key) for key in
                            ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")}}
 
-    with db.published(index.manifest) as (service, name):
-        summary["publication"] = json.loads((db.STATE / f"{name}.json").read_bytes())
+    with db.published(index.manifest) as (service, publication):
+        summary["publication"] = publication
+        name = publication["collection"]
         # Validate every filter before issuing any approximate queries.
         references = {}
         for label, (documents, allowed) in filters.items():
@@ -87,7 +100,9 @@ def compare(index, config, experiment, out):
                 ref = rows.nearest(vector, len(rows.ids), allowed)
                 exact = db.query(service, name, index, vector, k, documents)
                 db.fidelity(ref, exact, k, exact=True)
-                references[label, qid] = ref
+                # Retain the exact top k and every possible boundary tie.
+                cutoff = ref[min(k, len(ref)) - 1][1]
+                references[label, qid] = [hit for hit in ref if hit[1] >= cutoff - db.TOL]
 
         for label, (documents, allowed) in filters.items():
             def request(key, qid):
@@ -97,7 +112,7 @@ def compare(index, config, experiment, out):
 
             def check(key, qid, hits):
                 ref = references[label, qid]
-                return {"underfilled": len(hits) < min(k, len(ref)),
+                return {"underfilled": len(hits) < min(k, len(ref)), "hits": hits,
                         **db.fidelity(ref, hits, k, exact=modes[key] is None)}
 
             report, samples = measure(ids, list(modes), request, check, name)
@@ -105,21 +120,28 @@ def compare(index, config, experiment, out):
             summary[label] = report
             write_json(out / f"{label}.json", samples)
 
-    with TestClient(create_app({"scifact": Path(config.bundle)})) as api:
-        def live(key, qid):
-            return api.post("/search", json={"bundle_id": "scifact", "mode": "dense", "k": k,
-                                             "dense_backend": key, "query": queries[qid]})
+        with TestClient(create_app({"scifact": Path(config.bundle)})) as api:
+            def live(key, qid):
+                return api.post("/search", json={"bundle_id": "scifact", "mode": "dense", "k": k,
+                                                 "dense_backend": key, "query": queries[qid]})
 
-        def trace(key, qid, response):
-            response.raise_for_status()
-            data = response.json()
-            if data["config"]["dense_backend"] != key or len(data["results"]) != k:
-                raise ValueError("unexpected live result")
-            return {**data["timings_ms"], "packing": data["packing_ms"]}
+            def trace(key, qid, response):
+                response.raise_for_status()
+                data = response.json()
+                if (data["bundle_id"] != index.manifest["bundle_id"] or data["config"]["dense_backend"] != key
+                        or len(data["results"]) != k or data["config"]["query"] != queries[qid]):
+                    raise ValueError("unexpected live result")
+                if key != "qdrant":
+                    hits = [(h["passage_id"], h["score"]) for h in data["results"]]
+                    db.fidelity(references["all", qid], hits, k, exact=True)
+                return {**data["timings_ms"], "packing": data["packing_ms"]}
 
-        summary["live"], samples = measure(ids, list(db.BACKENDS), live, trace, name)
-        write_json(out / "live.json", samples)
-    write_json(out / "summary.json", summary)
+            summary["live"], samples = measure(ids, list(db.BACKENDS), live, trace, name)
+            write_json(out / "live.json", samples)
+        if db.check_publication(service, name, index.manifest) != publication:
+            raise ValueError("publication changed during experiment")
+    summary["artifact_sha256"] = {path.name: checksum(path) for path in sorted(out.iterdir())}
+    write_json(out / "summary.json", {**summary, "status": "complete"})
 
 
 def main():
@@ -127,11 +149,15 @@ def main():
     parser.add_argument("--config", type=Path, default=Path("experiments/qdrant.json"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    experiment = json.loads(args.config.read_bytes())
-    config = Config.model_validate_json(Path(experiment["workload"]).read_bytes())
     args.out.mkdir(parents=True)
-    with open_lexical(Path(config.bundle)) as index:
-        compare(index, config, experiment, args.out)
+    try:
+        experiment = json.loads(args.config.read_bytes())
+        config = Config.model_validate_json(Path(experiment["workload"]).read_bytes())
+        with open_lexical(Path(config.bundle)) as index:
+            compare(index, config, experiment, args.out)
+    except (Exception, KeyboardInterrupt) as exc:
+        write_json(args.out / "summary.json", {"status": "failed", "error": type(exc).__name__, "message": str(exc)})
+        raise
 
 
 if __name__ == "__main__":

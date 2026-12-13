@@ -81,3 +81,40 @@ def test_projection(tmp_path, monkeypatch):
         finally:
             if service.collection_exists(name):
                 service.delete_collection(name)
+
+
+@pytest.mark.parametrize("hits", [
+    [("b", 1.), ("a", .9)],
+    [("a", float("nan")), ("b", .9)],
+])
+def test_exact_parity_requires_finite_scores_for_the_correct_ids(hits):
+    with pytest.raises(ValueError, match="exact parity"):
+        db.fidelity([("a", 1.), ("b", .9)], hits, 2, exact=True)
+
+
+def test_empty_filter_never_becomes_global_search():
+    with pytest.raises(ValueError, match="empty"):
+        db.query(None, "unused", None, None, 10, [])
+
+
+@pytest.mark.parametrize(("width", "ef"), [(0, [16, 64]), (-1, [16, 64]), (80, [16, 16]), (80, [0, 64])])
+def test_bad_benchmark_config_leaves_failed_run(tmp_path, monkeypatch, width, ef):
+    import json
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from eval import qdrant_benchmark
+
+    config = tmp_path / "experiment.json"
+    config.write_text(json.dumps({"workload": "experiments/scifact-hybrid.json",
+                                  "first_documents": width, "search_ef": ef}))
+    out = tmp_path / "run"
+    monkeypatch.setattr(qdrant_benchmark, "open_lexical", lambda _: nullcontext(SimpleNamespace(dense=True)))
+    monkeypatch.setattr(sys, "argv", ["benchmark", "--out", str(out), "--config", str(config)])
+    with pytest.raises(ValueError):
+        qdrant_benchmark.main()
+    report = json.loads((out / "summary.json").read_bytes())
+    assert report["status"] == "failed" and report["message"]
+    with pytest.raises(FileExistsError):
+        qdrant_benchmark.main()

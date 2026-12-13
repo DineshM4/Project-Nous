@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 
+MAX_BLOCK_UTF8_BYTES = 2048
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
@@ -167,6 +168,19 @@ class SourceSpan(Contract):
         return self
 
 
+class PaperLocation(PageLocator):
+    revision: str
+    source_link: str
+    source_spans: Annotated[list[SourceSpan], Field(min_length=1)]
+
+
+class RecordLocation(Contract):
+    kind: Literal["dataset_record"]
+    record_id: str
+    release: str | None = None
+    fields: dict[str, tuple[int, int]] | None = None
+
+
 class CanonicalBlock(Contract):
     """Block identity binds the paper, PDF checksum, parser configuration, and ordinal.
 
@@ -186,7 +200,10 @@ class CanonicalBlock(Contract):
 
     @model_validator(mode="after")
     def validate_text_and_locator(self) -> Self:
-        digest = sha256(self.text.encode("utf-8")).hexdigest()
+        encoded = self.text.encode("utf-8")
+        if len(encoded) > MAX_BLOCK_UTF8_BYTES:
+            raise ValueError("canonical text exceeds the block byte limit")
+        digest = sha256(encoded).hexdigest()
         if not self.text.strip() or digest != self.content_sha256:
             raise ValueError("content hash must match nonempty canonical text")
         source, _, page = self.source_link.partition("#page=")

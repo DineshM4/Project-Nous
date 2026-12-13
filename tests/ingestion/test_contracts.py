@@ -70,3 +70,7 @@ def test_block_checks_content_and_physical_page():
         CanonicalBlock.model_validate({**data, "source_link": data["source_link"].replace("=1", "=7")})
     with pytest.raises(ValidationError, match="greater than 0"):
         CanonicalBlock.model_validate({**data, "locator": {"kind": "pdf_page", "value": 0}})
+
+    oversized = "é" * 1025
+    with pytest.raises(ValidationError, match="byte limit"):
+        CanonicalBlock.model_validate({**data, "text": oversized, "content_sha256": sha256(oversized.encode()).hexdigest()})

@@ -5,6 +5,7 @@ import logging
 import sqlite3
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 from typing import Annotated, Literal
@@ -15,23 +16,40 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, StringConstraints
 
-from ingestion.contracts import Contract, Digest, PageLocator, SourceSpan, Text
+from ingestion import scifact
+from ingestion.contracts import Contract, CorpusManifest, Digest, PaperLocation, RecordLocation, Text
 
 from . import dense, qdrant_index
-from .context import EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, pack_ranked
+from .context import EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, search_with_context
 from .indexing import ROOT
 from .lexical_index import LexicalIndex, open_lexical
-from .retrieval import MODES, search
+from .retrieval import MODES
 
 
 DEFAULT_BUNDLES = {
-    "fixture": ROOT / "work/demo-lex",
-    "papers-local": ROOT / "work/phase-b/papers-lex",
-    "scifact": ROOT / "work/phase-b/scifact-lex",
-    "fixture-dense": ROOT / "work/demo-dense",
-    "papers-dense": ROOT / "work/papers-dense",
-    "scifact-dense": ROOT / "work/scifact-dense",
+    "fixture": (ROOT / "work/demo-lex", "nous-fixture"),
+    "papers-local": (ROOT / "work/phase-b/papers-lex", "nous-approved-papers"),
+    "scifact": (ROOT / "work/phase-b/scifact-lex", scifact.DATASET),
+    "fixture-dense": (ROOT / "work/demo-dense", "nous-fixture"),
+    "papers-dense": (ROOT / "work/papers-dense", "nous-approved-papers"),
+    "scifact-dense": (ROOT / "work/scifact-dense", scifact.DATASET),
 }
+
+
+def _check_registration(alias, dataset, index, papers):
+    source = index.manifest["source"]
+    if source["dataset_id"] != dataset or alias.endswith("-dense") != (index.dense is not None):
+        raise ValueError("wrong dataset or index type for alias")
+    if dataset == scifact.DATASET and not scifact.matches_release(source):
+        raise ValueError("unexpected SciFact release")
+    if dataset == "nous-fixture":
+        path = ROOT / "tests/fixtures/comparisons/sources/manifest.json"
+        manifest = CorpusManifest.model_validate_json(path.read_bytes())
+        ids = {paper["id"] for paper in papers}
+        selected = [p for p in manifest.papers if p.paper_version_id in ids]
+        snapshot = manifest.model_copy(update={"papers": selected}).snapshot_bytes()
+        if len(selected) != len(ids) or source["input_sha256"]["manifest.json"] != sha256(snapshot).hexdigest():
+            raise ValueError("unexpected fixture source manifest")
 
 
 class SearchRequest(Contract):
@@ -44,19 +62,6 @@ class SearchRequest(Contract):
     rrf_constant: int | None = Field(default=None, strict=True, ge=1, le=1000)
     k: int = Field(default=10, strict=True, ge=1, le=50)
     context_bytes: int = Field(default=3200, strict=True, ge=EMPTY_CONTEXT_BYTES, le=MAX_CONTEXT_BYTES)
-
-
-class PaperLocation(PageLocator):
-    revision: str
-    source_link: str
-    source_spans: list[SourceSpan]
-
-
-class RecordLocation(Contract):
-    kind: Literal["dataset_record"]
-    record_id: str
-    release: str | None = None
-    fields: dict[str, tuple[int, int]] | None = None
 
 
 class SearchHit(Contract):
@@ -155,13 +160,14 @@ async def invalid_search(request: Request, exc: RequestValidationError):
 
 
 def search_router(bundles=None, *, health_path="/healthz"):
-    paths = dict(DEFAULT_BUNDLES if bundles is None else bundles)
+    paths = DEFAULT_BUNDLES if bundles is None else {alias: (path, None) for alias, path in bundles.items()}
     verified: dict[str, RegisteredBundle] = {}
 
     @asynccontextmanager
     async def lifespan(api):
         verified.clear()
-        for alias, directory in paths.items():
+        encoder_ready = None
+        for alias, (directory, dataset) in paths.items():
             try:
                 stamps = fingerprint(directory)
                 with open_lexical(directory) as index:
@@ -169,7 +175,11 @@ def search_router(bundles=None, *, health_path="/healthz"):
                     if index.manifest["source"].get("transform") == "canonical-pdf-block-v1":
                         rows = index.db.execute("SELECT paper_version_id, metadata FROM papers ORDER BY paper_version_id")
                         papers = [{"id": key, "title": json.loads(data)["attribution"]["title"]} for key, data in rows]
-                    modes = MODES if index.dense is not None and dense.available() else ("lexical",)
+                    if dataset is not None:
+                        _check_registration(alias, dataset, index, papers)
+                    if index.dense is not None and encoder_ready is None:
+                        encoder_ready = dense.available()
+                    modes = MODES if index.dense is not None and encoder_ready else ("lexical",)
                     entry = RegisteredBundle(directory, index.manifest, stamps, papers, index.dense, modes)
                     if entry.ready():
                         verified[alias] = entry
@@ -220,12 +230,11 @@ def search_router(bundles=None, *, health_path="/healthz"):
             with closing(sqlite3.connect(uri, uri=True)) as db:
                 if not entry.ready():
                     return error(request, "service_unavailable", 503, "The selected bundle changed.")
-                start = perf_counter()
-                ranked = search(LexicalIndex(db, entry.manifest, entry.vectors), config.query,
-                                mode=config.mode, top_k=config.k, document_ids=config.document_ids,
-                                component_depth=config.component_depth, rrf_constant=config.rrf_constant,
-                                dense_backend=config.dense_backend)
-                retrieved = perf_counter()
+                ranked = search_with_context(
+                    LexicalIndex(db, entry.manifest, entry.vectors), config.query, context_bytes=config.context_bytes,
+                    mode=config.mode, top_k=config.k, document_ids=config.document_ids,
+                    component_depth=config.component_depth, rrf_constant=config.rrf_constant,
+                    dense_backend=config.dense_backend)
         except qdrant_index.Unavailable:
             return error(request, "service_unavailable", 503, "Qdrant unavailable. Select NumPy or verify the collection.")
         except dense.EncoderUnavailable:
@@ -234,18 +243,27 @@ def search_router(bundles=None, *, health_path="/healthz"):
             return error(request, "service_unavailable", 503, "The search index could not be read.")
         except ValueError:
             return error(request, "invalid_request", 422, "Check document IDs, component depth and RRF settings.")
-        packing_start = perf_counter()
-        context = pack_ranked(ranked["results"], config.context_bytes)
-        packing_ms = (perf_counter() - packing_start) * 1000
         settings = {name: ranked[name] for name in ("document_ids", "dense_backend", "component_depth", "rrf_constant")}
         return SearchResult(qdrant=ranked["qdrant"], branches=ranked["branches"], timings_ms=ranked["timings_ms"],
                             encoder=ranked["encoder"], query_truncated=ranked["query_truncated"],
                             request_id=request.state.request_id, bundle_id=ranked["bundle_id"],
                             dataset_id=ranked["dataset_id"], results=ranked["results"],
-                            config=config.model_copy(update=settings),
-                            context=context, retrieval_ms=(retrieved - start) * 1000, packing_ms=packing_ms)
+                            config=config.model_copy(update=settings), context=ranked["context"],
+                            retrieval_ms=ranked["retrieval_ms"], packing_ms=ranked["packing_ms"])
 
     return api
+
+
+async def identify(request: Request, call_next):
+    request.state.request_id = uuid4().hex
+    start = perf_counter()
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    if request.url.path == "/search":
+        logging.getLogger(__name__).info("search request_id=%s status=%d elapsed_ms=%.2f",
+                                         request.state.request_id, response.status_code,
+                                         (perf_counter() - start) * 1000)
+    return response
 
 
 def create_app(bundles: dict[str, Path] | None = None):
@@ -253,13 +271,7 @@ def create_app(bundles: dict[str, Path] | None = None):
     api.include_router(search_router(bundles))
     api.add_exception_handler(RequestValidationError, invalid_search)
 
-    @api.middleware("http")
-    async def identify(request: Request, call_next):
-        request.state.request_id = uuid4().hex
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request.state.request_id
-        return response
-
+    api.middleware("http")(identify)
     return api
 
 

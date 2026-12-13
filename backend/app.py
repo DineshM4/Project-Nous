@@ -6,7 +6,6 @@ import sqlite3
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from pathlib import Path
-from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -18,7 +17,7 @@ from ingestion.contracts import CorpusManifest
 from .comparison import compare
 from .generation import GenerationProvider, GenerationReply, GenerationRequest
 from .indexing import ROOT, open_index
-from .search import invalid_search, search_router
+from .search import identify, invalid_search, search_router
 from .schemas import ComparisonError, ComparisonInput, ComparisonResult, ErrorEnvelope
 
 
@@ -104,9 +103,7 @@ def create_app(*, index_dir: Path | None = None, provider: GenerationProvider | 
 
     @api.middleware("http")
     async def identify_request(request: Request, call_next):
-        request.state.request_id = uuid4().hex
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request.state.request_id
+        response = await identify(request, call_next)
         if not request.url.path.startswith("/search"):
             response.headers["X-Nous-Mode"] = "fixture"
         return response

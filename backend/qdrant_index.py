@@ -6,6 +6,7 @@ import json
 from contextlib import ExitStack, contextmanager
 from functools import cache
 from importlib.metadata import version
+from math import isfinite
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.request import ProxyHandler, build_opener
@@ -85,6 +86,16 @@ def check_collection(service, name, meta, generation):
             "optimizer": str(info.optimizer_status), "status": str(info.status)}
 
 
+def check_publication(service, name, manifest):
+    ready = json.loads((STATE / f"{name}.json").read_bytes())
+    if (ready["collection"] != name or ready["config"] != CONFIG or ready["status"] != "ready"
+            or ready["bundle_id"] != manifest["bundle_id"]):
+        raise Unavailable("wrong Qdrant publication")
+    if check_collection(service, name, manifest, ready["generation"]) != ready["stats"]:
+        raise Unavailable("collection changed after publication, use --rebuild")
+    return ready
+
+
 @contextmanager
 def published(manifest):
     """Pin a verified generation during a read. Only the offline builder takes the write lock."""
@@ -93,18 +104,13 @@ def published(manifest):
         try:
             lock = stack.enter_context((STATE / f"{name}.lock").open("rb"))
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            ready = json.loads((STATE / f"{name}.json").read_bytes())
-            if (ready["collection"] != name or ready["config"] != CONFIG or ready["status"] != "ready"
-                    or ready["bundle_id"] != manifest["bundle_id"]):
-                raise Unavailable("wrong Qdrant publication")
             service = client()
-            if check_collection(service, name, manifest, ready["generation"]) != ready["stats"]:
-                raise Unavailable("collection changed after publication")
+            ready = check_publication(service, name, manifest)
         except Unavailable:
             raise
         except Exception as exc:
             raise Unavailable("Qdrant unavailable or collection not verified") from exc
-        yield service, name
+        yield service, ready
 
 
 def available(manifest):
@@ -117,10 +123,12 @@ def available(manifest):
 
 def query(service, name, index, vector, limit, document_ids=None, *, ef=None):
     """Return the same passage-ID/score pairs as DenseRows.nearest. None selects exact search."""
+    if document_ids is not None and not document_ids:
+        raise ValueError("empty Qdrant filter")
     from qdrant_client import models
 
     condition = None
-    if document_ids:
+    if document_ids is not None:
         condition = models.Filter(must=[models.FieldCondition(
             key="document_id", match=models.MatchAny(any=document_ids))])
     try:
@@ -161,8 +169,14 @@ def fidelity(reference, hits, k, *, exact=False):
     if len(ids) != len(hits) or len(hits) > n:
         raise ValueError("invalid result set")
     adjusted = len(required & ids) + min(n - len(required), len(boundary & ids))
-    if exact and (adjusted != n or any(abs(a[1] - b[1]) > TOL for a, b in zip(reference, hits))):
-        raise ValueError("exact parity failure")
+    if exact:
+        expected = dict(reference)
+        for (key, score), (_, rank_score) in zip(hits, reference):
+            if (not isfinite(score) or key not in expected or abs(score - expected[key]) > TOL
+                    or abs(score - rank_score) > TOL):
+                raise ValueError("exact parity failure")
+        if adjusted != n:
+            raise ValueError("exact parity failure")
     return {"overlap": len(top & ids) / n, "adjusted": adjusted / n, "ambiguous": len(boundary) > n - len(required)}
 
 
@@ -204,18 +218,15 @@ def build(index, *, rebuild=False):
     with (STATE / f"{name}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         service = client()
-        if service.info().version != CONFIG["server"]:
-            raise Unavailable("wrong server version")
         if ready.exists() and not rebuild:
-            previous = json.loads(ready.read_bytes())
-            if (previous["collection"] != name or previous["config"] != CONFIG
-                    or previous["status"] != "ready" or previous["bundle_id"] != meta["bundle_id"]):
-                raise ValueError("publication mismatch")
-            if check_collection(service, name, meta, previous["generation"]) != previous["stats"]:
-                raise Unavailable("collection changed, use --rebuild")
+            previous = check_publication(service, name, meta)
             verify_points(service, name, index)
+            if check_publication(service, name, meta) != previous:
+                raise Unavailable("collection changed during verification")
             return previous
 
+        if service.info().version != CONFIG["server"]:
+            raise Unavailable("wrong server version")
         if rebuild and ready.exists():
             ready.replace(ready.with_suffix(".unpublished"))
         # The generation stays private until every point and both exact probes pass.

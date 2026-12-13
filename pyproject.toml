@@ -4,17 +4,16 @@ version = "0.0.0"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi",
-    "google-genai==3.6.1",
-    "httpx2",
     "numpy==2.5.1",
     "pydantic",
     "uvicorn",
 ]
 
 [dependency-groups]
+provider = ["google-genai==3.6.1", "httpx2"]
 local-model = ["sentence-transformers", "torch==2.13.0", "transformers==5.8.1"]
-ingestion = ["pymupdf==1.28.2", "requests==2.34.2"]
-test = [{ include-group = "ingestion" }, "pytest==9.1.1"]
+ingestion = ["pymupdf==1.28.2", "certifi==2026.11.20"]
+test = [{ include-group = "ingestion" }, { include-group = "provider" }, "pytest==9.1.1"]
 parser-pilot = [
     { include-group = "ingestion" },
     "docling==2.118.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
@@ -26,6 +25,7 @@ parser-pilot = [
     "transformers==5.8.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 qdrant = [
+    "httpx2",
     "qdrant-client==1.18.0",
 ]
 

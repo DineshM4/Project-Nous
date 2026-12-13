@@ -173,10 +173,14 @@ def test_search_cli_returns_versioned_hits(comparison_index_dir, tmp_path, monke
     manifest = ROOT / "tests/fixtures/comparisons/sources/manifest.json"
     meta = build_pdf_lexical(comparison_index_dir.parent / "corpus", target, fixture_manifest=manifest)
     monkeypatch.setattr(sys, "argv", ["retrieval", "search", "--bundle", str(target),
-                                     "--query", "inference time", "--document-id", "synthetic-alpha-v1"])
+                                     "--query", "inference time", "--document-id", "synthetic-alpha-v1",
+                                     "--context-bytes", "13"])
     retrieval.main()
     report = json.loads(capsys.readouterr().out)
     assert report["bundle_id"] == meta["bundle_id"]
+    assert report["request_id"] and report["generation"] == report["citation_validation"] == "not_run"
+    assert report["context"]["serialized"] == '{"blocks":[]}'
+    assert report["context"]["decisions"][0]["decision"] == "over_budget"
     first = report["results"][0]
     assert first["dataset_id"] == "nous-fixture"
     assert first["document_id"] == "synthetic-alpha-v1"
@@ -282,7 +286,7 @@ def test_exact_filtered_and_hybrid_search(vector_index):
                 retrieval.search(index, "pebble", mode="hybrid", **options)
 
 
-@pytest.mark.parametrize("fault", ["zero", "bad_norm", "nan", "revision", "text", "row_map", "checksum"])
+@pytest.mark.parametrize("fault", ["zero", "bad_norm", "nan", "revision", "text", "row_map", "checksum", "empty", "count"])
 def test_invalid_dense_snapshot_never_reused(vector_index, fault):
     import json
     from backend.indexing import checksum
@@ -292,7 +296,12 @@ def test_invalid_dense_snapshot_never_reused(vector_index, fault):
     path = output / "documents.npy"
     metadata = output / "bundle.json"
     meta = json.loads(metadata.read_bytes())
-    if fault == "revision":
+    if fault == "empty":
+        path.write_bytes(b"")
+        meta["dense"]["matrix_sha256"] = checksum(path)
+    elif fault == "count":
+        meta["dense"]["truncated_documents"] = True
+    elif fault == "revision":
         meta["dense"]["encoder"]["revision"] = "wrong"
     elif fault in ("text", "row_map"):
         meta["dense"]["records_sha256" if fault == "text" else "row_map_sha256"] = "0" * 64
@@ -343,3 +352,44 @@ def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch
         (output / "documents.npy").write_bytes(b"changed")
         assert client.post("/search", json={**body, "mode": "dense"}).status_code == 503
         assert client.post("/search", json={**body, "bundle_id": "text"}).status_code == 200
+
+
+def test_encoder_failure_keeps_lexical_available_and_logs_only_request_metadata(vector_index, monkeypatch, caplog):
+    import logging
+    from fastapi.testclient import TestClient
+    from backend import dense, search
+
+    _, output, _ = vector_index
+
+    def fail(*args, **kwargs):
+        raise dense.EncoderUnavailable("private model path")
+
+    monkeypatch.setattr(dense, "encode", fail)
+    caplog.set_level(logging.INFO, logger=search.__name__)
+    with TestClient(search.create_app({"vector": output})) as client:
+        body = {"query": "pebble private question", "bundle_id": "vector"}
+        error = client.post("/search", json={**body, "mode": "hybrid"})
+        assert error.status_code == 503 and "private model path" not in error.text
+        result = client.post("/search", json=body)
+        assert result.status_code == 200 and result.json()["results"]
+        for response in (error, result):
+            assert response.headers["X-Request-ID"] in caplog.text
+        assert "elapsed_ms=" in caplog.text and body["query"] not in caplog.text
+
+
+def test_missing_model_stops_benchmark_before_query_loop(vector_index, tmp_path, monkeypatch):
+    import json
+    from backend import dense
+    from eval import ir
+
+    _, output, calls = vector_index
+    monkeypatch.setattr(dense, "available", lambda: False)
+    config = json.loads((ir.ROOT / "experiments/scifact-hybrid.json").read_bytes())
+    config["bundle"] = str(output)
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    run = tmp_path / "benchmark"
+    with pytest.raises(ValueError, match="local-model"):
+        ir.run(path, run, compare=True)
+    assert json.loads((run / "manifest.json").read_bytes())["status"] == "failed"
+    assert not calls

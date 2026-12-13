@@ -23,6 +23,7 @@ const cell = z.object({
   z.object({ status: z.literal('insufficient_evidence'), reason: z.string().min(1) }),
 ]))
 const evidence = z.object({
+  span: z.tuple([z.int().nonnegative(), z.int().positive()]),
   block_id: z.string().min(1), paper_version_id: z.string(), excerpt: z.string().min(1),
   locator: z.object({ kind: z.literal('pdf_page'), value: z.number().int().positive() }),
   source_link: z.string(),
@@ -70,7 +71,8 @@ function verifyReferences(data: Matrix, papers: Paper[]) {
   const sources = new Map(data.evidence.map(record => [record.block_id, record]))
   const validSources = data.evidence.every(record => {
     const paper = papers.find(p => p.paper_version_id === record.paper_version_id)
-    return paper && record.locator.value <= paper.page_count
+    return paper && record.span[1] - record.span[0] === Array.from(record.excerpt).length
+      && record.locator.value <= paper.page_count
       && record.source_link === paper.source_path + '#page=' + record.locator.value
   })
   const validCells = data.cells.every(cell => cell.status !== 'supported' ||

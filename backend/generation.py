@@ -1,17 +1,20 @@
 """One structured Gemini generation attempt with an explicit HTTP timeout."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from json import JSONDecodeError
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-import httpx2
-from google import genai
-from google.genai import errors, types
 from pydantic import ValidationError
 
 from .context import OUTPUT_LIMIT, check_request
+
+if TYPE_CHECKING:
+    import httpx2
+    from google.genai import types
 
 
 MODEL = "gemini-3.5-flash-lite"
@@ -78,7 +81,11 @@ def _read_reply(response: types.GenerateContentResponse) -> GenerationReply:
         raise GenerationFailure("invalid_model_output", usage, detail=detail)
     if not candidate.content:
         raise GenerationFailure("invalid_model_output", usage, detail="empty_content")
-    parts = [part for part in candidate.content.parts or [] if not part.thought]
+    parts = candidate.content.parts or []
+    text_fields = {"text", "thought", "thought_signature", "part_metadata"}
+    if any(part.model_dump(exclude=text_fields, exclude_none=True) for part in parts):
+        raise GenerationFailure("invalid_model_output", usage, detail="unexpected_part")
+    parts = [part for part in parts if not part.thought]
     if not parts or any(part.text is None for part in parts):
         raise GenerationFailure("invalid_model_output", usage, detail="missing_text")
     return GenerationReply("".join(part.text for part in parts), usage)
@@ -88,6 +95,10 @@ def _read_reply(response: types.GenerateContentResponse) -> GenerationReply:
 def gemini_provider(api_key: str, *, transport: httpx2.BaseTransport | None = None) -> Iterator[GenerationProvider]:
     if not api_key.strip():
         raise ValueError("an explicit Gemini credential is required")
+    import httpx2
+    from google import genai
+    from google.genai import errors, types
+
     with httpx2.Client(transport=transport, trust_env=False, follow_redirects=False, timeout=TIMEOUT_MS / 1000,
                        event_hooks={"request": [_check_wire_request]}) as http:
         options = types.HttpOptions(base_url=ENDPOINT, api_version="v1beta", timeout=TIMEOUT_MS,
@@ -113,7 +124,7 @@ def gemini_provider(api_key: str, *, transport: httpx2.BaseTransport | None = No
                     raise GenerationFailure("provider_failure", detail=detail) from None
                 except httpx2.RequestError:
                     raise GenerationFailure("provider_failure", detail="transport_error") from None
-                except (JSONDecodeError, ValidationError):
+                except (JSONDecodeError, ValidationError, TypeError):
                     # The upstream body can be malformed JSON or fail SDK response validation.
                     raise GenerationFailure("invalid_model_output", detail="malformed_provider_response") from None
                 return _read_reply(response)

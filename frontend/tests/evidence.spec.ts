@@ -69,10 +69,11 @@ test('shows every cited passage and leaves missing-evidence cells as text', asyn
     id => fixture.evidence.find(e => e.block_id === id)!.excerpt))
 })
 
-for (const fault of ['cross-paper citation', 'wrong PDF', 'unknown synthesis cell', 'ambiguous cell ID']) {
+for (const fault of ['cross-paper citation', 'wrong PDF', 'wrong span', 'unknown synthesis cell', 'ambiguous cell ID']) {
   test('rejects a comparison with ' + fault, async ({ page }) => {
     const fixture = structuredClone(complete)
     if (fault === 'cross-paper citation') fixture.cells[0].evidence_ids = fixture.cells.at(-1)!.evidence_ids
+    if (fault === 'wrong span') fixture.evidence[0].span[1]++
     if (fault === 'wrong PDF') fixture.evidence[0].source_link = fixture.evidence.at(-1)!.source_link
     if (fault === 'unknown synthesis cell') fixture.synthesis[0].cell_ids = ['missing']
     if (fault === 'ambiguous cell ID') fixture.cells[1].cell_id = fixture.cells[0].cell_id

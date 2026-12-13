@@ -165,7 +165,11 @@ def test_published_modes_share_selection_and_cutoff(split, size):
         root = ir.ROOT / "eval/scifact-local" / split / mode
         report = json.loads((root / "manifest.json").read_bytes())
         assert report["status"] == "complete"
-        assert report["config"]["query_ids"] == frozen["query_ids"]
+        expected = {**frozen, "mode": mode}
+        if mode != "hybrid":
+            del expected["component_depth"], expected["rrf_constant"]
+        assert report["config"] == expected
+        assert report["config_sha256"] == ir.digest(expected)
         assert report["config"]["mode"] == mode and report["config"]["k"] == 10
         assert report["config"]["split"] == split
         assert report["latency"]["count"] == size * 3
@@ -190,3 +194,39 @@ def test_partial_test_split_rejected(experiment, tmp_path):
     experiment.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="every positive test ID"):
         ir.run(experiment, tmp_path / "partial-test")
+
+
+def test_inconsistent_branch_trace_fails_even_when_final_ranking_matches(experiment, tmp_path, monkeypatch):
+    config = ir.Config.model_validate_json(experiment.read_bytes())
+    config.query_ids = ["0"]
+    branches = iter([1, 1, 2, 1])
+
+    def changing(*args, **kwargs):
+        return {"results": [], "branches": {"dense": [next(branches)]},
+                "query_truncated": False, "timings_ms": {}}
+
+    monkeypatch.setattr(ir, "search", changing)
+    (_, rows, _, _), = ir.measure(None, {"0": "red"}, {"0": {"a"}}, config, ("dense",))
+    assert rows[0]["errors"][0]["pass"] == 2
+    assert "branches" not in rows[0] and rows[0]["metrics"]["recall@10"] == 0
+
+
+def test_failed_warmup_invalidates_run_without_changing_measured_scores(experiment, tmp_path, monkeypatch):
+    original = ir.search
+    calls = 0
+
+    def cold_failure(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.OperationalError("warmup failed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ir, "search", cold_failure)
+    report = ir.run(experiment, tmp_path / "warmup")
+    assert report["status"] == "failed"
+    assert report["warmup_errors"] == [{"qid": report["config"]["query_ids"][0],
+                                        "error": "OperationalError", "message": "warmup failed"}]
+    assert report["metrics"]["failed"] == 0
+    assert report["metrics"]["recall@10"] == pytest.approx(2 / 3)
+    assert report["latency"]["count"] == 9

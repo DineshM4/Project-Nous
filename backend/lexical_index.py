@@ -12,13 +12,14 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from ingestion.contracts import CorpusManifest, PaperLocation, RecordLocation, stable_json
+
 from . import dense
 from .indexing import FTS_INTEGRITY_CHECK, ROOT, checksum, write_database_rows
 
 
 def digest(value):
-    data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha256(stable_json(value)).hexdigest()
 
 
 @dataclass
@@ -28,16 +29,63 @@ class LexicalIndex:
     dense: "dense.DenseRows | None" = None
 
 
+def _paper_metadata(papers):
+    return {p["paper_version_id"]: {"attribution": p["attribution"], "license": p["license"],
+                                    "reuse": p["public_reuse"]["note"]} for p in papers}
+
+
+def _verify_approvals(source, documents, passages):
+    """Reject a formerly valid release after a change in the approved selection or rights."""
+    manifest = CorpusManifest.model_validate_json((ROOT / "corpus/manifest.json").read_bytes())
+    if (source["input_sha256"]["manifest.json"] != hashlib.sha256(manifest.snapshot_bytes()).hexdigest()
+            or documents != _paper_metadata(manifest.model_dump(mode="json")["papers"])):
+        raise ValueError("paper snapshot differs from current permissions or attribution")
+    papers = {p.paper_version_id: p for p in manifest.papers}
+    approved = {(key, b.block_id): b.content_sha256 for key, p in papers.items()
+                for b in p.public_reuse.approved_blocks}
+    if {(p["document_id"], p["passage_id"]): p["content_sha256"] for p in passages} != approved:
+        raise ValueError("indexed passages differ from approved selection")
+    for record in passages:
+        paper = papers[record["document_id"]]
+        loc = record["locator"]
+        if (paper.pdf.pin is None or paper.public_reuse.bundle_text != "allowed"
+                or paper.public_reuse.displayed_excerpts != "allowed"
+                or loc["kind"] != "pdf_page" or loc["revision"] != paper.paper_version_id
+                or not 1 <= loc["value"] <= paper.pdf.pin.page_count
+                or loc["source_link"] != f"{paper.pdf.versioned_url}#page={loc['value']}"):
+            raise ValueError("unapproved paper text or source link")
+
+
 def _verify_rows(db, meta):
     documents = {key: json.loads(data) for key, data in db.execute("SELECT paper_version_id, metadata FROM papers")}
     passages = []
+    source = meta["source"]
     rows = db.execute("SELECT block_id, paper_version_id, text, canonical FROM blocks ORDER BY rowid")
     for key, parent, text, data in rows:
         record = json.loads(data)
         if (parent not in documents or not isinstance(record, dict) or record.get("passage_id") != key
                 or record.get("document_id") != parent or record.get("text") != text):
             raise ValueError("lexical passage differs from its indexed row")
+        if hashlib.sha256(text.encode()).hexdigest() != record["content_sha256"]:
+            raise ValueError(f"content hash mismatch for passage {key}")
+        loc = record.get("locator")
+        if source.get("transform") == "canonical-pdf-block-v1":
+            page = PaperLocation.model_validate(loc)
+            if page.revision != parent or not page.source_link.endswith(f"#page={page.value}"):
+                raise ValueError("invalid PDF locator")
+        else:
+            record_location = RecordLocation.model_validate(loc)
+            if record_location.record_id != parent:
+                raise ValueError("invalid dataset locator")
+            if source["dataset_id"] == "beir-scifact":
+                title = documents[parent]["title"]
+                fields = {"title": (0, len(title)), "text": (len(title) + 1, len(text))}
+                if (not text.startswith(title + "\n") or record_location.fields != fields
+                        or record_location.release != source["archive_sha256"]):
+                    raise ValueError("invalid SciFact release or field boundaries")
         passages.append(record)
+    if source["dataset_id"] == "nous-approved-papers":
+        _verify_approvals(source, documents, passages)
     corpus = db.execute("SELECT manifest_sha256, blocks_sha256 FROM corpus").fetchall()
     if (len(documents) != meta["document_count"] or len(passages) != meta["passage_count"]
             or digest([p["passage_id"] for p in passages]) != meta["row_map_sha256"]
@@ -101,15 +149,6 @@ def build_lexical(output, source, documents, passages):
             raise ValueError("empty passage ID or text")
         if passage["document_id"] not in documents:
             raise ValueError(f"unknown parent for passage {passage['passage_id']}")
-        locator = passage.get("locator", {})
-        match locator:
-            case {"kind": "dataset_record", "record_id": owner} | {"kind": "pdf_page", "revision": owner}:
-                if owner != passage["document_id"]:
-                    raise ValueError("locator differs from passage parent")
-            case _:
-                raise ValueError("missing or unknown passage locator")
-        if hashlib.sha256(passage["text"].encode()).hexdigest() != passage["content_sha256"]:
-            raise ValueError(f"content hash mismatch for passage {passage['passage_id']}")
     meta = {
         "version": 2, "mode": "lexical", "tokenizer": "unicode61", "source": source,
         "document_count": len(documents), "passage_count": len(passages),
@@ -136,16 +175,20 @@ def build_lexical(output, source, documents, passages):
         write_database_rows(db_path, doc_rows, block_rows,
                             {"manifest_sha256": digest(source), "blocks_sha256": meta["records_sha256"]})
         meta["sqlite_sha256"] = checksum(db_path)
-        meta["bundle_id"] = digest(meta)
-        (stage / "bundle.json").write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-        with open_lexical(stage):
-            pass
-        try:
-            stage.rename(output)
-        except OSError as exc:
-            if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                raise
-            return existing()
+        return _publish(stage, output, meta, existing)
+
+
+def _publish(stage, output, meta, reuse):
+    meta["bundle_id"] = digest(meta)
+    (stage / "bundle.json").write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    with open_lexical(stage):
+        pass
+    try:
+        stage.rename(output)
+    except OSError as exc:
+        if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+            raise
+        return reuse()
     return meta
 
 
@@ -163,8 +206,7 @@ def build_pdf_lexical(bundle, output, *, root=ROOT, fixture_manifest=None):
     source = {"dataset_id": "nous-fixture" if fixture else "nous-approved-papers",
               "transform": "canonical-pdf-block-v1", "parser": manifest["parser"],
               "input_sha256": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
-    documents = {p["paper_version_id"]: {"attribution": p["attribution"], "license": p["license"],
-                                         "reuse": p["public_reuse"]["note"]} for p in manifest["papers"]}
+    documents = _paper_metadata(manifest["papers"])
     passages = []
     for line in files["blocks.jsonl"].splitlines():
         b = json.loads(line)
@@ -211,14 +253,4 @@ def add_dense(source, output):
             meta["dense"] = {"encoder": dense.CONTRACT, "matrix_sha256": checksum(path),
                              "records_sha256": meta["records_sha256"], "row_map_sha256": meta["row_map_sha256"],
                              "truncated_documents": truncated}
-            meta["bundle_id"] = digest(meta)
-            (stage / "bundle.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            with open_lexical(stage):
-                pass
-            try:
-                stage.rename(output)
-            except OSError as exc:
-                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                    raise
-                return reuse()
-            return meta
+            return _publish(stage, output, meta, reuse)

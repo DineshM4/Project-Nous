@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, BinaryIO, Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-import requests
+import certifi
 
 if __package__:
     from .contracts import CorpusManifest, Paper, PdfPin
@@ -131,7 +131,7 @@ def stream_pdf(paper: Paper, output: BinaryIO) -> None:
     trust_paths = ssl.get_default_verify_paths()
     tls = ssl.create_default_context()
     if trust_paths.cafile is None and trust_paths.capath is None:
-        tls.load_verify_locations(cafile=requests.certs.where())
+        tls.load_verify_locations(cafile=certifi.where())
     opener = build_opener(RejectRedirects(), HTTPSHandler(context=tls))
     deadline = monotonic() + DOWNLOAD_TIMEOUT_SECONDS
 

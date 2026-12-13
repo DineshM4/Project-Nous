@@ -6,9 +6,9 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter
+from uuid import uuid4
 
 from . import dense as minilm, qdrant_index
-
 from .embeddings import QUERIES
 from .indexing import Index, lexical_query, open_index
 
@@ -105,7 +105,8 @@ def search(index, query, *, top_k=10, document_ids=None, mode="lexical", compone
                     f"SELECT block_id FROM blocks WHERE paper_version_id IN ({placeholders})", document_ids)]
             branches["dense"] = index.dense.nearest(vector, depth, allowed)
         else:
-            with qdrant_index.published(index.manifest) as (service, name):
+            with qdrant_index.published(index.manifest) as (service, publication):
+                name = publication["collection"]
                 ef = qdrant_index.SEARCH_EF if dense_backend == "qdrant" else None
                 branches["dense"] = qdrant_index.query(service, name, index, vector, depth, document_ids, ef=ef)
         timings["dense"] = (perf_counter() - start) * 1000
@@ -144,15 +145,12 @@ def search(index, query, *, top_k=10, document_ids=None, mode="lexical", compone
 
 
 def _dense(index, paper_id, dimension, limit):
-    block_ids = [row[0] for row in index.db.execute(
-        "SELECT block_id FROM blocks WHERE paper_version_id = ?", (paper_id,)
-    )]
-    if not block_ids:
+    positions = index.paper_rows[paper_id]
+    if not positions:
         return []
-    positions = {key: i for i, key in enumerate(index.block_ids)}
-    vectors = index.documents[[positions[key] for key in block_ids]]
+    vectors = index.documents[positions]
     scores = vectors @ index.queries[dimension]
-    ranked = zip(block_ids, scores.tolist(), strict=True)
+    ranked = zip((index.block_ids[i] for i in positions), scores.tolist(), strict=True)
     return sorted(ranked, key=lambda hit: (-hit[1], hit[0]))[:limit]
 
 
@@ -177,7 +175,7 @@ def retrieve(index: Index, paper_id: str, dimension: str, mode: str, top_k: int 
         raise ValueError("unknown mode or dimension")
     if type(top_k) is not int or not 1 <= top_k <= MAX_HITS:
         raise ValueError(f"top_k must be an integer between 1 and {MAX_HITS}")
-    if not index.db.execute("SELECT 1 FROM papers WHERE paper_version_id = ?", (paper_id,)).fetchone():
+    if paper_id not in index.paper_rows:
         raise UnknownPaper(f"unknown paper version: {paper_id}")
 
     if mode == "lexical":
@@ -224,6 +222,7 @@ def main():
     lexical.add_argument("--rrf-constant", type=int)
     lexical.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
     lexical.add_argument("--top-k", type=int, default=10)
+    lexical.add_argument("--context-bytes", type=int, default=3200)
     lexical.add_argument("--document-id", action="append", dest="document_ids", help="repeat to include more documents")
     command = commands.add_parser("inspect")
     command.add_argument("--bundle", type=Path, required=True)
@@ -234,12 +233,16 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "search":
+            from .context import search_with_context
             from .lexical_index import open_lexical
 
             with open_lexical(args.bundle) as index:
-                trace = search(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
-                               mode=args.mode, component_depth=args.component_depth,
-                               rrf_constant=args.rrf_constant, dense_backend=args.dense_backend)
+                trace = search_with_context(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
+                                            mode=args.mode, component_depth=args.component_depth,
+                                            rrf_constant=args.rrf_constant, dense_backend=args.dense_backend,
+                                            context_bytes=args.context_bytes)
+                trace.update(request_id=uuid4().hex, context=trace["context"].model_dump(),
+                             generation="not_run", citation_validation="not_run")
         else:
             with open_index(args.bundle) as index:
                 trace = inspect(index, args.paper_id, args.dimension, args.mode, args.top_k)

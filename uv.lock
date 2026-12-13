@@ -952,8 +952,6 @@ version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
-    { name = "google-genai" },
-    { name = "httpx2" },
     { name = "numpy" },
     { name = "pydantic" },
     { name = "uvicorn" },
@@ -961,8 +959,8 @@ dependencies = [
 
 [package.dev-dependencies]
 ingestion = [
+    { name = "certifi" },
     { name = "pymupdf" },
-    { name = "requests" },
 ]
 local-model = [
     { name = "sentence-transformers" },
@@ -971,30 +969,35 @@ local-model = [
     { name = "transformers" },
 ]
 parser-pilot = [
+    { name = "certifi" },
     { name = "docling", marker = "sys_platform != 'linux'" },
     { name = "docling-core", marker = "sys_platform != 'linux'" },
     { name = "docling-parse", marker = "sys_platform != 'linux'" },
     { name = "psutil" },
     { name = "pymupdf" },
-    { name = "requests" },
     { name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
     { name = "torchvision", marker = "sys_platform != 'linux'" },
     { name = "transformers", marker = "sys_platform != 'linux'" },
 ]
+provider = [
+    { name = "google-genai" },
+    { name = "httpx2" },
+]
 qdrant = [
+    { name = "httpx2" },
     { name = "qdrant-client" },
 ]
 test = [
+    { name = "certifi" },
+    { name = "google-genai" },
+    { name = "httpx2" },
     { name = "pymupdf" },
     { name = "pytest" },
-    { name = "requests" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi" },
-    { name = "google-genai", specifier = "==3.6.1" },
-    { name = "httpx2" },
     { name = "numpy", specifier = "==2.5.1" },
     { name = "pydantic" },
     { name = "uvicorn" },
@@ -1002,8 +1005,8 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 ingestion = [
+    { name = "certifi", specifier = "==2026.11.20" },
     { name = "pymupdf", specifier = "==1.28.2" },
-    { name = "requests", specifier = "==2.34.2" },
 ]
 local-model = [
     { name = "sentence-transformers" },
@@ -1012,21 +1015,30 @@ local-model = [
     { name = "transformers", specifier = "==5.8.1" },
 ]
 parser-pilot = [
+    { name = "certifi", specifier = "==2026.11.20" },
     { name = "docling", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==2.118.0" },
     { name = "docling-core", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==2.91.0" },
     { name = "docling-parse", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==7.10.0" },
     { name = "psutil", specifier = "==7.2.2" },
     { name = "pymupdf", specifier = "==1.28.2" },
-    { name = "requests", specifier = "==2.34.2" },
     { name = "torch", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==2.13.0" },
     { name = "torchvision", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.28.0" },
     { name = "transformers", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==5.8.1" },
 ]
-qdrant = [{ name = "qdrant-client", specifier = "==1.18.0" }]
+provider = [
+    { name = "google-genai", specifier = "==3.6.1" },
+    { name = "httpx2" },
+]
+qdrant = [
+    { name = "httpx2" },
+    { name = "qdrant-client", specifier = "==1.18.0" },
+]
 test = [
+    { name = "certifi", specifier = "==2026.11.20" },
+    { name = "google-genai", specifier = "==3.6.1" },
+    { name = "httpx2" },
     { name = "pymupdf", specifier = "==1.28.2" },
     { name = "pytest", specifier = "==9.1.1" },
-    { name = "requests", specifier = "==2.34.2" },
 ]
 
 [[package]]

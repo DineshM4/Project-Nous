@@ -14,10 +14,17 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend import dense
 from backend.indexing import ROOT, checksum
 from backend.lexical_index import digest, open_lexical
 from backend.retrieval import MODES, search
 from ingestion import scifact
+
+
+def run_identity(*extra_files):
+    files = ("eval/ir.py", "ingestion/scifact.py", "ingestion/contracts.py", "backend/indexing.py", "backend/dense.py",
+             "backend/lexical_index.py", "backend/retrieval.py", *extra_files)
+    return {"code_sha256": digest({n: checksum(ROOT / n) for n in files}), "lock_sha256": checksum(ROOT / "uv.lock")}
 
 
 class Config(BaseModel):
@@ -53,9 +60,7 @@ def validate_inputs(config, manifest):
     source = manifest["source"]
     # A self-consistent bundle from a different release must not inherit these labels.
     passages.sort(key=lambda h: h["passage_id"])
-    if (source.get("dataset_id") != scifact.DATASET or source.get("transform") != scifact.TRANSFORM
-            or source.get("archive_sha256") != scifact.ARCHIVE_SHA256
-            or source.get("input_sha256") != scifact.INPUT_SHA256 or source.get("splits") != counts
+    if (not scifact.matches_release(source) or source.get("splits") != counts
             or manifest["records_sha256"] != digest([docs, passages])):
         raise ValueError("index and pinned SciFact records or judgments differ")
     eligible = select_train(queries, labels, config.seed)
@@ -99,6 +104,7 @@ def measure(index, queries, labels, config, modes):
     ids = config.query_ids
     rankings, errors, traces = {}, {}, {}
     samples = {mode: [] for mode in modes}
+    warmup_errors = {mode: [] for mode in modes}
     for n, order in enumerate([ids[:10], ids, ids, ids]):
         offset = (n - 1) % len(modes)
         for q in order:
@@ -116,20 +122,28 @@ def measure(index, queries, labels, config, modes):
                     if rankings.setdefault(key, docs) != docs:
                         raise ValueError("ranking changed between passes")
                     if mode != "lexical":
-                        traces[key] = {"branches": result["branches"], "query_truncated": result["query_truncated"]}
+                        trace = {"branches": result["branches"], "query_truncated": result["query_truncated"]}
+                        if traces.setdefault(key, trace) != trace:
+                            raise ValueError("branch results changed between passes")
                     samples[mode].append({"pass": n, "qid": q, "ms": elapsed, **result["timings_ms"]})
                 except Exception as exc:
-                    errors.setdefault(key, []).append({"pass": n, "error": type(exc).__name__, "message": str(exc)})
+                    failure = {"error": type(exc).__name__, "message": str(exc)}
+                    if n:
+                        errors.setdefault(key, []).append({"pass": n, **failure})
+                    else:
+                        warmup_errors[mode].append({"qid": q, **failure})
 
     for mode in modes:
         rows = []
         for q in ids:
             key = mode, q
+            if key in errors:
+                traces.pop(key, None)
             docs = [] if key in errors else rankings[key]
             metrics = score([d["document_id"] for d in docs], labels[q])
             rows.append({"qid": q, "ranking": docs, "relevant_ids": sorted(labels[q]), "metrics": metrics,
                          "errors": errors.get(key, []), **traces.get(key, {})})
-        yield mode, rows, samples[mode]
+        yield mode, rows, samples[mode], warmup_errors[mode]
 
 
 def aggregate(rows, k):
@@ -189,20 +203,19 @@ def run(config_path, out, *, compare=False):
         with open_lexical(ROOT / config.bundle) as index:
             if config.mode != "lexical" and index.dense is None:
                 raise ValueError("dense and hybrid runs require a verified dense bundle")
+            if config.mode != "lexical" and not dense.available():
+                raise ValueError("dense runs require the local-model group and pinned MiniLM snapshot")
             manifest = index.manifest
             queries, labels, eligible = validate_inputs(config, manifest)
             setup_ms = (perf_counter() - start) * 1000
-            files = ["eval/ir.py", "ingestion/scifact.py", "backend/indexing.py", "backend/dense.py",
-                     "backend/lexical_index.py", "backend/retrieval.py"]
             shared = {
-                "bundle_id": manifest["bundle_id"], "code_sha256": digest({n: checksum(ROOT / n) for n in files}),
-                "lock_sha256": checksum(ROOT / "uv.lock"),
+                **run_identity(), "bundle_id": manifest["bundle_id"],
                 "python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
                 "source": manifest["source"], "documents": manifest["document_count"],
                 "eligible_train": eligible, "zero_positive_ids": sorted(q for q, docs in labels.items() if not docs),
                 "setup_ms": setup_ms, "interleaved_modes": list(modes),
             }
-            for mode, rows, samples in measure(index, queries, labels, config, modes):
+            for mode, rows, samples, warmup_errors in measure(index, queries, labels, config, modes):
                 resolved = config.model_dump(exclude_none=True)
                 resolved["mode"] = mode
                 if mode != "hybrid":
@@ -210,7 +223,8 @@ def run(config_path, out, *, compare=False):
                     resolved.pop("rrf_constant", None)
                 metrics = aggregate(rows, config.k)
                 report = {
-                    **shared, "status": "failed" if metrics["failed"] else "complete",
+                    **shared, "status": "failed" if metrics["failed"] or warmup_errors else "complete",
+                    "warmup_errors": warmup_errors,
                     "config": resolved, "config_sha256": digest(resolved),
                     "metrics": metrics, "warmups": min(10, len(rows)), "latency": latency(samples),
                     "passes": [latency([s for s in samples if s["pass"] == n]) for n in (1, 2, 3)],
@@ -248,7 +262,7 @@ def main():
         parser.exit(1, f"Experiment failed: {exc}\n")
     print(json.dumps(result["metrics"], indent=2))
     if result["status"] != "complete":
-        parser.exit(1, "Query failures recorded in queries.jsonl\n")
+        parser.exit(1, "Search failed. Check manifest.json and queries.jsonl in the run directories.\n")
 
 
 if __name__ == "__main__":

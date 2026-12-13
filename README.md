@@ -16,9 +16,9 @@ uv run --locked python -m backend.retrieval search \
   --bundle work/demo-lex --query "inference time" --top-k 3
 ```
 
-Look for the original document ID, stable passage ID, score, text hash, attribution and source locator. Add `--document-id synthetic-alpha-v1` to restrict the results. Repeat the flag for multiple documents. The filter applies before top-k while BM25 uses corpus-wide statistics. Higher scores rank first, with passage IDs breaking ties.
+Look for the original document ID, stable passage ID, score, text hash, attribution and source locator. Add `--document-id synthetic-alpha-v1` to restrict the results. Repeat the flag for multiple documents. Use `--context-bytes` to inspect the same packing decisions as the API, with a default budget of 3,200 bytes. The filter applies before top-k while BM25 uses corpus-wide statistics. Higher scores rank first, with passage IDs breaking ties.
 
-Terms are literal and joined with OR. Punctuation-only or unmatched queries return no hits. Blank queries and unknown document IDs are errors. Matching builds can reuse an existing output. Choose a fresh directory when inputs change.
+Lexical search joins literal terms with OR. Punctuation-only or unmatched queries return no lexical hits. Blank queries and unknown document IDs are errors. Matching builds can reuse an existing output. Choose a fresh directory when inputs change.
 
 ## Inspect a search in the browser
 
@@ -101,7 +101,7 @@ Both branches apply the same document filter before ranking. NumPy scores every 
 
 ### SciFact comparison
 
-The [training config](experiments/scifact-hybrid.json) uses the same 100 queries as the lexical benchmark. We froze the depth at 20 and the constant at 60 before evaluating [all 300 test queries](experiments/scifact-test.json) in numeric order. All modes searched the same 5,183 documents and returned ten results per query. The 339 positive test pairs are document judgments. All six runs completed without errors or underfills. Future comparisons on this exposed test split are regressions.
+The [training config](experiments/scifact-hybrid.json) uses the same 100 queries as the lexical benchmark. We froze the depth at 20 and the constant at 60 before evaluating [all 300 test queries](experiments/scifact-test.json) in numeric order. All modes searched the same 5,183 documents and returned ten results per query. The 339 positive test pairs are document judgments. All six runs completed without errors or underfills. The selected train and test queries have no identical text. They share 37 judged positive documents, so this measures new queries over a shared corpus. Future comparisons on this exposed test split are regressions.
 
 | Mode | Train Recall@10 | Train nDCG@10 | Test Recall@10 | Test nDCG@10 | Test p50 / p95 | Encoding p50 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -141,11 +141,11 @@ docker compose up -d qdrant
 
 In Retrieval Lab, choose **BEIR SciFact + MiniLM**, then **Dense** or **Hybrid RRF** and the dense backend. The CLI and API accept `numpy`, `qdrant-exact` and `qdrant` (search ef 64). Filters apply before ranking. Run details identify the collection and search settings. Refresh the catalog after a build. An unavailable or stale projection drops out of the catalog and explicit requests return 503. Select NumPy to continue.
 
-SQLite owns the text. Qdrant stores the normalized matrix with unsigned row numbers and passage, document, dataset and bundle IDs. Each bundle and backend configuration gets its own collection. Run one offline builder per collection from the serving checkout. Retry an interrupted build with the same command. To repair a stale publication, append `--rebuild` to withdraw readiness and replay the rows. Publication requires a healthy optimizer, a full mapping and vector check, and filtered and unfiltered exact parity. Reads check generation, configuration, counts and write position.
+SQLite owns the text. Qdrant stores the normalized matrix with unsigned row numbers and passage, document, dataset and bundle IDs. Each bundle and backend configuration gets its own collection. Run one offline builder per collection from the serving checkout. Retry an interrupted build with the same command. To repair a stale publication, append `--rebuild` to withdraw readiness and replay the rows. Publication requires a healthy optimizer, a full mapping and vector check, and filtered and unfiltered exact parity. Reads check generation, configuration, counts and write position. At the cutoff, Qdrant may choose a different tied neighbor. Exact parity checks both ID-specific scores and rank scores within the stated tolerance.
 
 ### Neighbor fidelity and latency
 
-Run the [experiment](experiments/qdrant.json) on an idle service using a fresh output path. The opt-in integration test creates and removes its own collection.
+Run the [experiment](experiments/qdrant.json) on an idle service using a fresh output path. The opt-in integration test creates and removes its own collection. New runs record the frozen workload, code and lock digests, filter IDs, publication and sample checksums in `summary.json`. Use only runs marked `complete`. The historical summaries below predate these checks.
 
 ```sh
 NOUS_QDRANT_TEST=1 .venv/bin/python -m pytest -q tests/integration/test_qdrant.py
@@ -178,7 +178,7 @@ The [frozen SciFact run](eval/scifact-lex/manifest.json) uses SQLite FTS5 over a
 
 The [config](experiments/scifact-lex.json) freezes the query order. Of 809 training IDs, two repeat test text and two repeat earlier training text. Keep the lowest numeric ID per distinct training text after excluding test repeats. Sort the 805 eligible IDs by SHA-256 of `seed:qid` and take the first 100. The benchmark uses the same literal lexical search as the Lab with no document filter.
 
-[Per-query scores](eval/scifact-lex/metrics.tsv) use binary gains. Recall divides the number of distinct judged positives retrieved by all positives for that query. nDCG discounts a hit at rank *r* by `1/log2(r+1)` and divides by the ideal top-ten gain. Both metrics average over queries. Zero-positive queries are reported separately. Empty or failed searches score zero. A failed query also marks the run failed and returns a nonzero exit status. Only consume a run whose manifest says `complete`.
+[Per-query scores](eval/scifact-lex/metrics.tsv) use binary gains. Recall divides the number of distinct judged positives retrieved by all positives for that query. nDCG discounts a hit at rank *r* by `1/log2(r+1)` and divides by the ideal top-ten gain. Both metrics average over queries. Zero-positive queries are reported separately. Empty or failed searches score zero. A failed query also marks the run failed and returns a nonzero exit status. Warmup errors invalidate the run and appear separately in the manifest. They do not change measured scores. Only consume a run whose manifest says `complete`.
 
 ### Run twice
 
@@ -250,7 +250,7 @@ Open the [comparison screen](http://127.0.0.1:8000/), choose two or three papers
 uv run --locked --group test python -m pytest -q tests
 ```
 
-The test group includes PDF ingestion. The optional `parser-pilot`, `local-model` and `qdrant` groups are only needed for their respective experiments. With both synthetic indexes and frontend dependencies ready, run the browser checks on port 8174.
+The test group includes PDF ingestion and the legacy Gemini provider for offline transport tests. The base Lab and comparison fixture run without the provider group. The optional `parser-pilot`, `local-model` and `qdrant` groups are only needed for their respective experiments. With both synthetic indexes and frontend dependencies ready, run the browser checks on port 8174.
 
 ```sh
 (cd frontend && npx playwright install chromium)

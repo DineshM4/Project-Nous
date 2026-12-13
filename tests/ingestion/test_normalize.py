@@ -109,7 +109,9 @@ def test_verify_uses_an_independent_manifest(tmp_path, change):
     assert verify_bundle(out, root=ROOT, manifest_path=custom)
 
 
-def test_release_build_requires_exact_approved_text_and_excludes_other_blocks(tmp_path):
+def test_release_build_requires_exact_approved_text_and_excludes_other_blocks(tmp_path, monkeypatch):
+    from backend import lexical_index
+
     data = json.loads(MANIFEST.read_bytes())
     data["kind"] = "arxiv"
     pdf = (FIXTURE / "synthetic.pdf").read_bytes()
@@ -153,6 +155,17 @@ def test_release_build_requires_exact_approved_text_and_excludes_other_blocks(tm
     assert sum(p["excluded_block_count"] for p in report["papers"]) == len(rows) - len(expected)
     assert verify_bundle(out, root=tmp_path, release=True) == release
 
+    monkeypatch.setattr(lexical_index, "ROOT", tmp_path)
+    target = tmp_path / "papers"
+    lexical_index.build_pdf_lexical(out, target, root=tmp_path)
+    with lexical_index.open_lexical(target) as index:
+        assert index.manifest["passage_count"] == len(expected)
+        docs = {k: json.loads(v) for k, v in index.db.execute("SELECT paper_version_id, metadata FROM papers")}
+        passages = [json.loads(v) for v, in index.db.execute("SELECT canonical FROM blocks")]
+        passages[0]["passage_id"] = "a" * 64
+        with pytest.raises(ValueError, match="approved selection"):
+            lexical_index.build_lexical(tmp_path / "wrong", index.manifest["source"], docs, passages)
+
     full_text = tmp_path / "full"
     build_bundle(trusted, full_text, root=tmp_path)
     with pytest.raises(BundleError, match="blocks.jsonl differs"):
@@ -163,6 +176,9 @@ def test_release_build_requires_exact_approved_text_and_excludes_other_blocks(tm
         trusted.write_text(json.dumps(data))
         with pytest.raises(BundleError, match="must both be allowed"):
             verify_bundle(out, root=tmp_path, release=True)
+        with pytest.raises(ValueError, match="permissions"):
+            with lexical_index.open_lexical(target):
+                pass
         papers[-1]["public_reuse"][field] = "allowed"
 
     evidence_url = papers[-1]["license"].pop("evidence_url")

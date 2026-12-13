@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+from collections import Counter
 from math import isclose
 from pathlib import Path
 from zipfile import ZipFile
@@ -43,8 +44,11 @@ def main():
 
     root = args.directory
     manifest = json.loads((root / "manifest.json").read_bytes())
-    if manifest["status"] != "complete":
+    if manifest["status"] != "complete" or manifest.get("warmup_errors"):
         raise ValueError("expected a complete run")
+    metrics = manifest["metrics"]
+    if metrics["failed"]:
+        raise ValueError("run reports query failures")
     for name in ("metrics.tsv", "run.trec"):
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != manifest["artifact_sha256"][name]:
             raise ValueError(f"artifact changed: {name}")
@@ -54,13 +58,21 @@ def main():
     if hashlib.sha256(data).hexdigest() != manifest["source"]["input_sha256"][filename]:
         raise ValueError("judgments differ")
     with (root / "metrics.tsv").open(encoding="utf-8") as stream:
-        scores = {r["qid"]: r for r in csv.DictReader(stream, delimiter="\t")}
-    if list(scores) != manifest["config"]["query_ids"]:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    scores = {r["qid"]: r for r in rows}
+    if (list(scores) != manifest["config"]["query_ids"] or len(scores) != len(rows)
+            or len(scores) != metrics["queries"] or any(int(r["failed"]) for r in rows)):
         raise ValueError("query selection differs")
-    labels = csv.DictReader(data.decode().splitlines(), delimiter="\t")
+    labels = list(csv.DictReader(data.decode().splitlines(), delimiter="\t"))
+    positives = Counter(r["query-id"] for r in labels if int(r["score"]) > 0)
+    if manifest["config"]["split"] == "test" and scores.keys() != positives.keys():
+        raise ValueError("incomplete test split")
+    if (any(int(r["relevant"]) != positives[q] for q, r in scores.items())
+            or sum(positives[q] for q in scores) != metrics["positive_pairs"]):
+        raise ValueError("positive judgment counts differ")
     qrels = [ir.Qrel(r["query-id"], r["corpus-id"], int(int(r["score"]) > 0))
              for r in labels if r["query-id"] in scores]
-    check(qrels, root / "run.trec", scores, manifest["metrics"])
+    check(qrels, root / "run.trec", scores, metrics)
 
 
 if __name__ == "__main__":

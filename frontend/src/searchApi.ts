@@ -104,7 +104,8 @@ function validBranches(run: Run) {
       const key = hit.passage_id
       const expected = hybrid ? 1 / (c.rrf_constant! + i + 1) : null
       if (seen.has(key) || hit.rank !== i + 1 || hit.contribution !== expected ||
-          (i && hits[i - 1].score < hit.score)) return false
+          (i && hits[i - 1].score < hit.score) ||
+          (i && hits[i - 1].score === hit.score && hits[i - 1].passage_id > key)) return false
       seen.add(key)
       scores.set(key, (scores.get(key) ?? 0) + (expected ?? hit.score))
     }
@@ -126,6 +127,7 @@ function matches(run: Run, request: Run['config'], corpus: Bundle) {
       ctx.used_bytes > ctx.cap_bytes || new TextEncoder().encode(ctx.serialized).length !== ctx.used_bytes) return false
 
   // Couple each decision to the exact hit before presenting it as evidence.
+  const encoder = new TextEncoder()
   let used = '{"blocks":[]}'.length
   const blocks: { id: string; span: [number, number]; text: string }[] = []
   const seen = new Set<string>()
@@ -135,16 +137,21 @@ function matches(run: Run, request: Run['config'], corpus: Bundle) {
         h.dataset_id !== run.dataset_id || (c.document_ids && !c.document_ids.includes(h.document_id)) ||
         !validSource(h, corpus) || d.bytes_before !== used ||
         (d.decision === 'duplicate') !== seen.has(h.passage_id)) return false
-    seen.add(h.passage_id)
-    if (d.decision === 'supplied') {
-      if (!d.trial_bytes || d.trial_bytes <= used || d.trial_bytes > ctx.cap_bytes ||
-          !d.span || d.span[0] !== 0 || d.span[1] !== Array.from(h.text).length) return false
-      if (ctx.supplied_ids[blocks.length] !== h.passage_id) return false
-      blocks.push({ id: h.passage_id, span: d.span, text: h.text })
-      used = d.trial_bytes
-    } else if (d.decision === 'duplicate') {
+    if (d.decision === 'duplicate') {
       if (d.span || d.trial_bytes !== null) return false
-    } else if (d.span || !d.trial_bytes || d.trial_bytes <= ctx.cap_bytes) return false
+      continue
+    }
+    seen.add(h.passage_id)
+    const span: [number, number] = [0, Array.from(h.text).length]
+    const block = { id: h.passage_id, span, text: h.text }
+    const trial = used + encoder.encode(JSON.stringify(block)).length + (blocks.length ? 1 : 0)
+    if (d.trial_bytes !== trial) return false
+    if (trial <= ctx.cap_bytes) {
+      if (d.decision !== 'supplied' || d.span?.[0] !== 0 || d.span[1] !== span[1] ||
+          ctx.supplied_ids[blocks.length] !== h.passage_id) return false
+      blocks.push(block)
+      used = trial
+    } else if (d.decision !== 'over_budget' || d.span) return false
   }
   return used === ctx.used_bytes && blocks.length === ctx.supplied_ids.length &&
     JSON.stringify({ blocks }) === ctx.serialized

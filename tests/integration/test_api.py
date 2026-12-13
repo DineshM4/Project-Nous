@@ -257,3 +257,35 @@ def test_lab_uses_verified_search_without_comparison_or_provider(lexical_bundle,
         (lexical_bundle / "bundle.json").write_text("{}")
         assert client.get("/search/catalog").json() == []
         assert client.post("/search", json=body).status_code == 503
+
+
+def test_default_alias_rejects_a_valid_bundle_with_wrong_corpus_or_mode(lexical_bundle, monkeypatch):
+    from backend import search
+
+    monkeypatch.setattr(search, "DEFAULT_BUNDLES", {
+        "fixture": (lexical_bundle, "nous-fixture"),
+        "scifact": (lexical_bundle, "beir-scifact"),
+        "fixture-dense": (lexical_bundle, "nous-fixture"),
+    })
+    with TestClient(search.create_app()) as client:
+        assert [b["alias"] for b in client.get("/search/catalog").json()] == ["fixture"]
+        for alias in ("scifact", "fixture-dense"):
+            assert client.get("/healthz", params={"bundle_id": alias}).status_code == 503
+            assert client.post("/search", json={"bundle_id": alias, "query": "inference"}).status_code == 503
+
+
+def test_default_fixture_rejects_changed_attribution(tmp_path, monkeypatch):
+    from backend import search
+    from backend.lexical_index import build_pdf_lexical
+
+    data = fixture("sources/manifest")
+    data["papers"][0]["attribution"]["title"] = "Stale title"
+    manifest = tmp_path / "changed.json"
+    manifest.write_text(json.dumps(data))
+    build_bundle(manifest, tmp_path / "corpus", root=ROOT)
+    target = tmp_path / "index"
+    build_pdf_lexical(tmp_path / "corpus", target, fixture_manifest=manifest)
+    monkeypatch.setattr(search, "DEFAULT_BUNDLES", {"fixture": (target, "nous-fixture")})
+    with TestClient(search.create_app()) as client:
+        assert client.get("/healthz").status_code == 503
+        assert client.get("/search/catalog").json() == []

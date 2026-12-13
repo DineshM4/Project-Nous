@@ -65,7 +65,7 @@ uv run --locked --group ingestion python -m backend.smoke fixture
 The real v1 release uses 768-dimensional Gemini embeddings and four stored query vectors. Reuse the original `work/phase2-release` for historical measurements. A fresh build requires the approved PDF release above and **sends text to Gemini**. It prompts for a Free-project key in a terminal. Only run it with permission to send the approved passages. A new provider build may yield different vectors.
 
 ```sh
-uv run --locked --group ingestion python -m backend.indexing build \
+uv run --locked --group ingestion --group provider python -m backend.indexing build \
   --blocks work/phase1-release/blocks.jsonl --out work/phase2-release --embedding gemini
 ```
 
@@ -81,7 +81,7 @@ uv run --locked python -m eval.score_context --bundle work/phase2-release
 Dense supplied complete evidence for 12 of 16 development tasks and became the comparison default. To make **one live generation request** with an approved Free-project key, run the following command in a terminal.
 
 ```sh
-uv run --locked --group ingestion python -m backend.smoke live
+uv run --locked --group ingestion --group provider python -m backend.smoke live
 ```
 
 The command verifies the pinned sources, prompts for the Free-project Gemini key with input hidden, and submits approved RETRO and Self-RAG passages. It writes a redacted report under `work/phase3-smoke/` with the supplied IDs and spans, outcome, timing, and available token usage. A failed comparison exits with a nonzero status.
@@ -107,12 +107,12 @@ The repaired dense configuration returned complete eight- and twelve-cell matric
 With the original pinned PDFs, verified release bundles, and approved Free-project key, run the two development comparisons from the repository root. If the private data is in another checkout, pass its repository root with `--data-root`.
 
 ```sh
-uv run --locked --group ingestion python -m backend.smoke live-check --data-root /path/to/Project-Nous
+uv run --locked --group ingestion --group provider python -m backend.smoke live-check --data-root /path/to/Project-Nous
 ```
 
 ## Offline MiniLM check
 
-From the repository root, install the optional CPU model group using Python 3.13 and uv 0.13.10. It shares the existing NumPy, torch and Transformers pins with the macOS parser pilot. The model group skips Docling and torchvision. The base application still installs the historical Gemini SDK, but this smoke uses only the local encoder. The Linux x86-64 lock selects the official PyTorch CPU wheel.
+From the repository root, install the optional CPU model group using Python 3.13 and uv 0.13.10. It shares the existing NumPy, torch and Transformers pins with the macOS parser pilot. The model group skips Docling and torchvision. The optional provider group supplies the Gemini SDK for legacy live commands. The Linux x86-64 lock selects the official PyTorch CPU wheel.
 
 ```sh
 uv sync --locked --group local-model
@@ -156,7 +156,7 @@ OS caches were warm. These timings describe one smoke run. The Linux x86-64 CPyt
 [Phase 0 scripts](../scripts/phase0/) reproduce isolated experiments. See the [pilot manifest](phase0/pilot-manifest.json), [parser measurements](phase0/parser-runs.json), [spot checks](phase0/parser-spotchecks.json) and [offline provider checks](phase0/provider-offline-checks.json). The parser pilot uses its own optional dependency group. Docling pins apply on macOS ARM64. Running the Docling worker also requires cached model files. The provider self-test uses a mock transport.
 
 ```sh
-uv run --locked python scripts/phase0/provider_probe.py --self-test --output work/provider-check
+uv run --locked --group provider python scripts/phase0/provider_probe.py --self-test --output work/provider-check
 uv run --locked --group parser-pilot python scripts/phase0/parser_probe.py \
   --parser pymupdf --paper 2112.04426v3 --output parsed/phase0/nous-pymupdf-2112.04426v3-full-1
 ```

@@ -5,13 +5,14 @@ import json
 import sqlite3
 from itertools import zip_longest
 from pathlib import Path
+from time import perf_counter
 from typing import Literal
 
 from ingestion.contracts import Contract
 
 from .embeddings import QUERIES
 from .indexing import open_index
-from .retrieval import MAX_HITS, MODES, inspect
+from .retrieval import MAX_HITS, MODES, inspect, search
 
 # Local budgeting units are single UTF-8 bytes. Provider usage is reported separately.
 COUNT_RULE = "utf8-bytes-v1"
@@ -53,10 +54,24 @@ class SearchContext(Contract):
     decisions: list[SelectionDecision]
 
 
-def pack_ranked(hits, cap: int) -> SearchContext:
-    """Consider each unique passage once in rank order, skipping oversized hits."""
+def check_budget(cap):
     if type(cap) is not int or not EMPTY_CONTEXT_BYTES <= cap <= MAX_CONTEXT_BYTES:
         raise ValueError(f"context budget must be {EMPTY_CONTEXT_BYTES} to {MAX_CONTEXT_BYTES} bytes")
+
+
+def search_with_context(index, query, *, context_bytes, **options):
+    check_budget(context_bytes)
+    start = perf_counter()
+    ranked = search(index, query, **options)
+    retrieved = perf_counter()
+    context = pack_ranked(ranked["results"], context_bytes)
+    return {**ranked, "context": context, "retrieval_ms": (retrieved - start) * 1000,
+            "packing_ms": (perf_counter() - retrieved) * 1000}
+
+
+def pack_ranked(hits, cap: int) -> SearchContext:
+    """Consider each unique passage once in rank order, skipping oversized hits."""
+    check_budget(cap)
     blocks = []
     seen = set()
     decisions = []

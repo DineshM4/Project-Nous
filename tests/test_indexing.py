@@ -303,3 +303,20 @@ def test_scifact_warns_about_duplicate_query_text_across_distinct_ids():
     with pytest.warns(UserWarning, match="exclude train IDs from tuning: a"):
         counts = split_counts(files, {"p"})
     assert counts["train"]["queries"] == counts["test"]["queries"] == 1
+
+
+@pytest.mark.parametrize("fault", ["release", "offsets"])
+def test_scifact_locator_must_match_source_and_text(tmp_path, fault):
+    from backend.lexical_index import build_lexical
+    from ingestion import scifact
+
+    docs, passages = scifact.corpus_records(b'{"_id":"a","title":"ABC","text":"body"}')
+    locator = passages[0]["locator"]
+    if fault == "release":
+        locator["release"] = "wrong"
+    else:
+        locator["fields"]["text"][0] -= 1
+    source = {"dataset_id": scifact.DATASET, "archive_sha256": scifact.ARCHIVE_SHA256}
+    with pytest.raises(ValueError, match="SciFact"):
+        build_lexical(tmp_path / "bundle", source, docs, passages)
+    assert not (tmp_path / "bundle").exists()

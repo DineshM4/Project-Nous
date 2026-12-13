@@ -7,8 +7,8 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .contracts import CanonicalBlock, CorpusManifest, Paper, stable_json
-from .normalize import MAX_BLOCK_UTF8_BYTES, NormalizationError, normalize_paper, validate_parser
+from .contracts import MAX_BLOCK_UTF8_BYTES, CanonicalBlock, CorpusManifest, Paper, stable_json
+from .normalize import NormalizationError, normalize_paper, validate_parser
 
 
 ARXIV_CORPUS_SIZE = 8

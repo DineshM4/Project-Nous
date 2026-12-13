@@ -63,6 +63,8 @@ def test_service_sends_one_bounded_request_and_resolves_fixture(comparison_index
 @pytest.mark.parametrize("status,body,expected", [
     (200, response_body("invalid JSON"), "invalid_model_output"),
     (200, response_body('{"cells":[]}'), "invalid_model_output"),
+    (200, 123, "invalid_model_output"),
+    (200, {"candidates": [42]}, "invalid_model_output"),
     (200, response_body("{}", "MAX_TOKENS"), "invalid_model_output"),
     (200, response_body("{}", "CONTINUATION"), "invalid_model_output"),
     (200, response_body("{}", "SAFETY"), "provider_refusal"),
@@ -119,6 +121,16 @@ def test_sdk_body_cap_checked_before_transport():
 def test_unparseable_upstream_response_is_safe(comparison_index, selection):
     result = run_mock(comparison_index, selection, lambda _: httpx2.Response(200, content=b"broken JSON"))
     assert result.error.code == "invalid_model_output"
+
+
+def test_text_with_an_unexpected_function_call_rejects_entire_result(comparison_index, selection):
+    matrix = fixture("complete")
+    body = response_body(json.dumps({k: matrix[k] for k in ("cells", "synthesis")}))
+    body["candidates"][0]["content"]["parts"][0]["functionCall"] = {"name": "unexpected"}
+    result = run_mock(comparison_index, selection, lambda _: httpx2.Response(200, json=body))
+    assert result.model_dump(mode="json") == {
+        "schema_version": 1, "error": {"code": "invalid_model_output", "request_id": "test-request"}
+    }
 
 
 def test_invalid_citation_preserves_reported_usage_without_repair(comparison_index, selection, caplog):

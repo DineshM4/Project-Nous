@@ -92,6 +92,7 @@ test('distinguish no hits, empty context, and a failed rerun', async ({ page }) 
 })
 
 test('retry when there are no available indexes', async ({ page }) => {
+  await expect(page.getByRole('searchbox')).toBeVisible()
   await page.route('**/search/catalog', route => route.fulfill({ json: [] }), { times: 1 })
   await page.reload()
   await expect(page.getByRole('alert')).toContainText('No search indexes are ready')
@@ -118,10 +119,12 @@ test('late responses cannot replace the most recent successful run', async ({ pa
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
-for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle']) {
+for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle', 'omitted trial size']) {
   test('reject a mismatched ' + fault, async ({ page }) => {
+    if (fault === 'omitted trial size') await page.getByLabel('Byte budget').fill('13')
     await page.route('**/search', async route => {
       const data = await (await route.fetch()).json()
+      if (fault === 'omitted trial size') data.context.decisions[0].trial_bytes += 1
       if (fault === 'source') data.results[0].locator.source_link = 'https://example.org/wrong.pdf#page=1'
       if (fault === 'decision') data.context.decisions[0].passage_id = 'other'
       if (fault === 'membership') data.context.supplied_ids = []
@@ -196,4 +199,20 @@ test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
       { exact: false, ef: 64 } : { exact: true, ef: null })
     await expect(page.getByRole('alert')).toHaveCount(0)
   }
+})
+
+test('run the offline MiniLM modes against the local fixture when installed', async ({ page }) => {
+  const catalog = await (await page.request.get('/search/catalog')).json()
+  const dense = catalog.find((b: { alias: string }) => b.alias === 'fixture-dense')
+  test.skip(!dense?.modes.includes('hybrid'), 'Requires the optional MiniLM fixture and model profile')
+  await page.getByRole('combobox', { name: 'Corpus' }).selectOption('fixture-dense')
+  const mode = page.getByRole('combobox', { name: 'Mode' })
+  await mode.selectOption('dense')
+  const query = 'Which method finds passages before writing an answer?'
+  const exact = await submit(page, query)
+  expect(exact.encoder?.model).toBe('sentence-transformers/all-MiniLM-L6-v2')
+  await mode.selectOption('hybrid')
+  const hybrid = await submit(page, query)
+  expect(hybrid.branches.dense?.slice(0, 5).map(h => h.passage_id)).toEqual(exact.results.map(h => h.passage_id))
+  await expect(page.locator('.components').first()).toContainText('RRF +')
 })

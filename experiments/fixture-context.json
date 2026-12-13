@@ -1,0 +1,7 @@
+{
+  "bundle_id": "fixture",
+  "query": "training inference plain text passages",
+  "mode": "lexical",
+  "k": 5,
+  "context_bytes": 3200
+}

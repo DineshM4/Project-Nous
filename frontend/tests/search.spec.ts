@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import type { Run } from '../src/searchApi'
+import walkthrough from '../../experiments/fixture-context.json' with { type: 'json' }
 
 async function submit(page: Page, query: string): Promise<Run> {
   await page.getByRole('searchbox').fill(query)
@@ -13,6 +14,41 @@ async function submit(page: Page, query: string): Promise<Run> {
   return run
 }
 
+async function verifyExport(page: Page, run: Run) {
+  const details = page.locator('.results > details:not(.previous, .dropped)')
+  await details.locator('summary').click()
+  const saved = page.waitForEvent('download')
+  await details.getByRole('button', { name: 'Save run JSON' }).click()
+  const file = await saved
+  expect(file.suggestedFilename()).toBe('nous-' + run.request_id + '.json')
+  expect(JSON.parse(await readFile(await file.path(), 'utf8'))).toEqual(run)
+  const catalog = await (await page.request.get('/search/catalog')).json()
+  expect(catalog).toContainEqual(expect.objectContaining({
+    alias: run.config.bundle_id, bundle_id: run.bundle_id, dataset_id: run.dataset_id,
+  }))
+  await expect(details).toContainText('Request ' + run.request_id)
+  await expect(details).toContainText('Dataset ' + run.dataset_id + ' · ' + run.config.bundle_id)
+  await expect(details).toContainText('Bundle ' + run.bundle_id)
+  for (const [i, hit] of run.results.entries()) {
+    const row = page.locator('.hit').nth(i)
+    await expect(row).toContainText(hit.document_id + ' · Passage ' + hit.passage_id)
+    await expect(row).toContainText('Content SHA-256 ' + hit.content_sha256)
+    const loc = hit.locator
+    if (loc.kind === 'pdf_page') await expect(row).toContainText('Revision ' + loc.revision + ' · Page ' + loc.value)
+    else if (loc.release) await expect(row).toContainText('Record ' + loc.record_id + ' · Release ' + loc.release)
+  }
+  if (run.encoder) await expect(details).toContainText(run.encoder.model + ' · ' + run.encoder.revision)
+  if (run.qdrant) await expect(details).toContainText('Collection ' + run.qdrant.collection)
+  await expect(details).toContainText(
+    'Retrieval ' + run.retrieval_ms.toFixed(2) + ' ms · Packing ' + run.packing_ms.toFixed(2) + ' ms',
+  )
+  for (const [stage, ms] of Object.entries(run.timings_ms)) {
+    await expect(details).toContainText(stage + ' ' + ms.toFixed(2) + ' ms')
+  }
+  expect(Object.values(run.timings_ms).reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(run.retrieval_ms)
+  await details.locator('summary').click()
+}
+
 test.beforeEach(async ({ page }) => {
   await page.goto('/lab')
 })
@@ -20,9 +56,9 @@ test.beforeEach(async ({ page }) => {
 test('compare the real trace at two budgets, then filter by paper and follow a rank change', async ({ page }) => {
   const calls: string[] = []
   page.on('request', req => { if (req.method() === 'POST') calls.push(new URL(req.url()).pathname) })
-  const query = 'training inference plain text passages'
+  const query = walkthrough.query
   const hits = page.locator('.hit')
-  await page.getByRole('combobox', { name: 'Corpus' }).selectOption('fixture')
+  await page.getByRole('combobox', { name: 'Corpus' }).selectOption(walkthrough.bundle_id)
   const first = await submit(page, query)
   await expect(hits).toHaveCount(5)
   expect(first.context.supplied_ids).toHaveLength(5)
@@ -34,16 +70,17 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(pdf).toHaveURL(/\/tests\/fixtures\/corpus\/synthetic\.pdf#page=2$/)
   await pdf.close()
 
-  await page.getByText('Run details').click()
-  const saved = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'Save run JSON' }).click()
-  expect(JSON.parse(await readFile(await (await saved).path(), 'utf8'))).toEqual(first)
-
+  await verifyExport(page, first)
+  expect(first.config).toMatchObject(walkthrough)
+  expect(first.context.used_bytes).toBe(749)
   const cap = first.context.decisions[0].trial_bytes!
+  expect(cap).toBe(165)
   await page.getByLabel('Byte budget').fill(String(cap))
   await expect(page.getByText('Previous run', { exact: false })).toHaveCount(0)
   const next = await submit(page, query)
   await expect(page.getByText(/Previous run · 3200 bytes/)).toBeVisible()
+  await verifyExport(page, next)
+  expect(next.bundle_id).toBe(first.bundle_id)
   expect(next.results).toEqual(first.results)
   expect(next.context.supplied_ids).toEqual([first.results[0].passage_id])
   for (const [i, decision] of next.context.decisions.entries()) {
@@ -193,6 +230,7 @@ test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
   for (const backend of ['qdrant-exact', 'qdrant', 'numpy']) {
     await engine.selectOption(backend)
     const run = await submit(page, 'How does sleep affect recovery from infection?')
+    await verifyExport(page, run)
     expect(run.config.dense_backend).toBe(backend)
     if (backend === 'numpy') expect(run.qdrant).toBeNull()
     else expect(run.qdrant).toMatchObject(backend === 'qdrant' ?
@@ -213,6 +251,7 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   expect(exact.encoder?.model).toBe('sentence-transformers/all-MiniLM-L6-v2')
   await mode.selectOption('hybrid')
   const hybrid = await submit(page, query)
+  await verifyExport(page, hybrid)
   expect(hybrid.branches.dense?.slice(0, 5).map(h => h.passage_id)).toEqual(exact.results.map(h => h.passage_id))
   await expect(page.locator('.components').first()).toContainText('RRF +')
 })

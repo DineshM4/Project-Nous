@@ -2,6 +2,17 @@
 
 Search scientific passages locally and trace each result to its source. The **Retrieval Lab, v2 command line and search API** accept arbitrary queries over pinned PDFs or BEIR SciFact using SQLite FTS5, optional local MiniLM search or reciprocal rank fusion (RRF). The **v1 comparison demo** uses four fixed questions and shows the evidence behind each answer.
 
+[Five-minute walkthrough](#five-minute-walkthrough) · [Replay the measured comparison](#repeat-and-verify) · [Release checks and scale limits](#release-checks-and-scale-limits)
+
+| Local profile | Required inputs | What you can verify |
+|---|---|---|
+| [Lexical quickstart](#try-a-search-without-credentials) | Three bundled synthetic PDFs, `ingestion` at build time | FTS5 ranking, page links, byte limits and JSON exports |
+| [Offline MiniLM](#local-dense-and-hybrid-search) | A lexical index, `local-model` and the pinned model cache | Exact NumPy search and hybrid RRF. The public benchmark also needs the local SciFact archive |
+| [Qdrant](#optional-local-qdrant-comparison) | The same dense bundle, `qdrant` group and pinned Docker image | Exact parity, optional graph search and service failure behavior |
+| [Comparison fixture](#run-the-comparison-demo) | Separate synthetic v1 index | Replayed generation with citation checks |
+
+All four profiles run without provider keys. Build the frontend once for browser access. Use the Python CLI for a terminal-only run. The tested release host was macOS 26.6.2 on Apple silicon with CPython 3.13.5, SQLite 3.47.1, uv 0.13.10, Node 24.18.0 and npm 11.16.0. Linux x86-64 is in the dependency lock but has no release smoke here. Hosted deployment, Windows and live generation are outside the verified profiles.
+
 ## Try a search without credentials
 
 Run from the repository root with Python 3.13, uv 0.13.10 and SQLite with FTS5. The first run installs the locked packages. These commands use three checked-in synthetic PDFs and work offline after setup.
@@ -30,11 +41,26 @@ npm --prefix frontend run build
 uv run --locked uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-Open [Retrieval Lab](http://127.0.0.1:8000/lab). Search the synthetic papers for **training inference plain text passages** with k = 5 and a 3,200-byte budget. Open the first PDF link with Enter. Change only the budget to 165 bytes and select **Run again**. The same five passages keep their ranks and scores. Only the first fits.
+### Five-minute walkthrough
 
-Choose **Research Explorer** and select Alpha to restrict the next search to one paper. Both presets use the same search service. The inspector keeps the two latest successful runs in memory and matches passages by ID. **Save run JSON** includes the query and passage text. Check reuse terms before sharing it.
+1. **0–1 min.** Open [Retrieval Lab](http://127.0.0.1:8000/lab), select **Synthetic papers** and search for **training inference plain text passages**. Use k = 5 and 3,200 bytes. All five results fit in 749 bytes.
+2. **1–2 min.** Open the top result at page 2. Compare the passage with its PDF, then open **Source details** to find the revision, source spans and content hash.
+3. **2–3 min.** Open **Run details** and save the run. Change only **Byte budget** to 165 and select **Run again**. The first passage fits exactly. Adding the second would require 288 bytes. All five ranks and scores stay fixed.
+4. **3–4 min.** Expand **Previous run** and compare the selected IDs. The second passage was retrieved both times. The context limit explains its omission. Choose **Research Explorer** and select Alpha to see what changes when a filter restricts eligibility before ranking.
+5. **4–5 min.** Open the [test results](#scifact-comparison) and trace the loss on query 3. In this example fusion changes the first document. A larger context budget cannot change the order. [Replay it locally](#repeat-and-verify) with the measured configuration.
 
-The app lists verified indexes at `/search/catalog` and reports search readiness at `/search/healthz`. The [comparison matrix](http://127.0.0.1:8000/) uses a separate fixture index described below. Search works independently.
+The same [initial request](experiments/fixture-context.json) works without the browser. Leave the app running and use another terminal at the repository root.
+
+```sh
+curl --fail http://127.0.0.1:8000/search/healthz
+curl --fail -H 'Content-Type: application/json' --data-binary @experiments/fixture-context.json http://127.0.0.1:8000/search
+.venv/bin/python -m backend.retrieval search --bundle work/demo-lex \
+  --query "training inference plain text passages" --top-k 5 --context-bytes 165
+```
+
+Check the bundle digest and passage IDs across the CLI, UI and saved JSON. Each request has its own ID. The two latest successful runs stay in browser memory. **Save run JSON** includes the query and passage text. Use synthetic data for shared examples.
+
+The app lists verified indexes at `/search/catalog` and reports search readiness at `/search/healthz`. The [comparison matrix](http://127.0.0.1:8000/) has its own fixture index and health check. To restart offline, stop the foreground server with Ctrl+C, restart it with `.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000` and repeat the health check and search.
 
 ## Search real sources
 
@@ -67,7 +93,7 @@ done
 
 Compare the two ordered `results` lists and the corresponding `context.decisions`. The packer considers whole passages by rank, skips duplicates and continues after a passage exceeds the cap. Each decision includes bytes before selection, the trial envelope size (null for duplicates), and the supplied half-open character span when selected.
 
-The exact UTF-8 byte count applies to the decoded `context.serialized` string, including the JSON envelope, escaping and separators. `supplied_ids` lists passages in that envelope. Generation and citation checks are marked `not_run`. Retrieval time includes the requested ranking stages and canonical lookup. Packing time covers selection and context serialization. Both exclude HTTP transport.
+The exact UTF-8 byte count applies to the decoded `context.serialized` string, including the JSON envelope, escaping and separators. `supplied_ids` lists passages in that envelope. Generation and citation checks are marked `not_run`. Retrieval time includes the requested ranking stages and canonical lookup. Packing time covers selection and context serialization. The stage timings in **Run details** are parts of retrieval. Both totals exclude HTTP transport and browser rendering. The UI rounds milliseconds to two decimal places. Saved JSON retains full precision.
 
 ## Local dense and hybrid search
 
@@ -124,6 +150,22 @@ Choose fresh output paths. Use `--compare` with a hybrid config to run all three
 .venv/bin/python -m eval.ir run --compare --config experiments/scifact-hybrid.json --out work/local-train
 .venv/bin/python -m eval.ir run --compare --config experiments/scifact-test.json --out work/local-test
 ```
+
+For a single reproduction, run just the last command above. Compare both files for each mode and print the locally stored claim for test query 3.
+
+```sh
+(
+  set -e
+  for mode in lexical dense hybrid; do
+    for file in metrics.tsv run.trec; do
+      cmp "work/local-test/$mode/$file" "eval/scifact-local/test/$mode/$file"
+    done
+  done
+)
+.venv/bin/python -c 'import json; print(next(r["query"] for r in map(json.loads, open("work/local-test/hybrid/queries.jsonl")) if r["qid"] == "3"))'
+```
+
+Paste the claim into **BEIR SciFact + MiniLM**. Set **Top k** to 10, run **Lexical**, then **Hybrid RRF** with NumPy, depth 20 and constant 60. Inspect the two branch ranks for `14717500`. The [lexical](eval/scifact-local/test/lexical/manifest.json), [dense](eval/scifact-local/test/dense/manifest.json) and [hybrid](eval/scifact-local/test/hybrid/manifest.json) manifests identify the original runs. The [clean replay](eval/scifact-local/replay.json) records the newer build separately.
 
 [Published results](eval/scifact-local) include the manifests, per-query scores and TREC rankings. Local runs also save timing samples and query text with branch ranks and scores. Keep these files and the matrices local. The [independent checker](eval/check_ir.py) accepts each mode directory, for example `work/local-test/hybrid`, using the isolated command below.
 
@@ -258,6 +300,25 @@ npm --prefix frontend test
 ```
 
 With Chrome installed, use `BROWSER_CHANNEL=chrome npm --prefix frontend test` instead. For hot reload, keep the fixture API on port 8000 and run `npm --prefix frontend run dev` in a second terminal.
+
+For the full offline browser suite, prepare both synthetic indexes and the verified SciFact projection first. Keep the model environment active when Playwright starts its server. A plain `uv run` can remove optional groups.
+
+```sh
+uv sync --locked --group test --group local-model --group qdrant
+.venv/bin/python -m backend.indexing add-dense --from-bundle work/demo-lex --encoder minilm --out work/demo-dense
+NOUS_QDRANT_TEST=1 .venv/bin/python -m pytest -q tests
+UV_NO_SYNC=1 NOUS_QDRANT_TEST=1 BROWSER_CHANNEL=chrome npm --prefix frontend test
+```
+
+## Release checks and scale limits
+
+The [clean replay](eval/scifact-local/replay.json) rebuilt SciFact from the checksummed zip and re-encoded all 5,183 rows. SQLite 3.47.1 wrote different database bytes from the original 3.50.4 build. The bundle digest covers those bytes. The matrix, row map, three ranking files and three score tables matched. An independent check reproduced 1,800 per-query and six aggregate scores. Compare the local UI and export to the **local** manifest, then use the original judgments and frozen rankings to compare builds.
+
+The new dense build took 80.58 s and peaked at 755 MiB process RSS. The dense bundle occupied 37,104 KiB. The app passed a loopback-only stop and restart check. With Qdrant paused, its selected search returned 503 in 3.01 s. Lexical and NumPy requests succeeded, and the Qdrant request succeeded again after resume.
+
+**At 100× scale**, I would measure the unfiltered NumPy scoring and sorting stages separately first. At 518,300 rows the 384-wide float32 matrix alone takes about 759 MiB. Each exact query reads the eligible vectors, materializes scores and sorts the full list. Compare that baseline with partial top-k selection while preserving ties. Selective row indexing copies data, so measure several filter sizes separately.
+
+Startup also hashes files, verifies records and checks an in-memory copy of the FTS index. Measure cold startup and peak RSS before adding workers or loading multiple snapshots. Budget for a second vector copy, payload indexes and graph construction if using Qdrant. Repeat the exact parity, filter selectivity, telemetry, overlap and full request tests at that size. The current timings cannot predict a crossover.
 
 ## Scope and results
 

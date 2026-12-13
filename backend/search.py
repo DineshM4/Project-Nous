@@ -17,7 +17,7 @@ from pydantic import Field, StringConstraints
 
 from ingestion.contracts import Contract, Digest, PageLocator, SourceSpan, Text
 
-from . import dense
+from . import dense, qdrant_index
 from .context import EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, pack_ranked
 from .indexing import ROOT
 from .lexical_index import LexicalIndex, open_lexical
@@ -39,7 +39,7 @@ class SearchRequest(Contract):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
     document_ids: list[Annotated[Text, Field(max_length=256)]] | None = Field(default=None, min_length=1, max_length=100)
     mode: Literal["lexical", "dense", "hybrid"] = "lexical"
-    dense_backend: Literal["numpy"] | None = None
+    dense_backend: Literal["numpy", "qdrant", "qdrant-exact"] | None = None
     component_depth: int | None = Field(default=None, strict=True, ge=1, le=100)
     rrf_constant: int | None = Field(default=None, strict=True, ge=1, le=1000)
     k: int = Field(default=10, strict=True, ge=1, le=50)
@@ -81,7 +81,14 @@ class BranchHit(Contract):
     contribution: float | None
 
 
+class QdrantTrace(Contract):
+    collection: str
+    exact: bool
+    ef: int | None
+
+
 class SearchResult(Contract):
+    qdrant: QdrantTrace | None
     branches: dict[str, list[BranchHit]]
     timings_ms: dict[str, float]
     encoder: dict | None
@@ -173,10 +180,16 @@ def search_router(bundles=None, *, health_path="/healthz"):
 
     api = APIRouter(lifespan=lifespan)
 
+    def backends(entry):
+        if "dense" not in entry.modes:
+            return []
+        return qdrant_index.BACKENDS if qdrant_index.available(entry.manifest) else ["numpy"]
+
     @api.get("/search/catalog")
     def catalog():
         return [{"alias": alias, "bundle_id": entry.manifest["bundle_id"],
-                 "dataset_id": entry.manifest["source"]["dataset_id"], "papers": entry.papers, "modes": entry.modes}
+                 "dataset_id": entry.manifest["source"]["dataset_id"], "papers": entry.papers, "modes": entry.modes,
+                 "dense_backends": backends(entry)}
                 for alias, entry in verified.items() if entry.ready()]
 
     @api.get(health_path)
@@ -190,6 +203,8 @@ def search_router(bundles=None, *, health_path="/healthz"):
 
     @api.post("/search", response_model=SearchResult)
     def run_search(config: SearchRequest, request: Request):
+        if config.mode == "lexical" and config.dense_backend is not None:
+            return error(request, "unsupported_backend", 422, "Lexical search does not use a dense backend.")
         if config.mode != "lexical" and config.bundle_id not in paths:
             return error(request, "unsupported_backend", 422, "Select a registered dense bundle.")
         if config.bundle_id not in paths:
@@ -197,7 +212,7 @@ def search_router(bundles=None, *, health_path="/healthz"):
         entry = verified.get(config.bundle_id)
         if entry is None or not entry.ready():
             return error(request, "service_unavailable", 503, "The selected bundle is unavailable.")
-        if config.mode not in entry.modes or (config.mode == "lexical" and config.dense_backend):
+        if config.mode not in entry.modes:
             return error(request, "unsupported_backend", 422, "Mode unavailable for this bundle.")
         uri = (entry.directory / "index.sqlite").absolute().as_uri() + "?mode=ro&immutable=1"
         try:
@@ -211,6 +226,8 @@ def search_router(bundles=None, *, health_path="/healthz"):
                                 component_depth=config.component_depth, rrf_constant=config.rrf_constant,
                                 dense_backend=config.dense_backend)
                 retrieved = perf_counter()
+        except qdrant_index.Unavailable:
+            return error(request, "service_unavailable", 503, "Qdrant unavailable. Select NumPy or verify the collection.")
         except dense.EncoderUnavailable:
             return error(request, "service_unavailable", 503, "The local encoder is unavailable.")
         except sqlite3.Error:
@@ -221,7 +238,7 @@ def search_router(bundles=None, *, health_path="/healthz"):
         context = pack_ranked(ranked["results"], config.context_bytes)
         packing_ms = (perf_counter() - packing_start) * 1000
         settings = {name: ranked[name] for name in ("document_ids", "dense_backend", "component_depth", "rrf_constant")}
-        return SearchResult(branches=ranked["branches"], timings_ms=ranked["timings_ms"],
+        return SearchResult(qdrant=ranked["qdrant"], branches=ranked["branches"], timings_ms=ranked["timings_ms"],
                             encoder=ranked["encoder"], query_truncated=ranked["query_truncated"],
                             request_id=request.state.request_id, bundle_id=ranked["bundle_id"],
                             dataset_id=ranked["dataset_id"], results=ranked["results"],

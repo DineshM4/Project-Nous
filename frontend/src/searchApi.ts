@@ -5,7 +5,9 @@ import { json } from './api'
 const id = z.string().min(1)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const mode = z.enum(['lexical', 'dense', 'hybrid'])
+const backend = z.enum(['numpy', 'qdrant-exact', 'qdrant'])
 const bundle = z.object({
+  dense_backends: z.array(backend),
   modes: z.array(mode).min(1),
   alias: id, bundle_id: digest, dataset_id: id,
   papers: z.array(z.object({ id, title: id })),
@@ -48,7 +50,7 @@ const decision = z.object({
 })
 const config = z.object({
   bundle_id: id, query: id, document_ids: z.array(id).nullable(), mode,
-  dense_backend: z.literal('numpy').nullable(),
+  dense_backend: backend.nullable(),
   component_depth: positive.max(100).nullable(), rrf_constant: positive.max(1000).nullable(),
   k: positive.max(50), context_bytes: z.int().min(13).max(32768),
 })
@@ -56,6 +58,7 @@ const branch = z.array(z.object({
   passage_id: id, rank: positive, score: z.number(), contribution: z.number().positive().nullable(),
 })).max(100)
 const result = z.object({
+  qdrant: z.object({ collection: z.string().regex(/^nous_[a-f0-9]{64}_[a-f0-9]{64}$/), exact: z.boolean(), ef: positive.nullable() }).nullable(),
   branches: z.strictObject({ lexical: branch.optional(), dense: branch.optional() }),
   timings_ms: z.record(id, z.number().nonnegative()),
   query_truncated: z.boolean(),
@@ -87,6 +90,10 @@ function validSource(h: Hit, corpus: Bundle) {
 function validBranches(run: Run) {
   const { config: c, branches, encoder } = run
   const hybrid = c.mode === 'hybrid'
+  const remote = c.dense_backend === 'qdrant' || c.dense_backend === 'qdrant-exact'
+  if (remote !== !!run.qdrant || (run.qdrant &&
+    (!run.qdrant.collection.startsWith('nous_' + run.bundle_id + '_') ||
+      run.qdrant.exact !== (c.dense_backend === 'qdrant-exact') || run.qdrant.exact !== (run.qdrant.ef === null)))) return false
   if (!!branches.dense !== (c.mode !== 'lexical') || !!branches.lexical !== (c.mode !== 'dense') ||
       !!encoder !== !!branches.dense || (!encoder && run.query_truncated)) return false
   const scores = new Map<string, number>()
@@ -147,7 +154,9 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
   const parsed = result.safeParse(await json('/search', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
   }, {
-    service_unavailable: 'Search is unavailable. Check the index and retry.',
+    service_unavailable: request.dense_backend?.startsWith('qdrant')
+      ? 'Qdrant search is unavailable. Select NumPy or verify the collection.'
+      : 'Search is unavailable. Check the index and retry.',
     unsupported_backend: 'Mode unavailable. Refresh the catalog and try again.',
     unknown_bundle: 'This corpus is unavailable. Reload to refresh the catalog.',
     invalid_request: 'Check the query, limits and component depth. Depth must be at least k.',

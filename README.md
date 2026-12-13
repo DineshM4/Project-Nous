@@ -127,6 +127,47 @@ Choose fresh output paths. Use `--compare` with a hybrid config to run all three
 
 [Published results](eval/scifact-local) include the manifests, per-query scores and TREC rankings. Local runs also save timing samples and query text with branch ranks and scores. Keep these files and the matrices local. The [independent checker](eval/check_ir.py) accepts each mode directory, for example `work/local-test/hybrid`, using the isolated command below.
 
+## Optional local Qdrant comparison
+
+NumPy stays the default. To compare it with Qdrant, start with the verified `work/scifact-dense` bundle and offline settings above. Use Docker Compose and a free loopback port 6333. Keep the service local. The named volume survives `docker compose stop qdrant`.
+
+```sh
+uv sync --locked --group test --group local-model --group qdrant
+docker compose up -d qdrant
+.venv/bin/python -m backend.qdrant_index build --bundle work/scifact-dense
+.venv/bin/python -m backend.retrieval search --bundle work/scifact-dense --mode dense --dense-backend qdrant-exact --query "cell growth"
+.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+In Retrieval Lab, choose **BEIR SciFact + MiniLM**, then **Dense** or **Hybrid RRF** and the dense backend. The CLI and API accept `numpy`, `qdrant-exact` and `qdrant` (search ef 64). Filters apply before ranking. Run details identify the collection and search settings. Refresh the catalog after a build. An unavailable or stale projection drops out of the catalog and explicit requests return 503. Select NumPy to continue.
+
+SQLite owns the text. Qdrant stores the normalized matrix with unsigned row numbers and passage, document, dataset and bundle IDs. Each bundle and backend configuration gets its own collection. Run one offline builder per collection from the serving checkout. Retry an interrupted build with the same command. To repair a stale publication, append `--rebuild` to withdraw readiness and replay the rows. Publication requires a healthy optimizer, a full mapping and vector check, and filtered and unfiltered exact parity. Reads check generation, configuration, counts and write position.
+
+### Neighbor fidelity and latency
+
+Run the [experiment](experiments/qdrant.json) on an idle service using a fresh output path. The opt-in integration test creates and removes its own collection.
+
+```sh
+NOUS_QDRANT_TEST=1 .venv/bin/python -m pytest -q tests/integration/test_qdrant.py
+.venv/bin/python -m eval.qdrant_benchmark --out work/qdrant-run-01
+docker compose stop qdrant
+```
+
+The [measured run](eval/scifact-qdrant/threshold-256.json) used 100 seeded SciFact training queries, ten excluded warmups per variant and three interleaved passes with rotating order. Each timing pair gives p50 / p95 in milliseconds across 300 serial samples. The archive includes per-pass statistics. Overlap@10 measures shared passage IDs against NumPy divided by the smaller of ten and the eligible count, averaged over queries. Relevance judgments play no role in this measure. Qdrant exact matched both reference rankings within 0.00001 cosine tolerance before approximate testing. No cutoff ties, empty selections, errors or underfills occurred in the measured run.
+
+| Backend | All 5,183 overlap | Search ms | 80 eligible overlap | Filtered search ms | Full unfiltered request ms |
+|---|---:|---:|---:|---:|---:|
+| NumPy exact | 100% | 1.50 / 1.81 | 100% | 0.08 / 0.17 | 7.59 / 8.67 |
+| Qdrant exact | 100% | 1.60 / 1.99 | 100% | 1.24 / 2.28 | 21.37 / 23.70 |
+| Qdrant ef 16 | 93.5% | 1.26 / 1.63 | 100% | 1.25 / 2.15 | — |
+| Qdrant ef 64 | 99.1% | 1.27 / 1.51 | 100% | 1.24 / 2.05 | 21.23 / 23.18 |
+
+The builder creates the document keyword index before constructing HNSW with m 16 and construction ef 100. A wider search explores more candidates. Qdrant 1.18.2 recorded 600 unfiltered HNSW searches across the two breadths and 300 unfiltered exact searches. The filter selected the first 80 documents in frozen row order (1.54%). Its 600 default searches registered as `filtered_small_cardinality`, so the filtered measurements carry no HNSW claim. An [earlier 10 KiB threshold](eval/scifact-qdrant/threshold-10.json) yielded just 2.5% filtered overlap at both breadths. The shipped [full-scan threshold](https://qdrant.tech/documentation/manage-data/indexing/) is 256 KiB, with a 64 KiB indexing threshold. Separate builds can produce different graphs.
+
+Search used identical precomputed query vectors. NumPy received the eligible row IDs and performed exact scoring and sorting. Qdrant received document IDs and included client serialization, loopback REST and response checks. Full requests used an in-process FastAPI client with live encoding, readiness checks, search, canonical fetch, context packing and serialization. Median encoding took 3.27–3.33 ms. Qdrant's additional service calls outweighed its small search-time advantage. A local scan was especially cheap on 80 rows. Server-only timing was unavailable.
+
+On a 16 GiB Apple M4 running macOS 26.6.2 on battery with low-power mode off, the fresh Python process took 6.49 s from module startup through input verification and first encoding, with warm OS caches. Query batch size and concurrency were both one. Projection construction through optimizer readiness and verification took 1.85 s. Allocated storage was 20,844 KiB for the collection and 37,104 KiB for the source bundle. Benchmark peak RSS was 805,568,512 bytes. Docker reported 209.6 MiB for the whole service after the run with both collections loaded. These observations describe this workload and machine.
+
 ## Reproduce the lexical benchmark
 
 The [frozen SciFact run](eval/scifact-lex/manifest.json) uses SQLite FTS5 over all 5,183 titles and abstracts. It scores **documents** by original ID on a development slice. This development run excluded all 300 test queries.
@@ -209,7 +250,7 @@ Open the [comparison screen](http://127.0.0.1:8000/), choose two or three papers
 uv run --locked --group test python -m pytest -q tests
 ```
 
-The test group includes PDF ingestion. The optional `parser-pilot` and `local-model` groups are only needed for their respective experiments. With both synthetic indexes and frontend dependencies ready, run the browser checks on port 8174.
+The test group includes PDF ingestion. The optional `parser-pilot`, `local-model` and `qdrant` groups are only needed for their respective experiments. With both synthetic indexes and frontend dependencies ready, run the browser checks on port 8174.
 
 ```sh
 (cd frontend && npx playwright install chromium)
@@ -220,6 +261,6 @@ With Chrome installed, use `BROWSER_CHANNEL=chrome npm --prefix frontend test` i
 
 ## Scope and results
 
-The local search service supports lexical retrieval, exact dense retrieval and RRF. Search runs without generation or provider keys.
+The local search service supports lexical retrieval, exact dense retrieval, optional Qdrant search and RRF. Search runs without generation or provider keys.
 
 The [frozen comparison benchmark](eval/phase5/final_results.json) measured fixed questions. Only 3 of 20 live comparisons returned valid matrices. The comparison service remains fixture-only. [Reproduction notes](docs/reproduction.md) cover the original scores, later repair checks, offline verification, MiniLM and the parser and provider pilots.

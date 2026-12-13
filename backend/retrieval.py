@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter
 
-from . import dense as minilm
+from . import dense as minilm, qdrant_index
 
 from .embeddings import QUERIES
 from .indexing import Index, lexical_query, open_index
@@ -59,8 +59,10 @@ def search(index, query, *, top_k=10, document_ids=None, mode="lexical", compone
         raise ValueError("top_k must be an integer between 1 and 50")
     if mode not in MODES or (mode != "lexical" and index.dense is None):
         raise ValueError("mode unavailable for this index")
-    if dense_backend is not None and (dense_backend != "numpy" or mode == "lexical"):
+    if dense_backend is not None and (dense_backend not in qdrant_index.BACKENDS or mode == "lexical"):
         raise ValueError("incompatible dense backend")
+    if mode != "lexical" and dense_backend is None:
+        dense_backend = "numpy"
     if mode == "hybrid":
         component_depth = max(top_k, 20) if component_depth is None else component_depth
         rrf_constant = RRF_CONSTANT if rrf_constant is None else rrf_constant
@@ -96,11 +98,16 @@ def search(index, query, *, top_k=10, document_ids=None, mode="lexical", compone
         truncated = bool(count)
         timings["encoding"] = (perf_counter() - start) * 1000
         start = perf_counter()
-        allowed = None
-        if document_ids is not None:
-            allowed = [row[0] for row in index.db.execute(
-                f"SELECT block_id FROM blocks WHERE paper_version_id IN ({placeholders})", document_ids)]
-        branches["dense"] = index.dense.nearest(vector, depth, allowed)
+        if dense_backend == "numpy":
+            allowed = None
+            if document_ids is not None:
+                allowed = [row[0] for row in index.db.execute(
+                    f"SELECT block_id FROM blocks WHERE paper_version_id IN ({placeholders})", document_ids)]
+            branches["dense"] = index.dense.nearest(vector, depth, allowed)
+        else:
+            with qdrant_index.published(index.manifest) as (service, name):
+                ef = qdrant_index.SEARCH_EF if dense_backend == "qdrant" else None
+                branches["dense"] = qdrant_index.query(service, name, index, vector, depth, document_ids, ef=ef)
         timings["dense"] = (perf_counter() - start) * 1000
     if mode == "hybrid":
         start = perf_counter()
@@ -128,7 +135,9 @@ def search(index, query, *, top_k=10, document_ids=None, mode="lexical", compone
     timings["fetch"] = (perf_counter() - start) * 1000
     return {"bundle_id": index.manifest["bundle_id"], "dataset_id": dataset_id,
             "component_depth": component_depth, "rrf_constant": rrf_constant,
-            "dense_backend": "numpy" if mode != "lexical" else None,
+            "dense_backend": dense_backend,
+            "qdrant": {"collection": name, "exact": ef is None, "ef": ef}
+            if dense_backend in ("qdrant", "qdrant-exact") else None,
             "encoder": index.manifest["dense"]["encoder"] if mode != "lexical" else None,
             "branches": trace, "timings_ms": timings, "query_truncated": truncated,
             "query": query, "mode": mode, "top_k": top_k, "document_ids": document_ids, "results": results}
@@ -213,7 +222,7 @@ def main():
     lexical.add_argument("--mode", choices=MODES, default="lexical")
     lexical.add_argument("--component-depth", type=int)
     lexical.add_argument("--rrf-constant", type=int)
-    lexical.add_argument("--dense-backend", choices=["numpy"])
+    lexical.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
     lexical.add_argument("--top-k", type=int, default=10)
     lexical.add_argument("--document-id", action="append", dest="document_ids", help="repeat to include more documents")
     command = commands.add_parser("inspect")
@@ -234,7 +243,7 @@ def main():
         else:
             with open_index(args.bundle) as index:
                 trace = inspect(index, args.paper_id, args.dimension, args.mode, args.top_k)
-    except (ValueError, KeyError, OSError, sqlite3.Error, minilm.EncoderUnavailable) as error:
+    except (ValueError, KeyError, OSError, sqlite3.Error, minilm.EncoderUnavailable, qdrant_index.Unavailable) as error:
         parser.exit(1, f"Retrieval error: {error}\n")
     print(json.dumps(trace, indent=2, ensure_ascii=False))
 

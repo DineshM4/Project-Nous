@@ -1,0 +1,5 @@
+{
+  "workload": "experiments/scifact-hybrid.json",
+  "first_documents": 80,
+  "search_ef": [16, 64]
+}

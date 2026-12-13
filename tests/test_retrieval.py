@@ -277,7 +277,7 @@ def test_exact_filtered_and_hybrid_search(vector_index):
         only = retrieval.search(index, "absent", mode="hybrid")
         assert not only["branches"]["lexical"] and only["results"][0]["score"] == 1 / 61
         for options in ({"component_depth": 9}, {"component_depth": 101}, {"rrf_constant": 0},
-                        {"rrf_constant": True}, {"dense_backend": "qdrant"}):
+                        {"rrf_constant": True}, {"dense_backend": "unsupported"}):
             with pytest.raises(ValueError):
                 retrieval.search(index, "pebble", mode="hybrid", **options)
 
@@ -335,8 +335,11 @@ def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch
                 assert result["config"]["component_depth"] == 20
                 assert result["branches"]["dense"][0]["contribution"] == 1 / 61
         assert len(calls) == 2
-        for options in ({"component_depth": 1}, {"rrf_constant": 0}, {"dense_backend": "qdrant"}):
+        for options in ({"component_depth": 1}, {"rrf_constant": 0}, {"dense_backend": "unsupported"}):
             assert client.post("/search", json={**body, "mode": "hybrid", **options}).status_code == 422
+        unavailable = client.post("/search", json={**body, "mode": "dense", "dense_backend": "qdrant"})
+        assert unavailable.status_code == 503 and unavailable.json()["error"]["code"] == "service_unavailable"
+        assert client.post("/search", json={**body, "mode": "dense", "dense_backend": "numpy"}).status_code == 200
         (output / "documents.npy").write_bytes(b"changed")
         assert client.post("/search", json={**body, "mode": "dense"}).status_code == 503
         assert client.post("/search", json={**body, "bundle_id": "text"}).status_code == 200

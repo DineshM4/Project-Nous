@@ -41,6 +41,8 @@ function membership(d: Decision) {
   return d.decision === 'supplied' ? 'Selected' : 'Omitted'
 }
 
+const engines = { numpy: 'NumPy exact', 'qdrant-exact': 'Qdrant exact', qdrant: 'Qdrant' }
+type Engine = keyof typeof engines
 const modeNames = { lexical: 'Lexical', dense: 'Dense', hybrid: 'Hybrid RRF' }
 
 function Passage({ hit, trace, previous, comparing, branches }: {
@@ -92,7 +94,7 @@ function Summary({ run }: { run: Run }) {
   const c = run.config
   return <>
     <p className="run-query">“{c.query}”</p>
-    <p className="run-meta">{modeNames[c.mode]}
+    <p className="run-meta">{modeNames[c.mode]}{c.dense_backend && ' · ' + engines[c.dense_backend]}
       {c.mode === 'hybrid' && ' · depth ' + c.component_depth + ' · constant ' + c.rrf_constant}
       {' · '}{names[run.dataset_id] ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
       {' · k = '}{c.k} · {run.results.length} ranked · {run.context.supplied_ids.length} selected</p>
@@ -105,7 +107,8 @@ function Summary({ run }: { run: Run }) {
       <summary>Run details</summary>
       <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
       <p>{Object.entries(run.timings_ms).map(([stage, ms]) => stage + ' ' + ms.toFixed(2) + ' ms').join(' · ')}</p>
-      {run.encoder && <small>NumPy · {run.encoder.model} · {run.encoder.revision}</small>}
+      {run.encoder && <small>{run.encoder.model} · {run.encoder.revision}</small>}
+      {run.qdrant && <small>Collection {run.qdrant.collection} · {run.qdrant.exact ? 'Exact' : 'ef ' + run.qdrant.ef}</small>}
       <p>UTF-8 bytes include the JSON envelope. Generation and citation validation did not run.</p>
       <small>Request {run.request_id}</small>
       <small>Dataset {run.dataset_id} · {c.bundle_id}</small>
@@ -172,7 +175,7 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
     try {
       const run = await search(corpus, {
         bundle_id: corpus.alias, query, mode,
-        dense_backend: mode === 'lexical' ? null : 'numpy',
+        dense_backend: mode === 'lexical' ? null : form.get('engine') as Engine,
         component_depth: mode === 'hybrid' ? Number(form.get('depth')) : null,
         rrf_constant: mode === 'hybrid' ? Number(form.get('constant')) : null, document_ids: paper ? [paper] : null,
         k: Number(form.get('k')), context_bytes: Number(form.get('budget')),
@@ -220,6 +223,9 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
       {corpus.modes.length > 1 && <label>Mode<select value={mode} onChange={e =>
         setMode(e.target.value as Run['config']['mode'])}>
         {corpus.modes.map(m => <option key={m} value={m}>{modeNames[m]}</option>)}
+      </select></label>}
+      {mode !== 'lexical' && <label>Dense backend<select name="engine" defaultValue="numpy">
+        {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
       </select></label>}
       {mode === 'hybrid' && <div className="limits">
         <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>

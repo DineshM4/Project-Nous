@@ -142,7 +142,7 @@ test('mode controls follow the catalog and reject a forged fusion contribution',
   await page.route('**/search/catalog', async route => {
     const entries = await (await route.fetch()).json()
     const fixture = entries.find((b: { alias: string }) => b.alias === 'fixture')
-    await route.fulfill({ json: [fixture, { ...fixture, alias: 'vector', modes: ['lexical', 'dense', 'hybrid'] }] })
+    await route.fulfill({ json: [fixture, { ...fixture, alias: 'vector', dense_backends: ['numpy'], modes: ['lexical', 'dense', 'hybrid'] }] })
   })
   let corrupt = false
   await page.route('**/search', async route => {
@@ -178,4 +178,22 @@ test('mode controls follow the catalog and reject a forged fusion contribution',
   await expect(page.getByRole('alert')).toContainText('did not match')
   await mode.selectOption('dense')
   await expect(page.getByLabel('Depth')).toHaveCount(0)
+})
+
+test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
+  test.skip(process.env.NOUS_QDRANT_TEST !== '1', 'requires the verified local service')
+  test.setTimeout(90000)
+  await page.getByRole('combobox', { name: 'Corpus' }).selectOption('scifact-dense')
+  await page.getByRole('combobox', { name: 'Mode' }).selectOption('dense')
+  const engine = page.getByRole('combobox', { name: 'Dense backend' })
+  await expect(engine).toHaveValue('numpy')
+  for (const backend of ['qdrant-exact', 'qdrant', 'numpy']) {
+    await engine.selectOption(backend)
+    const run = await submit(page, 'How does sleep affect recovery from infection?')
+    expect(run.config.dense_backend).toBe(backend)
+    if (backend === 'numpy') expect(run.qdrant).toBeNull()
+    else expect(run.qdrant).toMatchObject(backend === 'qdrant' ?
+      { exact: false, ef: 64 } : { exact: true, ef: null })
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  }
 })

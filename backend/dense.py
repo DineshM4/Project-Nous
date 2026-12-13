@@ -88,6 +88,7 @@ class DenseRows:
     vectors: np.ndarray
     ids: tuple[str, ...]
     positions: dict[str, int]
+    parents: tuple[str, ...]
 
     def nearest(self, vector, limit, allowed=None):
         check_vectors(vector, 1)
@@ -101,7 +102,7 @@ class DenseRows:
         return sorted(zip(ids, scores.tolist(), strict=True), key=lambda h: (-h[1], h[0]))[:limit]
 
 
-def read_rows(path, meta, ids):
+def read_rows(path, meta, ids, parents):
     info = meta["dense"]
     if (info["encoder"] != CONTRACT or info["records_sha256"] != meta["records_sha256"]
             or info["row_map_sha256"] != meta["row_map_sha256"]
@@ -112,4 +113,4 @@ def read_rows(path, meta, ids):
     matrix = np.load(path, allow_pickle=False)
     check_vectors(matrix, len(ids))
     matrix.setflags(write=False)
-    return DenseRows(matrix, ids, {key: i for i, key in enumerate(ids)})
+    return DenseRows(matrix, ids, {key: i for i, key in enumerate(ids)}, parents)

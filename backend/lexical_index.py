@@ -44,7 +44,7 @@ def _verify_rows(db, meta):
             or digest([documents, passages]) != meta["records_sha256"]
             or corpus != [(digest(meta["source"]), meta["records_sha256"])]):
         raise ValueError("lexical bundle row map, records or source version mismatch")
-    return tuple(p["passage_id"] for p in passages)
+    return tuple(p["passage_id"] for p in passages), tuple(p["document_id"] for p in passages)
 
 
 @contextmanager
@@ -72,7 +72,7 @@ def open_lexical(directory):
     if meta.get("bundle_id") != digest(identity) or checksum(path) != meta.get("sqlite_sha256"):
         raise ValueError("lexical bundle checksum mismatch")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        ids = _verify_rows(db, meta)
+        ids, parents = _verify_rows(db, meta)
         # FTS5 checks its postings against the content table via a write command.
         # Run it on a disposable copy so the published database stays immutable.
         with closing(sqlite3.connect(":memory:")) as check:
@@ -81,7 +81,7 @@ def open_lexical(directory):
                 check.execute(FTS_INTEGRITY_CHECK)
             except sqlite3.Error as exc:
                 raise ValueError("invalid lexical FTS5 index") from exc
-        rows = dense.read_rows(directory / "documents.npy", meta, ids) if "dense" in meta else None
+        rows = dense.read_rows(directory / "documents.npy", meta, ids, parents) if "dense" in meta else None
         yield LexicalIndex(db, meta, rows)
 
 

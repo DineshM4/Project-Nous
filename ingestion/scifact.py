@@ -11,7 +11,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from backend.indexing import checksum
-from backend.lexical_index import build_lexical, digest
+from backend.lexical_index import build_lexical
+from ingestion.contracts import digest
 
 
 ARCHIVE_SHA256 = "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165"

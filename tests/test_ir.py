@@ -8,6 +8,7 @@ import pytest
 from backend.lexical_index import build_lexical
 from eval import ir
 from ingestion import scifact
+from ingestion.contracts import digest
 
 
 def test_hand_worked_document_ranking():
@@ -118,19 +119,11 @@ def test_mixed_inputs_never_complete(experiment, tmp_path, monkeypatch, damage):
     assert json.loads((out / "manifest.json").read_bytes())["status"] == "failed"
 
 
-def test_published_train_run_is_internally_consistent():
+def check_published_scores(root, manifest, ids):
     import csv
     from statistics import fmean
 
-    root = ir.ROOT / "eval/scifact-lex"
-    manifest = json.loads((root / "manifest.json").read_bytes())
-    assert manifest["status"] == "complete"
-    config = json.loads((ir.ROOT / "experiments/scifact-lex.json").read_bytes())
-    assert manifest["config"] == config and manifest["config_sha256"] == ir.digest(config)
-    ids = config["query_ids"]
-    assert len(set(ids)) == len(ids) == 100
-    assert not {"871", "1291"}.intersection(ids)
-    for name in ("metrics.tsv", "run.trec", "latency.json"):
+    for name in ("metrics.tsv", "run.trec"):
         assert ir.checksum(root / name) == manifest["artifact_sha256"][name]
     with (root / "metrics.tsv").open() as stream:
         scores = list(csv.DictReader(stream, delimiter="\t"))
@@ -138,6 +131,20 @@ def test_published_train_run_is_internally_consistent():
     assert sum(int(r["relevant"]) for r in scores) == manifest["metrics"]["positive_pairs"]
     for metric in ("recall@10", "ndcg@10"):
         assert fmean(float(r[metric]) for r in scores) == pytest.approx(manifest["metrics"][metric])
+    return scores
+
+
+def test_published_train_run_is_internally_consistent():
+    root = ir.ROOT / "eval/scifact-lex"
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    assert manifest["status"] == "complete"
+    config = json.loads((ir.ROOT / "experiments/scifact-lex.json").read_bytes())
+    assert manifest["config"] == config and manifest["config_sha256"] == digest(config)
+    ids = config["query_ids"]
+    assert len(set(ids)) == len(ids) == 100
+    assert not {"871", "1291"}.intersection(ids)
+    scores = check_published_scores(root, manifest, ids)
+    assert ir.checksum(root / "latency.json") == manifest["artifact_sha256"]["latency.json"]
     ranking = {q: [] for q in ids}
     for line in (root / "run.trec").read_text().splitlines():
         q, _, doc, rank, value, _ = line.split()
@@ -152,12 +159,10 @@ def test_published_train_run_is_internally_consistent():
 
 @pytest.mark.parametrize(("split", "size"), [("train", 100), ("test", 300)])
 def test_published_modes_share_selection_and_cutoff(split, size):
-    from csv import DictReader
-
     name = "hybrid" if split == "train" else "test"
     frozen = json.loads((ir.ROOT / f"experiments/scifact-{name}.json").read_bytes())
     assert frozen["component_depth"] == 20 and frozen["rrf_constant"] == 60
-    assert len(set(frozen["query_ids"])) == size
+    assert len(set(frozen["query_ids"])) == len(frozen["query_ids"]) == size
     if split == "train":
         assert frozen["query_ids"] == json.loads((ir.ROOT / "experiments/scifact-lex.json").read_bytes())["query_ids"]
     identities = set()
@@ -169,7 +174,7 @@ def test_published_modes_share_selection_and_cutoff(split, size):
         if mode != "hybrid":
             del expected["component_depth"], expected["rrf_constant"]
         assert report["config"] == expected
-        assert report["config_sha256"] == ir.digest(expected)
+        assert report["config_sha256"] == digest(expected)
         assert report["config"]["mode"] == mode and report["config"]["k"] == 10
         assert report["config"]["split"] == split
         assert report["latency"]["count"] == size * 3
@@ -177,14 +182,7 @@ def test_published_modes_share_selection_and_cutoff(split, size):
             assert report["encoding"]["count"] == size * 3
             assert not report["query_cache"]
         identities.add((report["bundle_id"], report["code_sha256"], report["lock_sha256"]))
-        for artifact in ("run.trec", "metrics.tsv"):
-            assert ir.checksum(root / artifact) == report["artifact_sha256"][artifact]
-        with (root / "metrics.tsv").open() as stream:
-            rows = list(DictReader(stream, delimiter="\t"))
-        assert [row["qid"] for row in rows] == frozen["query_ids"]
-        assert sum(int(row["relevant"]) for row in rows) == report["metrics"]["positive_pairs"]
-        for metric in ("recall@10", "ndcg@10"):
-            assert sum(float(row[metric]) for row in rows) / size == pytest.approx(report["metrics"][metric])
+        check_published_scores(root, report, frozen["query_ids"])
     assert len(identities) == 1
 
 

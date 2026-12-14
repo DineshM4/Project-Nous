@@ -16,9 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend import dense
 from backend.indexing import ROOT, checksum
-from backend.lexical_index import digest, open_lexical
+from backend.lexical_index import open_lexical
 from backend.retrieval import MODES, search
 from ingestion import scifact
+from ingestion.contracts import digest
 
 
 def run_identity(*extra_files):
@@ -105,18 +106,20 @@ def measure(index, queries, labels, config, modes):
     rankings, errors, traces = {}, {}, {}
     samples = {mode: [] for mode in modes}
     warmup_errors = {mode: [] for mode in modes}
-    for n, order in enumerate([ids[:10], ids, ids, ids]):
-        offset = (n - 1) % len(modes)
-        for q in order:
-            for mode in modes[offset:] + modes[:offset]:
-                key = mode, q
+    # Pass zero warms each mode. Its errors invalidate the run, but its times never enter p50/p95.
+    for pass_number, order in enumerate([ids[:10], ids, ids, ids]):
+        offset = (pass_number - 1) % len(modes)
+        mode_order = modes[offset:] + modes[:offset]
+        for qid in order:
+            for mode in mode_order:
+                key = mode, qid
                 try:
                     start = perf_counter()
-                    result = search(index, queries[q], top_k=config.k, mode=mode,
+                    result = search(index, queries[qid], top_k=config.k, mode=mode,
                                     component_depth=config.component_depth if mode == "hybrid" else None,
                                     rrf_constant=config.rrf_constant if mode == "hybrid" else None)
                     elapsed = (perf_counter() - start) * 1000
-                    if not n:
+                    if pass_number == 0:
                         continue
                     docs = rank_documents(result["results"], config.k)
                     if rankings.setdefault(key, docs) != docs:
@@ -125,24 +128,26 @@ def measure(index, queries, labels, config, modes):
                         trace = {"branches": result["branches"], "query_truncated": result["query_truncated"]}
                         if traces.setdefault(key, trace) != trace:
                             raise ValueError("branch results changed between passes")
-                    samples[mode].append({"pass": n, "qid": q, "ms": elapsed, **result["timings_ms"]})
+                    samples[mode].append({"pass": pass_number, "qid": qid, "ms": elapsed, **result["timings_ms"]})
                 except Exception as exc:
                     failure = {"error": type(exc).__name__, "message": str(exc)}
-                    if n:
-                        errors.setdefault(key, []).append({"pass": n, **failure})
+                    if pass_number == 0:
+                        warmup_errors[mode].append({"qid": qid, **failure})
                     else:
-                        warmup_errors[mode].append({"qid": q, **failure})
+                        errors.setdefault(key, []).append({"pass": pass_number, **failure})
 
     for mode in modes:
         rows = []
-        for q in ids:
-            key = mode, q
-            if key in errors:
-                traces.pop(key, None)
-            docs = [] if key in errors else rankings[key]
-            metrics = score([d["document_id"] for d in docs], labels[q])
-            rows.append({"qid": q, "ranking": docs, "relevant_ids": sorted(labels[q]), "metrics": metrics,
-                         "errors": errors.get(key, []), **traces.get(key, {})})
+        for qid in ids:
+            key = mode, qid
+            # A failure on any measured pass earns zero, even if another pass succeeded.
+            failures = errors.get(key, [])
+            docs = [] if failures else rankings[key]
+            trace = {} if failures else traces.get(key, {})
+            relevant = labels[qid]
+            metrics = score([doc["document_id"] for doc in docs], relevant)
+            rows.append({"qid": qid, "ranking": docs, "relevant_ids": sorted(relevant),
+                         "metrics": metrics, "errors": failures, **trace})
         yield mode, rows, samples[mode], warmup_errors[mode]
 
 

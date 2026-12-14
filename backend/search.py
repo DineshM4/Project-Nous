@@ -1,4 +1,7 @@
-"""Read-only Retrieval Lab API. Run with uvicorn backend.search:app."""
+"""HTTP contracts, startup verification and routes for Retrieval Lab.
+
+backend.app mounts this router with the UI. backend.retrieval.search owns ranking.
+"""
 
 import json
 import logging
@@ -23,7 +26,7 @@ from . import dense, qdrant_index
 from .context import EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, search_with_context
 from .indexing import ROOT
 from .lexical_index import LexicalIndex, open_lexical
-from .retrieval import MODES
+from .retrieval import MODES, supports_backend
 
 
 DEFAULT_BUNDLES = {
@@ -213,13 +216,15 @@ def search_router(bundles=None, *, health_path="/healthz"):
 
     @api.post("/search", response_model=SearchResult)
     def run_search(config: SearchRequest, request: Request):
-        if config.mode == "lexical" and config.dense_backend is not None:
+        if not supports_backend(config.mode, config.dense_backend):
             return error(request, "unsupported_backend", 422, "Lexical search does not use a dense backend.")
-        if config.mode != "lexical" and config.bundle_id not in paths:
-            return error(request, "unsupported_backend", 422, "Select a registered dense bundle.")
-        if config.bundle_id not in paths:
+        # The request names a registered alias. The response also identifies the exact build.
+        alias = config.bundle_id
+        if alias not in paths:
+            if config.mode != "lexical":
+                return error(request, "unsupported_backend", 422, "Select a registered dense bundle.")
             return error(request, "unknown_bundle", 422, "Choose a registered bundle.")
-        entry = verified.get(config.bundle_id)
+        entry = verified.get(alias)
         if entry is None or not entry.ready():
             return error(request, "service_unavailable", 503, "The selected bundle is unavailable.")
         if config.mode not in entry.modes:
@@ -228,6 +233,7 @@ def search_router(bundles=None, *, health_path="/healthz"):
         try:
             # All SQLite operations, including close, run on this synchronous worker.
             with closing(sqlite3.connect(uri, uri=True)) as db:
+                # Reject a directory swap between the first stamp check and opening SQLite.
                 if not entry.ready():
                     return error(request, "service_unavailable", 503, "The selected bundle changed.")
                 ranked = search_with_context(

@@ -1,4 +1,4 @@
-"""Search a versioned corpus or inspect a legacy paper comparison."""
+"""Rank passages for the Lab, CLI and benchmarks. HTTP routes live in backend.search."""
 
 import argparse
 import json
@@ -11,6 +11,7 @@ from uuid import uuid4
 from . import dense as minilm, qdrant_index
 from .embeddings import QUERIES
 from .indexing import Index, lexical_query, open_index
+from .lexical_index import LexicalIndex, open_lexical
 
 
 MODES = ("lexical", "dense", "hybrid")
@@ -27,11 +28,7 @@ class Candidate:
     dense_rank: int | None = None
 
 
-def _lexical(index, paper_id, query, limit):
-    return lexical_hits(index.db, query, limit, [paper_id])
-
-
-def lexical_hits(db, query, limit, document_ids):
+def lexical_hits(db: sqlite3.Connection, query: str, limit: int, document_ids) -> list[tuple[str, float]]:
     # FTS5 uses corpus-wide term statistics and gives better matches lower scores.
     expression = lexical_query(query)
     if not expression:
@@ -50,8 +47,83 @@ def lexical_hits(db, query, limit, document_ids):
     """, (*params, limit)).fetchall()
 
 
-def search(index, query, *, top_k=10, document_ids=None, mode="lexical", component_depth=None,
-           rrf_constant=None, dense_backend=None):
+def _fuse(lexical, dense, constant=RRF_CONSTANT):
+    """Return the ranking and the same per-rank weights used to explain it."""
+    depth = max(len(lexical), len(dense))
+    contributions = {rank: 1 / (constant + rank) for rank in range(1, depth + 1)}
+    lexical_ranks = {key: rank for rank, (key, _) in enumerate(lexical, 1)}
+    dense_ranks = {key: rank for rank, (key, _) in enumerate(dense, 1)}
+    candidates = []
+    for key in lexical_ranks.keys() | dense_ranks.keys():
+        ranks = lexical_ranks.get(key), dense_ranks.get(key)
+        score = sum(contributions[rank] for rank in ranks if rank is not None)
+        candidates.append(Candidate(key, score, *ranks))
+    candidates.sort(key=lambda c: (-c.score, c.block_id))
+    return candidates, contributions
+
+
+# V2 searches accept arbitrary queries and optional document filters.
+
+def supports_backend(mode: str, backend: str | None) -> bool:
+    return backend is None or (mode in ("dense", "hybrid") and backend in qdrant_index.BACKENDS)
+
+
+def _document_filter(db: sqlite3.Connection, document_ids) -> list[str] | None:
+    """Both branches use the same eligible documents before their respective cutoffs."""
+    if document_ids is None:
+        return None
+    if not isinstance(document_ids, (list, tuple)) or not 1 <= len(document_ids) <= 100:
+        raise ValueError("select between 1 and 100 document IDs")
+    if any(not isinstance(key, str) or not key.strip() for key in document_ids):
+        raise ValueError("invalid document ID")
+    selected = sorted(set(document_ids))
+    placeholders = ",".join("?" for _ in selected)
+    found = db.execute(f"SELECT count(*) FROM papers WHERE paper_version_id IN ({placeholders})", selected)
+    if found.fetchone()[0] != len(selected):
+        raise ValueError("unknown document ID in filter")
+    return selected
+
+
+def _dense_hits(index: LexicalIndex, vector, depth: int, document_ids: list[str] | None, backend: str):
+    if backend == "numpy":
+        # NumPy selects passage rows. Qdrant filters by the parent document ID.
+        allowed = None
+        if document_ids is not None:
+            placeholders = ",".join("?" for _ in document_ids)
+            rows = index.db.execute(
+                f"SELECT block_id FROM blocks WHERE paper_version_id IN ({placeholders})", document_ids)
+            allowed = [key for key, in rows]
+        return index.dense.nearest(vector, depth, allowed), None
+
+    with qdrant_index.published(index.manifest) as (service, publication):
+        collection = publication["collection"]
+        ef = qdrant_index.SEARCH_EF if backend == "qdrant" else None
+        hits = qdrant_index.query(service, collection, index, vector, depth, document_ids, ef=ef)
+    return hits, {"collection": collection, "exact": ef is None, "ef": ef}
+
+
+def _fetch_passages(db: sqlite3.Connection, hits: list[tuple[str, float]], dataset_id: str) -> list[dict]:
+    """Fetch canonical text once, then restore rank order because SQL IN is unordered."""
+    if not hits:
+        return []
+    keys = [key for key, _ in hits]
+    placeholders = ",".join("?" for _ in keys)
+    rows = db.execute(f"""
+        SELECT b.block_id, b.canonical, p.metadata FROM blocks b
+        JOIN papers p USING (paper_version_id) WHERE b.block_id IN ({placeholders})
+    """, keys)
+    records = {key: (json.loads(record), json.loads(metadata)) for key, record, metadata in rows}
+    results = []
+    for rank, (key, score) in enumerate(hits, 1):
+        record, metadata = records[key]
+        results.append({**metadata, **record, "dataset_id": dataset_id, "rank": rank, "score": score})
+    return results
+
+
+def search(index: LexicalIndex, query: str, *, top_k: int = 10,
+           document_ids: list[str] | tuple[str, ...] | None = None, mode: str = "lexical",
+           component_depth: int | None = None, rrf_constant: int | None = None,
+           dense_backend: str | None = None) -> dict:
     """Rank a v2 snapshot once and hydrate only the final unique hits."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= 1024:
         raise ValueError("query must contain 1 to 1024 characters")
@@ -59,7 +131,7 @@ def search(index, query, *, top_k=10, document_ids=None, mode="lexical", compone
         raise ValueError("top_k must be an integer between 1 and 50")
     if mode not in MODES or (mode != "lexical" and index.dense is None):
         raise ValueError("mode unavailable for this index")
-    if dense_backend is not None and (dense_backend not in qdrant_index.BACKENDS or mode == "lexical"):
+    if not supports_backend(mode, dense_backend):
         raise ValueError("incompatible dense backend")
     if mode != "lexical" and dense_backend is None:
         dense_backend = "numpy"
@@ -72,21 +144,12 @@ def search(index, query, *, top_k=10, document_ids=None, mode="lexical", compone
             raise ValueError("RRF constant must be between 1 and 1000")
     elif component_depth is not None or rrf_constant is not None:
         raise ValueError("fusion settings require hybrid mode")
-    if document_ids is not None:
-        if not isinstance(document_ids, (list, tuple)) or not 1 <= len(document_ids) <= 100:
-            raise ValueError("select between 1 and 100 document IDs")
-        if any(not isinstance(key, str) or not key.strip() for key in document_ids):
-            raise ValueError("invalid document ID")
-        document_ids = sorted(set(document_ids))
-        placeholders = ",".join("?" for _ in document_ids)
-        found = index.db.execute(f"SELECT count(*) FROM papers WHERE paper_version_id IN ({placeholders})",
-                                 document_ids).fetchone()[0]
-        if found != len(document_ids):
-            raise ValueError("unknown document ID in filter")
+    document_ids = _document_filter(index.db, document_ids)
     dataset_id = index.manifest["source"]["dataset_id"]
     query = query.strip()
     depth = component_depth or top_k
     timings, branches = {}, {}
+    qdrant_trace = None
     truncated = False
     if mode != "dense":
         start = perf_counter()
@@ -98,53 +161,37 @@ def search(index, query, *, top_k=10, document_ids=None, mode="lexical", compone
         truncated = bool(count)
         timings["encoding"] = (perf_counter() - start) * 1000
         start = perf_counter()
-        if dense_backend == "numpy":
-            allowed = None
-            if document_ids is not None:
-                allowed = [row[0] for row in index.db.execute(
-                    f"SELECT block_id FROM blocks WHERE paper_version_id IN ({placeholders})", document_ids)]
-            branches["dense"] = index.dense.nearest(vector, depth, allowed)
-        else:
-            with qdrant_index.published(index.manifest) as (service, publication):
-                name = publication["collection"]
-                ef = qdrant_index.SEARCH_EF if dense_backend == "qdrant" else None
-                branches["dense"] = qdrant_index.query(service, name, index, vector, depth, document_ids, ef=ef)
+        branches["dense"], qdrant_trace = _dense_hits(index, vector, depth, document_ids, dense_backend)
         timings["dense"] = (perf_counter() - start) * 1000
+    contributions = {}
     if mode == "hybrid":
         start = perf_counter()
-        fused = _fuse(branches["lexical"], branches["dense"], rrf_constant)
+        fused, contributions = _fuse(branches["lexical"], branches["dense"], rrf_constant)
         hits = [(hit.block_id, hit.score) for hit in fused[:top_k]]
         timings["fusion"] = (perf_counter() - start) * 1000
     else:
         hits = branches[mode]
-    trace = {name: [{"passage_id": key, "rank": i, "score": value,
-                     "contribution": 1 / (rrf_constant + i) if mode == "hybrid" else None}
-                    for i, (key, value) in enumerate(branch, 1)] for name, branch in branches.items()}
+    trace = {}
+    for branch, candidates in branches.items():
+        trace[branch] = [
+            {"passage_id": key, "rank": rank, "score": score, "contribution": contributions.get(rank)}
+            for rank, (key, score) in enumerate(candidates, 1)
+        ]
+
     start = perf_counter()
-    results = []
-    if hits:
-        keys = [key for key, _ in hits]
-        placeholders = ",".join("?" for _ in keys)
-        rows = index.db.execute(f"""
-            SELECT b.block_id, b.canonical, p.metadata FROM blocks b
-            JOIN papers p USING (paper_version_id) WHERE b.block_id IN ({placeholders})
-        """, keys)
-        records = {key: (json.loads(record), json.loads(metadata)) for key, record, metadata in rows}
-        for rank, (key, score) in enumerate(hits, 1):
-            record, metadata = records[key]
-            results.append({**metadata, **record, "dataset_id": dataset_id, "rank": rank, "score": score})
+    results = _fetch_passages(index.db, hits, dataset_id)
     timings["fetch"] = (perf_counter() - start) * 1000
     return {"bundle_id": index.manifest["bundle_id"], "dataset_id": dataset_id,
             "component_depth": component_depth, "rrf_constant": rrf_constant,
-            "dense_backend": dense_backend,
-            "qdrant": {"collection": name, "exact": ef is None, "ef": ef}
-            if dense_backend in ("qdrant", "qdrant-exact") else None,
+            "dense_backend": dense_backend, "qdrant": qdrant_trace,
             "encoder": index.manifest["dense"]["encoder"] if mode != "lexical" else None,
             "branches": trace, "timings_ms": timings, "query_truncated": truncated,
             "query": query, "mode": mode, "top_k": top_k, "document_ids": document_ids, "results": results}
 
 
-def _dense(index, paper_id, dimension, limit):
+# V1 comparisons rank one paper for a fixed question.
+
+def _fixed_dense_hits(index, paper_id, dimension, limit):
     positions = index.paper_rows[paper_id]
     if not positions:
         return []
@@ -152,17 +199,6 @@ def _dense(index, paper_id, dimension, limit):
     scores = vectors @ index.queries[dimension]
     ranked = zip((index.block_ids[i] for i in positions), scores.tolist(), strict=True)
     return sorted(ranked, key=lambda hit: (-hit[1], hit[0]))[:limit]
-
-
-def _fuse(lexical, dense, constant=RRF_CONSTANT):
-    lexical_ranks = {key: rank for rank, (key, _) in enumerate(lexical, 1)}
-    dense_ranks = {key: rank for rank, (key, _) in enumerate(dense, 1)}
-    candidates = []
-    for key in lexical_ranks.keys() | dense_ranks.keys():
-        ranks = lexical_ranks.get(key), dense_ranks.get(key)
-        score = sum(1 / (constant + rank) for rank in ranks if rank is not None)
-        candidates.append(Candidate(key, score, *ranks))
-    return sorted(candidates, key=lambda c: (-c.score, c.block_id))
 
 
 class UnknownPaper(ValueError):
@@ -179,15 +215,16 @@ def retrieve(index: Index, paper_id: str, dimension: str, mode: str, top_k: int 
         raise UnknownPaper(f"unknown paper version: {paper_id}")
 
     if mode == "lexical":
-        hits = _lexical(index, paper_id, QUERIES[dimension], top_k)
+        hits = lexical_hits(index.db, QUERIES[dimension], top_k, [paper_id])
         return [Candidate(key, score, lexical_rank=i) for i, (key, score) in enumerate(hits, 1)]
     if mode == "dense":
-        hits = _dense(index, paper_id, dimension, top_k)
+        hits = _fixed_dense_hits(index, paper_id, dimension, top_k)
         return [Candidate(key, score, dense_rank=i) for i, (key, score) in enumerate(hits, 1)]
 
-    lexical = _lexical(index, paper_id, QUERIES[dimension], RRF_DEPTH)
-    dense = _dense(index, paper_id, dimension, RRF_DEPTH)
-    return _fuse(lexical, dense)[:top_k]
+    lexical = lexical_hits(index.db, QUERIES[dimension], RRF_DEPTH, [paper_id])
+    dense = _fixed_dense_hits(index, paper_id, dimension, RRF_DEPTH)
+    fused, _ = _fuse(lexical, dense)
+    return fused[:top_k]
 
 
 def inspect(index, paper_id, dimension, mode, top_k):
@@ -214,27 +251,26 @@ def inspect(index, paper_id, dimension, mode, top_k):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    lexical = commands.add_parser("search", help="search an immutable v2 bundle")
-    lexical.add_argument("--bundle", type=Path, required=True)
-    lexical.add_argument("--query", required=True)
-    lexical.add_argument("--mode", choices=MODES, default="lexical")
-    lexical.add_argument("--component-depth", type=int)
-    lexical.add_argument("--rrf-constant", type=int)
-    lexical.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
-    lexical.add_argument("--top-k", type=int, default=10)
-    lexical.add_argument("--context-bytes", type=int, default=3200)
-    lexical.add_argument("--document-id", action="append", dest="document_ids", help="repeat to include more documents")
-    command = commands.add_parser("inspect")
-    command.add_argument("--bundle", type=Path, required=True)
-    command.add_argument("--paper-id", required=True)
-    command.add_argument("--dimension", choices=QUERIES, required=True)
-    command.add_argument("--mode", choices=MODES, required=True)
-    command.add_argument("--top-k", type=int, choices=range(1, MAX_HITS + 1), default=MAX_HITS)
+    search_cmd = commands.add_parser("search", help="search an immutable v2 bundle")
+    search_cmd.add_argument("--bundle", type=Path, required=True)
+    search_cmd.add_argument("--query", required=True)
+    search_cmd.add_argument("--mode", choices=MODES, default="lexical")
+    search_cmd.add_argument("--component-depth", type=int)
+    search_cmd.add_argument("--rrf-constant", type=int)
+    search_cmd.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
+    search_cmd.add_argument("--top-k", type=int, default=10)
+    search_cmd.add_argument("--context-bytes", type=int, default=3200)
+    search_cmd.add_argument("--document-id", action="append", dest="document_ids", help="repeat to include more documents")
+    inspect_cmd = commands.add_parser("inspect", help="inspect a fixed v1 paper question")
+    inspect_cmd.add_argument("--bundle", type=Path, required=True)
+    inspect_cmd.add_argument("--paper-id", required=True)
+    inspect_cmd.add_argument("--dimension", choices=QUERIES, required=True)
+    inspect_cmd.add_argument("--mode", choices=MODES, required=True)
+    inspect_cmd.add_argument("--top-k", type=int, choices=range(1, MAX_HITS + 1), default=MAX_HITS)
     args = parser.parse_args()
     try:
         if args.command == "search":
             from .context import search_with_context
-            from .lexical_index import open_lexical
 
             with open_lexical(args.bundle) as index:
                 trace = search_with_context(index, args.query, top_k=args.top_k, document_ids=args.document_ids,

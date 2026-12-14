@@ -154,7 +154,7 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
   const current = useRef<AbortController | null>(null)
   useEffect(() => () => current.current?.abort(), [])
 
-  function change() {
+  function resetRequest() {
     current.current?.abort()
     setPending(false)
     setError('')
@@ -162,7 +162,7 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    change()
+    resetRequest()
     const form = new FormData(event.currentTarget)
     const query = String(form.get('query')).trim()
     if (!query || Array.from(query).length > 1024) {
@@ -190,14 +190,14 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
   }
 
   return <div className="workspace">
-    <form className="library" onSubmit={submit} onChange={change}>
+    <form className="library" onSubmit={submit} onChange={resetRequest}>
       <h2>Search settings</h2>
       {pdf.length > 0 && <div className="presets" role="group" aria-label="Preset">
         <button type="button" aria-pressed={!explore} onClick={() => {
-          change(); setExplore(false); setPaper('')
+          resetRequest(); setExplore(false); setPaper('')
         }}>Corpus search</button>
         <button type="button" aria-pressed={explore} onClick={() => {
-          change(); setExplore(true)
+          resetRequest(); setExplore(true)
           if (!corpus.papers.length) {
             setCorpus(pdf[0])
             setMode('lexical')

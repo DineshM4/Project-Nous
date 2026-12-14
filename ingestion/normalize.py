@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pymupdf
 
-from .contracts import MAX_BLOCK_UTF8_BYTES, CanonicalBlock, PageLocator, Paper, ParserConfig, PdfPin, SourceSpan, stable_json
+from .contracts import MAX_BLOCK_UTF8_BYTES, CanonicalBlock, PageLocator, Paper, ParserConfig, PdfPin, SourceSpan, digest
 from .ingest_papers import AcquisitionError, open_verified_pdf, pdf_cache_path
 
 
@@ -171,7 +171,7 @@ def normalize_paper(root: Path, paper: Paper, parser: ParserConfig) -> Normalize
                     for text, spans in bounded_groups(group, native):
                         ordinal = len(result.blocks)
                         result.blocks.append(CanonicalBlock(
-                            block_id=sha256(stable_json([*identity, ordinal])).hexdigest(),
+                            block_id=digest([*identity, ordinal]),
                             paper_version_id=paper.paper_version_id,
                             text=text,
                             content_sha256=sha256(text.encode("utf-8")).hexdigest(),

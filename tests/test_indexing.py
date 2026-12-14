@@ -6,6 +6,7 @@ import pytest
 
 from backend import embeddings, indexing
 from ingestion.cli import build_bundle
+from ingestion.contracts import digest
 
 
 @pytest.fixture
@@ -120,12 +121,38 @@ def test_gemini_build_and_failure(source, tmp_path, monkeypatch):
         assert index.documents.shape == (10, 768)
 
 
-def test_concurrent_build_reuses_verified_winner(source, tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["corpus", "v1", "lexical", "dense"])
+def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, monkeypatch, kind):
+    import errno
     from pathlib import Path
+
+    from backend import dense
+    from backend.lexical_index import add_dense, build_pdf_lexical
+
+    def unit_vectors(texts, *, query):
+        vectors = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+        vectors[:, 0] = 1
+        return vectors, 0
+
+    monkeypatch.setattr(dense, "encode", unit_vectors)
+    base = tmp_path / "base"
+    if kind == "dense":
+        build_pdf_lexical(source.parent, base)
+
+    def build(path):
+        if kind == "corpus":
+            build_bundle(indexing.ROOT / "tests/fixtures/corpus/manifest.json", path, root=indexing.ROOT)
+        elif kind == "v1":
+            indexing.build_index(source, path, "fixture")
+        elif kind == "lexical":
+            build_pdf_lexical(source.parent, path)
+        else:
+            add_dense(base, path)
 
     output = tmp_path / "index"
     winner = tmp_path / "concurrent"
-    indexing.build_index(source, winner, "fixture")
+    build(winner)
+    expected = {p.name: p.read_bytes() for p in winner.iterdir()}
     rename = Path.rename
 
     def publish_after_winner(stage, target):
@@ -133,9 +160,30 @@ def test_concurrent_build_reuses_verified_winner(source, tmp_path, monkeypatch):
         return rename(stage, target)
 
     monkeypatch.setattr(Path, "rename", publish_after_winner)
-    indexing.build_index(source, output, "fixture")
-    with indexing.open_index(output, expected_encoder="fixture") as index:
-        assert index.metadata["block_count"] == 10
+    with pytest.raises(OSError) as collision:
+        build(output)
+    assert collision.value.errno in (errno.EEXIST, errno.ENOTEMPTY)
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == expected
+    build(output)
+    if kind == "v1":
+        with indexing.open_index(output, expected_encoder="fixture") as index:
+            assert index.metadata["block_count"] == 10
+
+
+def test_staged_lexical_build_checks_postings_before_publication(source, tmp_path, monkeypatch):
+    from backend import lexical_index
+
+    write = lexical_index.write_database_rows
+
+    def omit_postings(db, *args):
+        write(db, *args)
+        db.execute("INSERT INTO blocks_fts(blocks_fts) VALUES ('delete-all')")
+
+    monkeypatch.setattr(lexical_index, "write_database_rows", omit_postings)
+    output = tmp_path / "broken"
+    with pytest.raises(ValueError, match="FTS5"):
+        lexical_index.build_pdf_lexical(source.parent, output)
+    assert not output.exists()
 
 
 def test_fixture_manifest_cannot_override_release_verification(source, tmp_path):
@@ -171,7 +219,7 @@ def test_pdf_lexical_snapshot_and_rebuild(source, tmp_path):
 
 @pytest.mark.parametrize("damage", ["sqlite", "row_map", "version", "missing"])
 def test_lexical_bundle_rejects_damage(source, tmp_path, damage):
-    from backend.lexical_index import build_pdf_lexical, digest, open_lexical
+    from backend.lexical_index import build_pdf_lexical, open_lexical
 
     target = tmp_path / "lexical"
     meta = build_pdf_lexical(source.parent, target)
@@ -274,7 +322,7 @@ def test_bad_passage_never_publishes(tmp_path, damage):
 def test_lexical_verification_checks_database_contents(source, tmp_path, damage):
     from contextlib import closing
 
-    from backend.lexical_index import build_pdf_lexical, digest, open_lexical
+    from backend.lexical_index import build_pdf_lexical, open_lexical
 
     target = tmp_path / "lexical"
     meta = build_pdf_lexical(source.parent, target)

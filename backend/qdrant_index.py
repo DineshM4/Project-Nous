@@ -14,9 +14,11 @@ from uuid import uuid4
 
 import numpy as np
 
+from ingestion.contracts import digest
+
 from .dense import WIDTH
 from .indexing import ROOT
-from .lexical_index import digest, open_lexical
+from .lexical_index import open_lexical
 
 
 URL = "http://127.0.0.1:6333"

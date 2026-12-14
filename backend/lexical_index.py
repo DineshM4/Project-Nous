@@ -1,6 +1,5 @@
-"""Version 2 immutable SQLite bundles for lexical search."""
+"""Immutable v2 search bundles with SQLite and optional aligned MiniLM rows."""
 
-import errno
 import hashlib
 import json
 import shutil
@@ -12,14 +11,10 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from ingestion.contracts import CorpusManifest, PaperLocation, RecordLocation, stable_json
+from ingestion.contracts import CorpusManifest, PaperLocation, RecordLocation, digest
 
 from . import dense
 from .indexing import FTS_INTEGRITY_CHECK, ROOT, checksum, write_database_rows
-
-
-def digest(value):
-    return hashlib.sha256(stable_json(value)).hexdigest()
 
 
 @dataclass
@@ -34,11 +29,17 @@ def _paper_metadata(papers):
                                     "reuse": p["public_reuse"]["note"]} for p in papers}
 
 
+def _approved_manifest(source):
+    manifest = CorpusManifest.model_validate_json((ROOT / "corpus/manifest.json").read_bytes())
+    if source["input_sha256"]["manifest.json"] != hashlib.sha256(manifest.snapshot_bytes()).hexdigest():
+        raise ValueError("paper snapshot differs from current permissions or attribution")
+    return manifest
+
+
 def _verify_approvals(source, documents, passages):
     """Reject a formerly valid release after a change in the approved selection or rights."""
-    manifest = CorpusManifest.model_validate_json((ROOT / "corpus/manifest.json").read_bytes())
-    if (source["input_sha256"]["manifest.json"] != hashlib.sha256(manifest.snapshot_bytes()).hexdigest()
-            or documents != _paper_metadata(manifest.model_dump(mode="json")["papers"])):
+    manifest = _approved_manifest(source)
+    if documents != _paper_metadata(manifest.model_dump(mode="json")["papers"]):
         raise ValueError("paper snapshot differs from current permissions or attribution")
     papers = {p.paper_version_id: p for p in manifest.papers}
     approved = {(key, b.block_id): b.content_sha256 for key, p in papers.items()
@@ -95,9 +96,8 @@ def _verify_rows(db, meta):
     return tuple(p["passage_id"] for p in passages), tuple(p["document_id"] for p in passages)
 
 
-@contextmanager
-def open_lexical(directory):
-    directory = Path(directory)
+def _read_artifacts(directory):
+    """Check the manifest and file contents before trusting a row mapping."""
     names = {p.name for p in directory.iterdir()}
     base = {"index.sqlite", "bundle.json"}
     if directory.is_symlink() or names not in (base, base | {"documents.npy"}):
@@ -119,6 +119,15 @@ def open_lexical(directory):
     identity = {k: v for k, v in meta.items() if k != "bundle_id"}
     if meta.get("bundle_id") != digest(identity) or checksum(path) != meta.get("sqlite_sha256"):
         raise ValueError("lexical bundle checksum mismatch")
+    matrix = dense.read_matrix(directory / "documents.npy", meta) if "dense" in meta else None
+    return meta, matrix
+
+
+@contextmanager
+def open_lexical(directory):
+    directory = Path(directory)
+    meta, matrix = _read_artifacts(directory)
+    path = directory / "index.sqlite"
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         ids, parents = _verify_rows(db, meta)
         # FTS5 checks its postings against the content table via a write command.
@@ -129,12 +138,14 @@ def open_lexical(directory):
                 check.execute(FTS_INTEGRITY_CHECK)
             except sqlite3.Error as exc:
                 raise ValueError("invalid lexical FTS5 index") from exc
-        rows = dense.read_rows(directory / "documents.npy", meta, ids, parents) if "dense" in meta else None
+        rows = None
+        if matrix is not None:
+            rows = dense.DenseRows(matrix, ids, {key: i for i, key in enumerate(ids)}, parents)
         yield LexicalIndex(db, meta, rows)
 
 
 def build_lexical(output, source, documents, passages):
-    """Publish only a verified, complete build. Matching retries reuse the winner."""
+    """Publish only a verified, complete build. Matching retries verify the existing output."""
     output = Path(output)
     passages = sorted(passages, key=lambda p: p["passage_id"])
     if not passages:
@@ -156,14 +167,12 @@ def build_lexical(output, source, documents, passages):
         "records_sha256": digest([documents, passages]),
     }
 
-    def existing():
+    if output.exists() or output.is_symlink():
         with open_lexical(output) as index:
             if index.dense is not None or any(index.manifest[key] != val for key, val in meta.items()):
                 raise ValueError("different corpus or configuration at output; choose a new directory")
             return index.manifest
 
-    if output.exists() or output.is_symlink():
-        return existing()
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "index"
@@ -172,23 +181,28 @@ def build_lexical(output, source, documents, passages):
         doc_rows = ((key, json.dumps(documents[key], sort_keys=True)) for key in sorted(documents))
         block_rows = ((i, p["passage_id"], p["document_id"], p["text"], json.dumps(p, sort_keys=True))
                       for i, p in enumerate(passages, 1))
-        write_database_rows(db_path, doc_rows, block_rows,
-                            {"manifest_sha256": digest(source), "blocks_sha256": meta["records_sha256"]})
+        corpus = {"manifest_sha256": digest(source), "blocks_sha256": meta["records_sha256"]}
+        with closing(sqlite3.connect(db_path)) as db, db:
+            write_database_rows(db, doc_rows, block_rows, corpus)
         meta["sqlite_sha256"] = checksum(db_path)
-        return _publish(stage, output, meta, existing)
+        return _publish(stage, output, meta)
 
 
-def _publish(stage, output, meta, reuse):
+def _publish(stage, output, meta):
     meta["bundle_id"] = digest(meta)
     (stage / "bundle.json").write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-    with open_lexical(stage):
-        pass
-    try:
-        stage.rename(output)
-    except OSError as exc:
-        if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-            raise
-        return reuse()
+    if "dense" in meta:
+        # add_dense inherited the verified source's SQLite checksum and row map.
+        # Check the copy and new matrix without scanning the same rows and postings twice.
+        stored, _ = _read_artifacts(stage)
+        if stored != meta:
+            raise ValueError("staged dense manifest changed")
+        if meta["source"]["dataset_id"] == "nous-approved-papers":
+            _approved_manifest(meta["source"])
+    else:
+        with open_lexical(stage):
+            pass
+    stage.rename(output)
     return meta
 
 
@@ -224,15 +238,13 @@ def add_dense(source, output):
         if index.dense is not None:
             raise ValueError("expected a lexical-only source")
 
-        def reuse():
+        if output.exists() or output.is_symlink():
             with open_lexical(output) as existing:
                 base = {k: v for k, v in existing.manifest.items() if k not in ("dense", "bundle_id")}
                 if existing.dense is None or digest(base) != index.manifest["bundle_id"]:
                     raise ValueError("different source or encoder at output")
                 return existing.manifest
 
-        if output.exists() or output.is_symlink():
-            return reuse()
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=output.parent) as tmp:
             stage = Path(tmp) / "dense"
@@ -253,4 +265,4 @@ def add_dense(source, output):
             meta["dense"] = {"encoder": dense.CONTRACT, "matrix_sha256": checksum(path),
                              "records_sha256": meta["records_sha256"], "row_map_sha256": meta["row_map_sha256"],
                              "truncated_documents": truncated}
-            return _publish(stage, output, meta, reuse)
+            return _publish(stage, output, meta)

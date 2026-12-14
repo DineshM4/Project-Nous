@@ -1,7 +1,6 @@
-"""Build an immutable index directory or verify it without a provider connection."""
+"""Shared SQLite storage, the fixed-query v1 index and the v1/v2 build and verify CLI."""
 
 import argparse
-import errno
 import hashlib
 import json
 import re
@@ -35,18 +34,12 @@ def lexical_query(text):
     return " OR ".join(f'"{term}"' for term in re.findall(r"[^\W_]+", text, re.UNICODE))
 
 
-def write_database(path, papers, blocks, corpus):
-    paper_rows = ((p["paper_version_id"], json.dumps(p)) for p in papers)
-    block_rows = ((i, b["block_id"], b["paper_version_id"], b["text"], json.dumps(b))
-                  for i, b in enumerate(blocks, 1))
-    write_database_rows(path, paper_rows, block_rows, corpus)
-
-
-def write_database_rows(path, paper_rows, block_rows, corpus):
-    """Write the shared passage store and verify its external-content FTS5 index."""
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute("PRAGMA foreign_keys=ON")
-        db.executescript("""
+def write_database_rows(db, paper_rows, block_rows, corpus):
+    """Populate SQLite and FTS5. Each builder checks postings before publication."""
+    db.execute("PRAGMA foreign_keys=ON")
+    # SQLite stores the DDL verbatim. Preserve its whitespace for reproducible bundle hashes.
+    db.executescript(
+        """
             CREATE TABLE papers (paper_version_id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
             CREATE TABLE blocks (
                 rowid INTEGER PRIMARY KEY, block_id TEXT UNIQUE NOT NULL,
@@ -55,15 +48,26 @@ def write_database_rows(path, paper_rows, block_rows, corpus):
             );
             CREATE INDEX paper_blocks ON blocks(paper_version_id, rowid);
             CREATE TABLE corpus (manifest_sha256 TEXT NOT NULL, blocks_sha256 TEXT NOT NULL);
-        """)
-        try:
-            db.execute("CREATE VIRTUAL TABLE blocks_fts USING fts5(text, content='blocks', content_rowid='rowid')")
-        except sqlite3.OperationalError as error:
-            raise ValueError("SQLite FTS5 is required to build the index") from error
-        db.execute("INSERT INTO corpus VALUES (?, ?)", (corpus["manifest_sha256"], corpus["blocks_sha256"]))
-        db.executemany("INSERT INTO papers VALUES (?, ?)", paper_rows)
-        db.executemany("INSERT INTO blocks VALUES (?, ?, ?, ?, ?)", block_rows)
-        db.execute("INSERT INTO blocks_fts(blocks_fts) VALUES ('rebuild')")
+        """
+    )
+    try:
+        db.execute("CREATE VIRTUAL TABLE blocks_fts USING fts5(text, content='blocks', content_rowid='rowid')")
+    except sqlite3.OperationalError as error:
+        raise ValueError("SQLite FTS5 is required to build the index") from error
+    db.execute("INSERT INTO corpus VALUES (?, ?)", (corpus["manifest_sha256"], corpus["blocks_sha256"]))
+    db.executemany("INSERT INTO papers VALUES (?, ?)", paper_rows)
+    db.executemany("INSERT INTO blocks VALUES (?, ?, ?, ?, ?)", block_rows)
+    db.execute("INSERT INTO blocks_fts(blocks_fts) VALUES ('rebuild')")
+
+
+# V1 comparisons use fixed questions and a separate query matrix.
+
+def write_database(path, papers, blocks, corpus):
+    paper_rows = ((p["paper_version_id"], json.dumps(p)) for p in papers)
+    block_rows = ((i, b["block_id"], b["paper_version_id"], b["text"], json.dumps(b))
+                  for i, b in enumerate(blocks, 1))
+    with closing(sqlite3.connect(path)) as db, db:
+        write_database_rows(db, paper_rows, block_rows, corpus)
         db.execute(FTS_INTEGRITY_CHECK)
 
 
@@ -134,13 +138,10 @@ def build_index(blocks_path, output, encoder, *, fixture_manifest=None):
         raise ValueError(f"Phase 1 bundle verification failed: {error}") from error
     report = json.loads(files["report.json"])
 
-    def verify_existing():
+    if output.exists() or output.is_symlink():
         with open_index(output, expected_encoder=encoder) as index:
             if any(index.metadata[key] != report[key] for key in ("manifest_sha256", "blocks_sha256")):
                 raise ValueError("existing output has a different corpus; choose a new directory")
-
-    if output.exists() or output.is_symlink():
-        verify_existing()
         return
     papers = json.loads(files["manifest.json"])["papers"]
     blocks = [json.loads(line) for line in files["blocks.jsonl"].splitlines()]
@@ -167,12 +168,7 @@ def build_index(blocks_path, output, encoder, *, fixture_manifest=None):
         (stage / "bundle.json").write_text(json.dumps(meta, indent=2) + "\n")
         with open_index(stage, expected_encoder=encoder):
             pass
-        try:
-            stage.rename(output)
-        except OSError as error:
-            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                raise
-            verify_existing()
+        stage.rename(output)
 
 
 def main():

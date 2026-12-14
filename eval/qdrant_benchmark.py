@@ -16,9 +16,10 @@ from fastapi.testclient import TestClient
 
 from backend import dense, qdrant_index as db
 from backend.indexing import checksum
-from backend.lexical_index import digest, open_lexical
+from backend.lexical_index import open_lexical
 from backend.search import create_app
 from eval.ir import Config, latency, run_identity, validate_inputs, write_json
+from ingestion.contracts import digest
 
 
 def measure(ids, variants, request, check, collection):

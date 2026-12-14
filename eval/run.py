@@ -1,7 +1,7 @@
 """Run retrieval or comparison benchmarks and retain evidence for independent review.
 
 Offline example with an existing three-paper synthetic comparison index:
-    python -m eval.run comparison --split fixture --bundle work/fixture-index --out work/check
+    python -m eval.run comparison --split fixture --bundle work/ui-fixture-index --out work/check
 
 For dev, --bundle defaults to work/phase2-release. --labels accepts a completed
 source worksheet; dev defaults to the versioned, provisional development labels.
@@ -266,7 +266,7 @@ def main(argv=None):
             "prompt_sha256": digest(comparison.INSTRUCTIONS), "schema_sha256": digest(comparison.generation_schema()),
             "scoring_sha256": indexing.checksum(Path(scoring.__file__)), "query_sha256": digest(QUERIES),
             "implementation_sha256": {str(path.relative_to(ROOT)): indexing.checksum(path) for path in (
-                Path(__file__).resolve(), cases.DATA / "score_context.py", ROOT / "backend/comparison.py",
+                Path(__file__).resolve(), cases.DATA / "cases.py", ROOT / "backend/comparison.py",
                 ROOT / "backend/retrieval.py", ROOT / "backend/context.py", ROOT / "backend/generation.py",
                 ROOT / "backend/evidence.py")},
             "sample_plan_sha256": indexing.checksum(args.sample_plan) if args.sample_plan else None,

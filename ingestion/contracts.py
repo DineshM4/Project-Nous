@@ -32,6 +32,10 @@ def stable_json(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
+def digest(value: object) -> str:
+    return sha256(stable_json(value)).hexdigest()
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

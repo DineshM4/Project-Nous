@@ -4,7 +4,11 @@ import json
 from collections import Counter
 
 from backend.embeddings import QUERIES
-from eval.score_context import matched
+
+
+def matched(groups, covered):
+    return {group for group, alternatives in groups.items()
+            if any(set(option) <= covered for option in alternatives)}
 
 
 def fraction(numerator, denominator):

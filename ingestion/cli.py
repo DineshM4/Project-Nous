@@ -138,13 +138,7 @@ def build_bundle(manifest_path: Path, output: Path, *, root: Path, release: bool
         for name, content in expected.items():
             (stage / name).write_bytes(content)
         check_files(stage, expected)
-
-        try:
-            stage.rename(output)
-        except OSError:
-            if not output.exists() and not output.is_symlink():
-                raise
-            check_existing_output(output, expected)
+        stage.rename(output)
     return expected
 
 

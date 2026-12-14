@@ -65,23 +65,35 @@ def validate_cases(split, manifest, paper_ids):
 
 def source_worksheet(side, split, corpus, rubric, suggestions=None):
     """Source annotations are independent of retrieval rankings and generation."""
-    if side == "final" and suggestions is not None:
-        raise ValueError("final review must start without development suggestions")
+    if suggestions is not None:
+        development = set(split["development"])
+        if (side != "development" or development.intersection(split["final"])
+                or set(suggestions["papers"]) != development):
+            raise ValueError("suggestions require exactly the development papers")
     papers = {paper.paper_version_id: paper for paper in corpus.papers}
     tasks = []
     for paper_id in split[side]:
         paper = papers[paper_id]
         if paper.pdf.pin is None:
             raise ValueError(f"{paper_id}: review requires a pinned source")
+        if suggestions is not None:
+            labels = suggestions["papers"][paper_id]
+            if set(labels) != set(QUERIES):
+                raise ValueError(f"{paper_id}: incomplete development task set")
+            ranges = suggestions["required_source_ranges"].get(paper_id, {})
+            if any(not 0 <= start < end for start, end in ranges.values()):
+                raise ValueError(f"{paper_id}: invalid source range")
         for dimension in split["dimension_ids"]:
             groups = {}
             if suggestions is not None:
-                ranges = suggestions["required_source_ranges"][paper_id]
-                for fact, alternatives in suggestions["papers"][paper_id][dimension].items():
-                    groups[fact] = [
-                        [{"page_block": ref, "range": ranges[ref]} for ref in option]
-                        for option in alternatives
-                    ]
+                try:
+                    for fact, alternatives in labels[dimension].items():
+                        groups[fact] = [
+                            [{"page_block": ref, "range": ranges[ref]} for ref in option]
+                            for option in alternatives
+                        ]
+                except KeyError as exc:
+                    raise ValueError(f"{paper_id}: missing source range for {dimension}") from exc
             tasks.append({
                 "paper_version_id": paper_id, "paper": paper.short_name,
                 "pdf_path": paper.pdf.path, "pdf_sha256": paper.pdf.pin.sha256,

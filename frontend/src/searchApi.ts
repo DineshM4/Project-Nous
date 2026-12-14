@@ -116,45 +116,53 @@ function validBranches(run: Run) {
 }
 
 function matches(run: Run, request: Run['config'], corpus: Bundle) {
-  const { config: c, context: ctx, results } = run
-  if (run.bundle_id !== corpus.bundle_id || run.dataset_id !== corpus.dataset_id ||
-      !corpus.modes.includes(c.mode) || c.mode !== request.mode || c.dense_backend !== request.dense_backend ||
-      c.rrf_constant !== request.rrf_constant || c.component_depth !== request.component_depth ||
-      !validBranches(run) || c.bundle_id !== request.bundle_id || c.query !== request.query || c.k !== request.k ||
-      JSON.stringify(c.document_ids) !== JSON.stringify(request.document_ids) ||
-      c.context_bytes !== request.context_bytes || ctx.cap_bytes !== c.context_bytes ||
-      results.length > c.k || ctx.decisions.length !== results.length ||
-      ctx.used_bytes > ctx.cap_bytes || new TextEncoder().encode(ctx.serialized).length !== ctx.used_bytes) return false
+  const { config } = run
+  // The request selects an alias. The response must also match the catalog's snapshot digest.
+  if (config.bundle_id !== request.bundle_id || run.bundle_id !== corpus.bundle_id ||
+      run.dataset_id !== corpus.dataset_id || !corpus.modes.includes(config.mode)) return false
+  if (config.query !== request.query || config.k !== request.k || config.context_bytes !== request.context_bytes ||
+      JSON.stringify(config.document_ids) !== JSON.stringify(request.document_ids)) return false
+  if (config.mode !== request.mode || config.dense_backend !== request.dense_backend ||
+      config.rrf_constant !== request.rrf_constant || config.component_depth !== request.component_depth) return false
+  return validBranches(run) && validContext(run, corpus)
+}
 
-  // Couple each decision to the exact hit before presenting it as evidence.
+function validContext(run: Run, corpus: Bundle) {
+  const { config, context, results } = run
   const encoder = new TextEncoder()
+  if (results.length > config.k || context.decisions.length !== results.length ||
+      context.cap_bytes !== config.context_bytes || context.used_bytes > context.cap_bytes ||
+      encoder.encode(context.serialized).length !== context.used_bytes) return false
+
+  // Replay the compact JSON envelope, including the trial sizes of omitted passages.
   let used = '{"blocks":[]}'.length
   const blocks: { id: string; span: [number, number]; text: string }[] = []
   const seen = new Set<string>()
-  for (const [i, h] of results.entries()) {
-    const d = ctx.decisions[i]
-    if (h.rank !== i + 1 || d.rank !== h.rank || d.passage_id !== h.passage_id ||
-        h.dataset_id !== run.dataset_id || (c.document_ids && !c.document_ids.includes(h.document_id)) ||
-        !validSource(h, corpus) || d.bytes_before !== used ||
-        (d.decision === 'duplicate') !== seen.has(h.passage_id)) return false
-    if (d.decision === 'duplicate') {
-      if (d.span || d.trial_bytes !== null) return false
+  for (const [i, hit] of results.entries()) {
+    const step = context.decisions[i]
+    if (hit.rank !== i + 1 || step.rank !== hit.rank || step.passage_id !== hit.passage_id ||
+        hit.dataset_id !== run.dataset_id || (config.document_ids && !config.document_ids.includes(hit.document_id)) ||
+        !validSource(hit, corpus) || step.bytes_before !== used ||
+        (step.decision === 'duplicate') !== seen.has(hit.passage_id)) return false
+    if (step.decision === 'duplicate') {
+      if (step.span || step.trial_bytes !== null) return false
       continue
     }
-    seen.add(h.passage_id)
-    const span: [number, number] = [0, Array.from(h.text).length]
-    const block = { id: h.passage_id, span, text: h.text }
+    seen.add(hit.passage_id)
+    // Server spans count Unicode code points. The byte budget counts the serialized UTF-8 text.
+    const span: [number, number] = [0, Array.from(hit.text).length]
+    const block = { id: hit.passage_id, span, text: hit.text }
     const trial = used + encoder.encode(JSON.stringify(block)).length + (blocks.length ? 1 : 0)
-    if (d.trial_bytes !== trial) return false
-    if (trial <= ctx.cap_bytes) {
-      if (d.decision !== 'supplied' || d.span?.[0] !== 0 || d.span[1] !== span[1] ||
-          ctx.supplied_ids[blocks.length] !== h.passage_id) return false
+    if (step.trial_bytes !== trial) return false
+    if (trial <= context.cap_bytes) {
+      if (step.decision !== 'supplied' || step.span?.[0] !== 0 || step.span[1] !== span[1] ||
+          context.supplied_ids[blocks.length] !== hit.passage_id) return false
       blocks.push(block)
       used = trial
-    } else if (d.decision !== 'over_budget' || d.span) return false
+    } else if (step.decision !== 'over_budget' || step.span) return false
   }
-  return used === ctx.used_bytes && blocks.length === ctx.supplied_ids.length &&
-    JSON.stringify({ blocks }) === ctx.serialized
+  return used === context.used_bytes && blocks.length === context.supplied_ids.length &&
+    JSON.stringify({ blocks }) === context.serialized
 }
 
 export async function search(corpus: Bundle, request: Run['config'], signal: AbortSignal) {

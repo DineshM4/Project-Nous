@@ -1,4 +1,4 @@
-"""Offline encoders and the fixed query contract used by the index loader."""
+"""Fixed v1 questions and encoders for fixture and Gemini comparisons."""
 
 import getpass
 import hashlib

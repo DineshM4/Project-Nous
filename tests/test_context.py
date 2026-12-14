@@ -4,7 +4,6 @@ import pytest
 
 from backend import context
 from backend.embeddings import QUERIES
-from eval.score_context import evaluate, matched
 
 
 @pytest.fixture
@@ -69,35 +68,6 @@ def test_empty_paper_and_total_request_limits(ranked):
 def test_invalid_comparisons(papers):
     with pytest.raises(ValueError, match="distinct"):
         context.assemble(None, papers)
-
-
-def test_requirement_groups_and_holdout_guard():
-    groups = {"joined": [["a", "b"]], "equivalents": [["b"], ["c"]]}
-    assert matched(groups, {"a", "c"}) == {"equivalents"}
-    assert matched(groups, {"a", "b", "c"}) == set(groups)
-    with pytest.raises(ValueError, match="development"):
-        evaluate(None, {"papers": {"held-out": {}}}, {"development": ["dev"], "final": ["held-out"]})
-
-
-@pytest.mark.parametrize("groups", [{}, {"g": []}, {"g": [[]]}, {"g": [["missing"]]}])
-def test_incomplete_labels_cannot_count_as_hits_or_misses(groups):
-    from types import SimpleNamespace
-
-    labels = {"blocks_sha256": "dev", "papers": {"A": dict.fromkeys(QUERIES, groups)},
-              "required_source_ranges": {"A": {}}}
-    index = SimpleNamespace(metadata={"blocks_sha256": "dev"})
-    with pytest.raises(ValueError, match="evidence group"):
-        evaluate(index, labels, {"development": ["A"], "final": []})
-
-
-def test_supplied_tearag_second_stage_passage_satisfies_training_group():
-    from pathlib import Path
-
-    labels = json.loads((Path(__file__).resolve().parents[1] / "eval/development_evidence.json").read_bytes())
-    paper = "2511.05385v2"
-    groups = labels["papers"][paper]["training_requirements"]
-    assert labels["required_source_ranges"][paper]["13:10"] == [0, 972]
-    assert matched(groups, {"13:10"}) == {"SFT followed by process preference optimization"}
 
 
 def test_search_budget_counts_exact_utf8_envelope_and_full_spans():

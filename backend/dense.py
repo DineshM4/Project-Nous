@@ -8,6 +8,8 @@ from threading import Lock
 
 import numpy as np
 
+from ingestion.contracts import digest
+
 from .indexing import checksum
 
 
@@ -34,8 +36,6 @@ class EncoderUnavailable(RuntimeError):
 
 def snapshot():
     from huggingface_hub import snapshot_download
-
-    from .lexical_index import digest
 
     directory = Path(snapshot_download(MODEL, revision=REVISION, local_files_only=True))
     if digest({name: checksum(directory / name) for name in FILES}) != CONTRACT["snapshot_sha256"]:
@@ -103,12 +103,13 @@ class DenseRows:
         return sorted(zip(ids, scores.tolist(), strict=True), key=lambda h: (-h[1], h[0]))[:limit]
 
 
-def read_rows(path, meta, ids, parents):
+def read_matrix(path, meta):
+    count = meta["passage_count"]
     info = meta["dense"]
     if (not isinstance(info, dict) or type(info.get("truncated_documents")) is not int
             or info["encoder"] != CONTRACT or info["records_sha256"] != meta["records_sha256"]
             or info["row_map_sha256"] != meta["row_map_sha256"]
-            or not 0 <= info["truncated_documents"] <= len(ids)):
+            or not 0 <= info["truncated_documents"] <= count):
         raise ValueError("incompatible dense encoder or document fingerprint")
     if checksum(path) != info["matrix_sha256"]:
         raise ValueError("dense matrix checksum mismatch")
@@ -116,6 +117,6 @@ def read_rows(path, meta, ids, parents):
         matrix = np.load(path, allow_pickle=False)
     except EOFError as exc:
         raise ValueError("incomplete dense matrix") from exc
-    check_vectors(matrix, len(ids))
+    check_vectors(matrix, count)
     matrix.setflags(write=False)
-    return DenseRows(matrix, ids, {key: i for i, key in enumerate(ids)}, parents)
+    return matrix

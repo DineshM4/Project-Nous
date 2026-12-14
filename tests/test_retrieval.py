@@ -7,6 +7,7 @@ import pytest
 from backend import retrieval
 from backend.embeddings import QUERIES
 from backend.indexing import Index, write_database
+from ingestion.contracts import digest
 
 
 @pytest.fixture
@@ -56,7 +57,8 @@ def test_filter_before_truncation_and_exact_rank(index, mode, expected):
 def test_fusion_union_overlap_and_exact_ties():
     lexical = [("z", 99), ("a", 45), ("l", 10)]
     dense = [("a", 0.9), ("z", 0.8), ("d", 0.7)]
-    hits = retrieval._fuse(lexical, dense)
+    hits, contributions = retrieval._fuse(lexical, dense)
+    assert contributions == {1: 1 / 61, 2: 1 / 62, 3: 1 / 63}
     assert [h.block_id for h in hits] == ["a", "z", "d", "l"]
     assert [h.score for h in hits] == pytest.approx([1/61 + 1/62] * 2 + [1/63] * 2)
 
@@ -72,8 +74,8 @@ def test_dense_only_candidates_and_literal_fts_input(index):
     assert not retrieval.retrieve(index, "C", "retrieval_timing", "lexical")
     hit, = retrieval.retrieve(index, "C", "retrieval_timing", "hybrid")
     assert hit.lexical_rank is None and hit.dense_rank == 1
-    assert retrieval._lexical(index, "A", '""*:!', 5) == []
-    assert [k for k, _ in retrieval._lexical(index, "A", 'training") OR *', 5)] == ["a1", "a2"]
+    assert retrieval.lexical_hits(index.db, '""*:!', 5, ["A"]) == []
+    assert [k for k, _ in retrieval.lexical_hits(index.db, 'training") OR *', 5, ["A"])] == ["a1", "a2"]
 
 
 @pytest.mark.parametrize(("paper", "dimension", "mode", "k"), [
@@ -252,6 +254,42 @@ def vector_index(tmp_path, monkeypatch):
     return base, output, calls
 
 
+@pytest.mark.parametrize("fault", ["copy", "manifest", "matrix", "missing"])
+def test_dense_build_rechecks_staged_files_before_publication(vector_index, tmp_path, monkeypatch, fault):
+    import json
+    from pathlib import Path
+
+    from backend.lexical_index import add_dense, open_lexical
+
+    base, _, _ = vector_index
+    output = tmp_path / "new"
+    write = Path.write_text
+
+    def damage_after_hashing(path, text, **kwargs):
+        if path.name == "bundle.json":
+            matrix = path.parent / "documents.npy"
+            if fault == "copy":
+                (path.parent / "index.sqlite").write_bytes(b"truncated")
+            elif fault == "manifest":
+                meta = json.loads(text)
+                del meta["bundle_id"]
+                meta["dense"]["truncated_documents"] = 1
+                meta["bundle_id"] = digest(meta)
+                text = json.dumps(meta)
+            elif fault == "matrix":
+                matrix.write_bytes(b"corrupt")
+            else:
+                matrix.unlink()
+        return write(path, text, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", damage_after_hashing)
+    with pytest.raises(ValueError, match="checksum|manifest changed|incomplete dense"):
+        add_dense(base, output)
+    assert not output.exists()
+    with open_lexical(base) as source:
+        assert source.dense is None
+
+
 def test_exact_filtered_and_hybrid_search(vector_index):
     from backend.lexical_index import open_lexical
 
@@ -269,6 +307,7 @@ def test_exact_filtered_and_hybrid_search(vector_index):
                                     document_ids=["b"], rrf_constant=3)
         assert filtered["results"][0]["passage_id"] == "b"
         assert filtered["results"][0]["score"] == .5
+        assert all(branch[0]["contribution"] == .25 for branch in filtered["branches"].values())
         assert all(branch[0]["passage_id"] == "b" for branch in filtered["branches"].values())
         tied = retrieval.search(index, "pebble", mode="hybrid", top_k=1, component_depth=1)
         assert [b[0]["passage_id"] for b in tied["branches"].values()] == ["a", "c"]
@@ -277,11 +316,15 @@ def test_exact_filtered_and_hybrid_search(vector_index):
         deep = retrieval.search(index, "pebble", mode="hybrid", top_k=1, component_depth=2)
         assert deep["results"][0]["score"] == 1 / 61 + 1 / 62
         assert len(deep["branches"]["dense"]) == 2
+        for branch in deep["branches"].values():
+            assert [hit["contribution"] for hit in branch] == [1 / 61, 1 / 62]
         assert calls == [(True, ["pebble"])] * 4
         only = retrieval.search(index, "absent", mode="hybrid")
         assert not only["branches"]["lexical"] and only["results"][0]["score"] == 1 / 61
-        for options in ({"component_depth": 9}, {"component_depth": 101}, {"rrf_constant": 0},
-                        {"rrf_constant": True}, {"dense_backend": "unsupported"}):
+        with pytest.raises(ValueError, match="incompatible dense backend"):
+            retrieval.search(index, "pebble", mode="lexical", dense_backend="numpy")
+        for options in ({"component_depth": True}, {"component_depth": 9}, {"component_depth": 101},
+                        {"rrf_constant": 0}, {"rrf_constant": True}, {"dense_backend": "unsupported"}):
             with pytest.raises(ValueError):
                 retrieval.search(index, "pebble", mode="hybrid", **options)
 
@@ -290,7 +333,7 @@ def test_exact_filtered_and_hybrid_search(vector_index):
 def test_invalid_dense_snapshot_never_reused(vector_index, fault):
     import json
     from backend.indexing import checksum
-    from backend.lexical_index import add_dense, digest, open_lexical
+    from backend.lexical_index import add_dense, open_lexical
 
     base, output, calls = vector_index
     path = output / "documents.npy"
@@ -331,7 +374,7 @@ def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch
     with TestClient(create_app({"vector": output, "text": base})) as client:
         catalog = {b["alias"]: b["modes"] for b in client.get("/search/catalog").json()}
         assert catalog == {"vector": ["lexical", "dense", "hybrid"], "text": ["lexical"]}
-        monkeypatch.setattr(dense, "read_rows", lambda *_: pytest.fail("reopened matrix"))
+        monkeypatch.setattr(dense, "read_matrix", lambda *_: pytest.fail("reopened matrix"))
         body = {"query": "pebble", "bundle_id": "vector"}
         assert client.post("/search", json=body).status_code == 200
         assert not calls

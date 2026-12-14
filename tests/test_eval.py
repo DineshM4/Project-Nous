@@ -5,7 +5,7 @@ from collections import Counter
 
 import pytest
 
-from eval import cases
+from eval import cases, run, scoring
 
 
 def read(name):
@@ -146,3 +146,61 @@ def test_reviewed_worksheet_cannot_silently_change_denominators(mutation, messag
         sheet["tasks"].pop()
     with pytest.raises(ValueError, match=message):
         reviewed_tasks(sheet, papers, rubric)
+
+
+def test_requirement_groups_need_a_complete_alternative():
+    groups = {"joined": [["a", "b"]], "equivalents": [["b"], ["c"]]}
+    assert scoring.matched(groups, {"a", "c"}) == {"equivalents"}
+    assert scoring.matched(groups, {"a", "b", "c"}) == set(groups)
+
+
+def test_supplied_tearag_second_stage_passage_satisfies_training_group():
+    labels = read("development_evidence.json")
+    paper = "2511.05385v2"
+    groups = labels["papers"][paper]["training_requirements"]
+    assert labels["required_source_ranges"][paper]["13:10"] == [0, 972]
+    assert scoring.matched(groups, {"13:10"}) == {"SFT followed by process preference optimization"}
+
+
+@pytest.mark.parametrize("damage, message", [
+    ("held-out", "development papers"),
+    ("dimension", "incomplete development task set"),
+    ("groups", "expected evidence groups"),
+    ("alternatives", "missing evidence group alternatives"),
+    ("option", "empty evidence alternative"),
+    ("range", "missing source range"),
+    ("invalid", "invalid source range"),
+    ("corpus", "different release"),
+])
+def test_development_scoring_rejects_invalid_labels(monkeypatch, damage, message):
+    from types import SimpleNamespace
+
+    labels = read("development_evidence.json")
+    index = SimpleNamespace(metadata={"blocks_sha256": labels["blocks_sha256"]})
+    paper = next(iter(labels["papers"]))
+    tasks = labels["papers"][paper]
+    if damage == "held-out":
+        labels["papers"][read("retrieval_split.json")["final"][0]] = tasks
+    elif damage == "dimension":
+        del tasks["retrieval_timing"]
+    elif damage == "groups":
+        tasks["retrieval_timing"] = {}
+    elif damage == "alternatives":
+        tasks["retrieval_timing"] = {"g": []}
+    elif damage == "option":
+        tasks["retrieval_timing"] = {"g": [[]]}
+    elif damage == "range":
+        tasks["retrieval_timing"] = {"g": [["missing"]]}
+    elif damage == "invalid":
+        labels["required_source_ranges"][paper]["4:16"] = [4, 4]
+    else:
+        labels["blocks_sha256"] = "wrong"
+
+    def read_inputs(path):
+        if path.name == "development_evidence.json":
+            return labels
+        return json.loads(path.read_bytes())
+
+    monkeypatch.setattr(run, "read", read_inputs)
+    with pytest.raises(ValueError, match=message):
+        run.dataset(SimpleNamespace(split="dev", labels=None), index)

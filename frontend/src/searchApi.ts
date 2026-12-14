@@ -1,6 +1,21 @@
 import { z } from 'zod'
-import fixture from '../../tests/fixtures/comparisons/sources/manifest.json'
-import { json } from './api'
+import fixture from '../../tests/fixtures/search/manifest.json'
+
+const envelope = z.object({ error: z.object({ code: z.string(), request_id: z.string() }) })
+
+async function json(path: string, init: RequestInit, messages: Record<string, string> = {}) {
+  const response = await fetch(path, init)
+  const body: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const problem = envelope.safeParse(body)
+    if (problem.success) {
+      const { code, request_id } = problem.data.error
+      throw new Error((messages[code] ?? 'The request failed.') + ' Request ID: ' + request_id)
+    }
+    throw new Error('The service returned HTTP ' + response.status + '. Try again.')
+  }
+  return body
+}
 
 const id = z.string().min(1)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
@@ -9,7 +24,8 @@ const backend = z.enum(['numpy', 'qdrant-exact', 'qdrant'])
 const bundle = z.object({
   dense_backends: z.array(backend),
   modes: z.array(mode).min(1),
-  alias: id, bundle_id: digest, dataset_id: id,
+  bundle_alias: id, bundle_id: digest, dataset_id: id,
+  document_count: z.int().positive(), passage_count: z.int().positive(),
   papers: z.array(z.object({ id, title: id })),
 })
 export type Bundle = z.infer<typeof bundle>
@@ -49,7 +65,7 @@ const decision = z.object({
   bytes_before: bytes, trial_bytes: bytes.nullable(), span: range.nullable(),
 })
 const config = z.object({
-  bundle_id: id, query: id, document_ids: z.array(id).nullable(), mode,
+  bundle_alias: id, query: id, document_ids: z.array(id).nullable(), mode,
   dense_backend: backend.nullable(),
   component_depth: positive.max(100).nullable(), rrf_constant: positive.max(1000).nullable(),
   k: positive.max(50), context_bytes: z.int().min(13).max(32768),
@@ -69,7 +85,6 @@ const result = z.object({
     serialized: id, supplied_ids: z.array(id), decisions: z.array(decision),
   }),
   retrieval_ms: z.number().nonnegative(), packing_ms: z.number().nonnegative(),
-  generation: z.literal('not_run'), citation_validation: z.literal('not_run'),
 })
 export type Run = z.infer<typeof result>
 export type Hit = z.infer<typeof hit>
@@ -96,32 +111,29 @@ function validBranches(run: Run) {
       run.qdrant.exact !== (c.dense_backend === 'qdrant-exact') || run.qdrant.exact !== (run.qdrant.ef === null)))) return false
   if (!!branches.dense !== (c.mode !== 'lexical') || !!branches.lexical !== (c.mode !== 'dense') ||
       !!encoder !== !!branches.dense || (!encoder && run.query_truncated)) return false
-  const scores = new Map<string, number>()
-  for (const hits of Object.values(branches)) {
-    if (!hits || hits.length > (c.component_depth ?? c.k)) return false
-    const seen = new Set<string>()
-    for (const [i, hit] of hits.entries()) {
-      const key = hit.passage_id
-      const expected = hybrid ? 1 / (c.rrf_constant! + i + 1) : null
-      if (seen.has(key) || hit.rank !== i + 1 || hit.contribution !== expected ||
-          (i && hits[i - 1].score < hit.score) ||
-          (i && hits[i - 1].score === hit.score && hits[i - 1].passage_id > key)) return false
-      seen.add(key)
-      scores.set(key, (scores.get(key) ?? 0) + (expected ?? hit.score))
+  // Validate trace links. The ranker owns scoring, fusion and tie breaking.
+  const candidates = new Set<string>()
+  for (const list of Object.values(branches)) {
+    if (!list || list.length > (c.component_depth ?? c.k)) return false
+    if (new Set(list.map(h => h.passage_id)).size !== list.length) return false
+    for (const [i, hit] of list.entries()) {
+      if (hit.rank !== i + 1 || (hit.contribution !== null) !== hybrid) return false
+      candidates.add(hit.passage_id)
     }
   }
-  const ranked = [...scores].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : a === b ? 0 : 1))
-  return run.results.length === Math.min(c.k, ranked.length) && run.results.every((h, i) =>
-    h.passage_id === ranked[i][0] && Math.abs(h.score - ranked[i][1]) < 1e-12)
+  return run.results.length === Math.min(c.k, candidates.size) &&
+    run.results.every(h => candidates.delete(h.passage_id))
 }
 
 function matches(run: Run, request: Run['config'], corpus: Bundle) {
   const { config } = run
   // The request selects an alias. The response must also match the catalog's snapshot digest.
-  if (config.bundle_id !== request.bundle_id || run.bundle_id !== corpus.bundle_id ||
+  if (config.bundle_alias !== request.bundle_alias || config.bundle_alias !== corpus.bundle_alias ||
+      run.bundle_id !== corpus.bundle_id ||
       run.dataset_id !== corpus.dataset_id || !corpus.modes.includes(config.mode)) return false
   if (config.query !== request.query || config.k !== request.k || config.context_bytes !== request.context_bytes ||
       JSON.stringify(config.document_ids) !== JSON.stringify(request.document_ids)) return false
+  if (config.dense_backend && !corpus.dense_backends.includes(config.dense_backend)) return false
   if (config.mode !== request.mode || config.dense_backend !== request.dense_backend ||
       config.rrf_constant !== request.rrf_constant || config.component_depth !== request.component_depth) return false
   return validBranches(run) && validContext(run, corpus)

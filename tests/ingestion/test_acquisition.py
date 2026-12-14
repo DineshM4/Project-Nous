@@ -10,7 +10,7 @@ import pytest
 
 from ingestion import ingest_papers
 from ingestion.contracts import CorpusManifest
-from ingestion.ingest_papers import AcquisitionError, acquire_manifest
+from ingestion.ingest_papers import AcquisitionError, acquire_papers
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/corpus"
@@ -24,7 +24,7 @@ def source(tmp_path):
     data["kind"] = "arxiv"
     paper = data["papers"][0]
     paper["paper_version_id"] = REVISION
-    paper["pdf"] = {"path": f"raw/{REVISION}.pdf", "versioned_url": URL, "pin": None}
+    paper["pdf"] = {"path": f"raw/{REVISION}.pdf", "versioned_url": URL, "pin": paper["pdf"]["pin"]}
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps(data))
     return manifest, tmp_path / paper["pdf"]["path"]
@@ -55,63 +55,26 @@ def forbid_network(monkeypatch):
 
 def run(source, **options):
     manifest, _ = source
-    return acquire_manifest(manifest, root=manifest.parent, **options)
-
-
-def test_first_download_pins_and_offline_verifies(source, monkeypatch):
-    manifest, pdf_path = source
-    pdf_bytes = (FIXTURE / "synthetic.pdf").read_bytes()
-    mock_response(monkeypatch, pdf_bytes, headers=(
-        ("Content-Length", str(len(pdf_bytes))),
-        ("Content-Disposition", f'inline; filename="{REVISION}.pdf"'),
-    ))
-    (first,) = run(source, record_pins=True)
-    assert first.status == "downloaded"
-    assert pdf_path.read_bytes() == pdf_bytes
-    assert list(pdf_path.parent.iterdir()) == [pdf_path]
-    original = manifest.read_bytes()
-    (paper,) = CorpusManifest.model_validate_json(original).papers
-    assert paper.pdf.pin == first.pin
-    assert first.pin.page_count == 2
-
-    forbid_network(monkeypatch)
-    (cached,) = run(source, offline=True)
-    assert cached.status == "cached"
-    assert cached.pin == first.pin
-    assert manifest.read_bytes() == original
-
-
-def test_unpinned_inputs_require_explicit_recording(source, monkeypatch):
-    forbid_network(monkeypatch)
-    with pytest.raises(AcquisitionError, match="unrecorded PDF pins"):
-        run(source)
-
-
-def pin_fixture(source):
-    manifest, _ = source
-    data = json.loads(manifest.read_bytes())
-    fixture = json.loads((FIXTURE / "manifest.json").read_bytes())
-    data["papers"][0]["pdf"]["pin"] = fixture["papers"][0]["pdf"]["pin"]
-    manifest.write_text(json.dumps(data))
+    pinned = CorpusManifest.model_validate_json(manifest.read_bytes())
+    return acquire_papers(pinned, manifest.parent, **options)
 
 
 def test_missing_pinned_pdf_can_be_restored(source, monkeypatch):
     manifest, pdf_path = source
-    pin_fixture(source)
     original = manifest.read_bytes()
     with pytest.raises(AcquisitionError, match="missing cached PDF"):
         run(source, offline=True)
     body = (FIXTURE / "synthetic.pdf").read_bytes()
     mock_response(monkeypatch, body)
-    (restored,) = run(source)
-    assert restored.status == "downloaded"
+    assert run(source) == {REVISION: "downloaded"}
+    forbid_network(monkeypatch)
+    assert run(source, offline=True) == {REVISION: "cached"}
     assert pdf_path.read_bytes() == body
     assert manifest.read_bytes() == original
 
 
 def test_corrupt_cache_is_not_overwritten(source, monkeypatch):
     _, pdf_path = source
-    pin_fixture(source)
     pdf_path.parent.mkdir()
     pdf_path.write_bytes(b"truncated")
     forbid_network(monkeypatch)
@@ -142,7 +105,7 @@ def test_failed_download_keeps_manifest_and_cleans_temporary_files(source, monke
     mock_response(monkeypatch, body, **options)
 
     with pytest.raises(AcquisitionError):
-        run(source, record_pins=True)
+        run(source)
     assert manifest.read_bytes() == original
     assert not list(pdf_path.parent.iterdir())
 
@@ -156,7 +119,7 @@ def test_http_error_keeps_manifest_and_cleans_temporary_files(source, monkeypatc
 
     monkeypatch.setattr(ingest_papers, "build_opener", lambda *handlers: SimpleNamespace(open=not_found))
     with pytest.raises(AcquisitionError, match="HTTP 404"):
-        run(source, record_pins=True)
+        run(source)
     assert manifest.read_bytes() == original
     assert not list(pdf_path.parent.iterdir())
 
@@ -165,35 +128,27 @@ def test_http_error_keeps_manifest_and_cleans_temporary_files(source, monkeypatc
     ("", "no extractable text"),
     ("arXiv:2512.19134v1 [cs.CL]", "watermark gives a different revision"),
 ])
-def test_invalid_pdf_contents_are_not_pinned(source, monkeypatch, text, error):
+def test_invalid_pdf_contents_are_not_cached(source, monkeypatch, text, error):
     _, pdf_path = source
     with pymupdf.open() as doc:
         page = doc.new_page()
         if text:
             page.insert_text((72, 72), text)
         body = doc.tobytes()
+    from hashlib import sha256
+
+    manifest, _ = source
+    data = json.loads(manifest.read_bytes())
+    data["papers"][0]["pdf"]["pin"].update(sha256=sha256(body).hexdigest(), size_bytes=len(body), page_count=1)
+    manifest.write_text(json.dumps(data))
     mock_response(monkeypatch, body)
     with pytest.raises(AcquisitionError, match=error):
-        run(source, record_pins=True)
+        run(source)
     assert not list(pdf_path.parent.iterdir())
-
-
-def test_unpinned_existing_bytes_must_match_the_download(source, monkeypatch):
-    manifest, pdf_path = source
-    original = manifest.read_bytes()
-    pdf_path.parent.mkdir()
-    pdf_path.write_bytes(b"unverified bytes already on disk")
-    mock_response(monkeypatch, (FIXTURE / "synthetic.pdf").read_bytes())
-    with pytest.raises(AcquisitionError, match="checksum mismatch"):
-        run(source, record_pins=True)
-    assert pdf_path.read_bytes() == b"unverified bytes already on disk"
-    assert manifest.read_bytes() == original
-    assert list(pdf_path.parent.iterdir()) == [pdf_path]
 
 
 def test_remote_checksum_drift_leaves_no_cache_file(source, monkeypatch):
     manifest, pdf_path = source
-    pin_fixture(source)
     original = manifest.read_bytes()
     mock_response(monkeypatch, (FIXTURE / "synthetic.pdf").read_bytes() + b"\n")
     with pytest.raises(AcquisitionError, match="checksum mismatch"):
@@ -202,7 +157,7 @@ def test_remote_checksum_drift_leaves_no_cache_file(source, monkeypatch):
     assert not list(pdf_path.parent.iterdir())
 
 
-def test_retry_can_pin_downloads_from_a_partially_failed_run(source, monkeypatch):
+def test_retry_reuses_only_verified_downloads(source, monkeypatch):
     manifest, first_pdf = source
     data = json.loads(manifest.read_bytes())
     second_revision = "2607.04008v1"
@@ -213,7 +168,7 @@ def test_retry_can_pin_downloads_from_a_partially_failed_run(source, monkeypatch
         "pdf": {
             "path": f"raw/{second_pdf.name}",
             "versioned_url": f"https://arxiv.org/pdf/{second_revision}",
-            "pin": None,
+            "pin": data["papers"][0]["pdf"]["pin"],
         },
     })
     manifest.write_text(json.dumps(data))
@@ -225,11 +180,12 @@ def test_retry_can_pin_downloads_from_a_partially_failed_run(source, monkeypatch
     )
 
     with pytest.raises(AcquisitionError, match=second_revision):
-        run(source, record_pins=True)
+        run(source)
     assert manifest.read_bytes() == original
     assert first_pdf.read_bytes() == body
     assert not second_pdf.exists()
 
     downloads[second_revision] = body
-    assert [result.status for result in run(source, record_pins=True)] == ["cached", "downloaded"]
-    assert [result.status for result in run(source, offline=True)] == ["cached", "cached"]
+    assert run(source) == {REVISION: "cached", second_revision: "downloaded"}
+    assert run(source, offline=True) == {REVISION: "cached", second_revision: "cached"}
+    assert manifest.read_bytes() == original

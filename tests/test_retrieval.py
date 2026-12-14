@@ -1,57 +1,27 @@
-import sqlite3
-from contextlib import closing
-
 import numpy as np
 import pytest
 
-from backend import retrieval
-from backend.embeddings import QUERIES
-from backend.indexing import Index, write_database
+from backend import cli, retrieval
+from backend.app import create_app
 from ingestion.contracts import digest
 
 
-@pytest.fixture
-def index(tmp_path):
-    # Strong distractors from paper B fill even the hybrid component depth.
-    examples = [(f"b{i:02}", "B", QUERIES["retrieval_timing"], 1.0) for i in range(12)]
-    examples += [
-        ("a2", "A", "training methodology", 0.5),
-        ("a1", "A", "training methodology", -0.5),
-        ("a3", "A", "clock", 0.8),
-        ("a4", "A", "clock", 0.2),
-        ("c1", "C", "clock", -1.0),
-    ]
-    records = [{"block_id": key, "paper_version_id": paper, "text": text,
-                "locator": {"kind": "pdf_page", "value": 1}}
-               for key, paper, text, _ in examples]
-    papers = [{"paper_version_id": key} for key in ("A", "B", "C", "empty")]
-    path = tmp_path / "fixture.sqlite"
-    write_database(path, papers, records, {"manifest_sha256": "fixture", "blocks_sha256": "fixture"})
-    values = np.array([cosine for *_, cosine in examples], dtype=np.float32)
-    documents = np.column_stack((values, np.sqrt(1 - values**2)))
-    queries = {key: np.array([1, 0], dtype=np.float32) for key in QUERIES}
-    with closing(sqlite3.connect(path)) as db:
-        yield Index(db, documents, queries, tuple(r["block_id"] for r in records), {})
+def test_search_does_not_require_pdf_parser(lexical_bundle):
+    import json
+    import subprocess
+    import sys
 
-
-@pytest.mark.parametrize(("mode", "expected"), [
-    ("lexical", ["a1", "a2"]), ("dense", ["a3", "a2", "a4", "a1"]), ("hybrid", ["a2", "a1", "a3", "a4"]),
-])
-def test_filter_before_truncation_and_exact_rank(index, mode, expected):
-    trace = retrieval.inspect(index, "A", "retrieval_timing", mode, 5)
-    hits = trace["candidates"]
-    assert [hit["block_id"] for hit in hits] == expected
-    assert [hit["rank"] for hit in hits] == list(range(1, len(hits) + 1))
-    assert all(hit["evidence"]["paper_version_id"] == "A" for hit in hits)
-    assert trace["mode"] == mode
-    assert trace["dimension_id"] == "retrieval_timing"
-    assert retrieval.retrieve(index, "A", "retrieval_timing", mode, 1)[0].block_id == expected[0]
-    if mode == "hybrid":
-        assert (hits[0]["lexical_rank"], hits[0]["dense_rank"]) == (2, 2)
-        assert hits[0]["score"] == pytest.approx(2 / 62)
-        assert hits[2]["score"] == pytest.approx(1 / 61)
-    if mode == "dense":
-        assert [hit["score"] for hit in hits] == pytest.approx([0.8, 0.5, 0.2, -0.5])
+    # Import in a clean interpreter so the test runner cannot supply a cached parser.
+    program = """
+import sys
+sys.modules["pymupdf"] = None
+from backend.app import app
+from backend.cli import main
+main()
+"""
+    result = subprocess.check_output([sys.executable, "-c", program, "search", "--bundle", str(lexical_bundle),
+                                      "--query", "inference time"])
+    assert json.loads(result)["results"]
 
 
 def test_fusion_union_overlap_and_exact_ties():
@@ -59,80 +29,13 @@ def test_fusion_union_overlap_and_exact_ties():
     dense = [("a", 0.9), ("z", 0.8), ("d", 0.7)]
     hits, contributions = retrieval._fuse(lexical, dense)
     assert contributions == {1: 1 / 61, 2: 1 / 62, 3: 1 / 63}
-    assert [h.block_id for h in hits] == ["a", "z", "d", "l"]
-    assert [h.score for h in hits] == pytest.approx([1/61 + 1/62] * 2 + [1/63] * 2)
-
-
-@pytest.mark.parametrize("mode", retrieval.MODES)
-def test_empty_and_stable_top_five(index, mode):
-    assert retrieval.inspect(index, "empty", "retrieval_timing", mode, 5)["candidates"] == []
-    hits = retrieval.retrieve(index, "B", "retrieval_timing", mode)
-    assert [hit.block_id for hit in hits] == [f"b{i:02}" for i in range(5)]
-
-
-def test_dense_only_candidates_and_literal_fts_input(index):
-    assert not retrieval.retrieve(index, "C", "retrieval_timing", "lexical")
-    hit, = retrieval.retrieve(index, "C", "retrieval_timing", "hybrid")
-    assert hit.lexical_rank is None and hit.dense_rank == 1
-    assert retrieval.lexical_hits(index.db, '""*:!', 5, ["A"]) == []
-    assert [k for k, _ in retrieval.lexical_hits(index.db, 'training") OR *', 5, ["A"])] == ["a1", "a2"]
-
-
-@pytest.mark.parametrize(("paper", "dimension", "mode", "k"), [
-    ("A' OR 1=1 --", "retrieval_timing", "dense", 5),
-    ("A", "custom", "lexical", 5), ("A", "retrieval_timing", "invalid", 5),
-    ("A", "retrieval_timing", "dense", 0), ("A", "retrieval_timing", "dense", 6),
-])
-def test_invalid_requests(index, paper, dimension, mode, k):
-    with pytest.raises(ValueError):
-        retrieval.retrieve(index, paper, dimension, mode, k)
-
-
-def test_hybrid_component_depth_is_applied_before_fusion(index):
-    # Lexical ties sort by ascending ID. Reverse the dense order so its ten
-    # candidates overlap only the last eight of the lexical top ten.
-    for i in range(12):
-        index.documents[i] = (i / 12, np.sqrt(1 - (i / 12)**2))
-    best = retrieval.retrieve(index, "B", "retrieval_timing", "hybrid")
-    assert all(2 <= int(hit.block_id[1:]) <= 9 for hit in best)
-    assert (best[0].lexical_rank, best[0].dense_rank) == (3, 10)
-    assert best[0].block_id == "b02"
-
-
-def test_inspect_cli_is_repeatable_and_offline(tmp_path, monkeypatch, capsys):
-    import json
-    import socket
-    import sys
-
-    from backend import indexing
-    from ingestion.cli import build_bundle
-
-    def unexpected_call(*args, **kwargs):
-        pytest.fail("inspection attempted to embed or access the network")
-
-    source = tmp_path / "source"
-    bundle = tmp_path / "index"
-    build_bundle(indexing.ROOT / "tests/fixtures/corpus/manifest.json", source, root=indexing.ROOT)
-    indexing.build_index(source / "blocks.jsonl", bundle, "fixture")
-    paper = json.loads((source / "manifest.json").read_text())["papers"][0]["paper_version_id"]
-    monkeypatch.setattr(socket.socket, "connect", unexpected_call)
-    monkeypatch.setattr(indexing, "offline_encoder", unexpected_call)
-    for mode in retrieval.MODES:
-        monkeypatch.setattr(sys, "argv", ["retrieval", "inspect", "--bundle", str(bundle),
-                                         "--paper-id", paper, "--dimension", "retrieval_timing",
-                                         "--mode", mode, "--top-k", "5"])
-        retrieval.main()
-        first = capsys.readouterr().out
-        retrieval.main()
-        assert capsys.readouterr().out == first
-        hits = json.loads(first)["candidates"]
-        assert len(hits) == 5
-        assert all(hit["evidence"]["paper_version_id"] == paper for hit in hits)
+    assert [key for key, _ in hits] == ["a", "z", "d", "l"]
+    assert [score for _, score in hits] == pytest.approx([1/61 + 1/62] * 2 + [1/63] * 2)
 
 
 def test_arbitrary_lexical_search_and_stale_output(tmp_path):
     import hashlib
-    from backend.lexical_index import build_lexical, open_lexical
+    from backend.indexing import build_lexical, open_index
     from backend.retrieval import search
 
     passages = []
@@ -148,7 +51,7 @@ def test_arbitrary_lexical_search_and_stale_output(tmp_path):
     assert build_lexical(tmp_path / "again", source, documents, reversed(passages)) == meta
     with pytest.raises(ValueError, match="different corpus"):
         build_lexical(target, {"dataset_id": "other"}, documents, passages)
-    with open_lexical(target) as index:
+    with open_index(target) as index:
         all_hits = search(index, "  pebble  ")["results"]
         assert [hit["document_id"] for hit in all_hits] == ["a", "b", "c"]
         assert [hit["rank"] for hit in all_hits] == [1, 2, 3]
@@ -164,23 +67,20 @@ def test_arbitrary_lexical_search_and_stale_output(tmp_path):
                 search(index, **options)
 
 
-def test_search_cli_returns_versioned_hits(comparison_index_dir, tmp_path, monkeypatch, capsys):
+def test_search_cli_returns_versioned_hits(lexical_bundle, monkeypatch, capsys):
     import json
-    import sys
-    from backend import retrieval
-    from backend.indexing import ROOT
-    from backend.lexical_index import build_pdf_lexical
+    import socket
 
-    target = tmp_path / "lexical"
-    manifest = ROOT / "tests/fixtures/comparisons/sources/manifest.json"
-    meta = build_pdf_lexical(comparison_index_dir.parent / "corpus", target, fixture_manifest=manifest)
-    monkeypatch.setattr(sys, "argv", ["retrieval", "search", "--bundle", str(target),
-                                     "--query", "inference time", "--document-id", "synthetic-alpha-v1",
-                                     "--context-bytes", "13"])
-    retrieval.main()
+    def unexpected_connection(*args):
+        pytest.fail("lexical search attempted to access the network")
+
+    monkeypatch.setattr(socket.socket, "connect", unexpected_connection)
+    meta = json.loads((lexical_bundle / "bundle.json").read_bytes())
+    cli.main(["search", "--bundle", str(lexical_bundle), "--query", "inference time",
+              "--document-id", "synthetic-alpha-v1", "--context-bytes", "13"])
     report = json.loads(capsys.readouterr().out)
     assert report["bundle_id"] == meta["bundle_id"]
-    assert report["request_id"] and report["generation"] == report["citation_validation"] == "not_run"
+    assert report["request_id"] and {"generation", "citation_validation"}.isdisjoint(report)
     assert report["context"]["serialized"] == '{"blocks":[]}'
     assert report["context"]["decisions"][0]["decision"] == "over_budget"
     first = report["results"][0]
@@ -191,7 +91,7 @@ def test_search_cli_returns_versioned_hits(comparison_index_dir, tmp_path, monke
 
 
 def test_search_preserves_accented_words_in_decomposed_queries(tmp_path):
-    from backend.lexical_index import build_lexical, open_lexical
+    from backend.indexing import build_lexical, open_index
     from ingestion.scifact import corpus_records
 
     documents, passages = corpus_records(
@@ -199,31 +99,66 @@ def test_search_preserves_accented_words_in_decomposed_queries(tmp_path):
     )
     target = tmp_path / "lex"
     build_lexical(target, {"dataset_id": "test"}, documents, passages)
-    with open_lexical(target) as index:
+    with open_index(target) as index:
         hits = retrieval.search(index, "nai\u0308ve")["results"]
         assert hits == retrieval.search(index, "naïve")["results"]
         assert [hit["document_id"] for hit in hits] == ["1"]
 
 
-def test_pdf_lexical_rankings_match_v1(comparison_index, comparison_index_dir, tmp_path):
-    from backend.indexing import ROOT
-    from backend.lexical_index import build_pdf_lexical, open_lexical
+@pytest.mark.parametrize("mode", retrieval.MODES)
+def test_filter_precedes_branch_limits_and_keeps_negative_cosines(tmp_path, monkeypatch, mode):
+    import hashlib
+    from backend import dense
+    from backend.indexing import add_dense, build_lexical, open_index
 
-    manifest = ROOT / "tests/fixtures/comparisons/sources/manifest.json"
+    # The unfiltered first place in both branches belongs to a different paper.
+    examples = [("d", "other", "time time time", 1.), ("a", "focus", "time alpha", -.5),
+                ("b", "focus", "time beta", .5), ("c", "focus", "clock", .8)]
+    docs = {key: {"attribution": "toy", "license": "synthetic", "reuse": "tests"}
+            for key in ("other", "focus", "empty")}
+    passages = [{"passage_id": key, "document_id": paper, "text": text,
+                 "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                 "locator": {"kind": "dataset_record", "record_id": paper}}
+                for key, paper, text, _ in examples]
     target = tmp_path / "lexical"
-    build_pdf_lexical(comparison_index_dir.parent / "corpus", target, fixture_manifest=manifest)
-    with open_lexical(target) as index:
-        for (paper,) in comparison_index.db.execute("SELECT paper_version_id FROM papers"):
-            for dimension, text in QUERIES.items():
-                expected = retrieval.retrieve(comparison_index, paper, dimension, "lexical")
-                hits = retrieval.search(index, text, top_k=5, document_ids=[paper])["results"]
-                assert [(h["passage_id"], h["score"]) for h in hits] == [(h.block_id, h.score) for h in expected]
+    build_lexical(target, {"dataset_id": "toy"}, docs, passages)
+
+    scores = {text: score for _, _, text, score in examples}
+
+    def encode(texts, *, query):
+        vectors = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+        vectors[:, 0] = 1 if query else [scores[text] for text in texts]
+        vectors[:, 1] = np.sqrt(1 - vectors[:, 0] ** 2)
+        return vectors, 0
+
+    monkeypatch.setattr(dense, "encode", encode)
+    add_dense(target, tmp_path / "dense")
+    with open_index(tmp_path / "dense") as index:
+        def run(paper, k):
+            return retrieval.search(index, "time", document_ids=[paper], mode=mode, top_k=k,
+                                    component_depth=k if mode == "hybrid" else None)
+
+        unfiltered = retrieval.search(index, "time", mode=mode, top_k=1)
+        assert all(branch[0]["passage_id"] == "d" for branch in unfiltered["branches"].values())
+        assert run("empty", 1)["results"] == []
+        result = run("focus", 1)
+        for branch in result["branches"].values():
+            assert len(branch) == 1 and branch[0]["passage_id"] != "d"
+        hits = run("focus", 3)["results"]
+        assert all(h["document_id"] == "focus" for h in hits)
+        expected = {"lexical": ["a", "b"], "dense": ["c", "b", "a"], "hybrid": ["a", "b", "c"]}
+        assert [h["passage_id"] for h in hits] == expected[mode]
+        if mode == "dense":
+            assert [h["score"] for h in hits] == pytest.approx([.8, .5, -.5])
+        if mode == "hybrid":
+            # Ranks (1, 3) narrowly beat (2, 2) despite their identical mean rank.
+            assert [h["score"] for h in hits] == pytest.approx([1 / 61 + 1 / 63, 2 / 62, 1 / 61])
 
 
 @pytest.fixture
 def vector_index(tmp_path, monkeypatch):
     from backend import dense
-    from backend.lexical_index import add_dense, build_lexical
+    from backend.indexing import add_dense, build_lexical
     from ingestion.scifact import corpus_records
 
     docs, passages = corpus_records(
@@ -259,7 +194,7 @@ def test_dense_build_rechecks_staged_files_before_publication(vector_index, tmp_
     import json
     from pathlib import Path
 
-    from backend.lexical_index import add_dense, open_lexical
+    from backend.indexing import add_dense, open_index
 
     base, _, _ = vector_index
     output = tmp_path / "new"
@@ -286,15 +221,15 @@ def test_dense_build_rechecks_staged_files_before_publication(vector_index, tmp_
     with pytest.raises(ValueError, match="checksum|manifest changed|incomplete dense"):
         add_dense(base, output)
     assert not output.exists()
-    with open_lexical(base) as source:
+    with open_index(base) as source:
         assert source.dense is None
 
 
 def test_exact_filtered_and_hybrid_search(vector_index):
-    from backend.lexical_index import open_lexical
+    from backend.indexing import open_index
 
     base, output, calls = vector_index
-    with open_lexical(base) as lexical, open_lexical(output) as index:
+    with open_index(base) as lexical, open_index(output) as index:
         assert not index.dense.vectors.flags.writeable
         assert retrieval.search(index, "pebble")["results"] == retrieval.search(lexical, "pebble")["results"]
         with pytest.raises(ValueError, match="unavailable"):
@@ -332,8 +267,8 @@ def test_exact_filtered_and_hybrid_search(vector_index):
 @pytest.mark.parametrize("fault", ["zero", "bad_norm", "nan", "revision", "text", "row_map", "checksum", "empty", "count"])
 def test_invalid_dense_snapshot_never_reused(vector_index, fault):
     import json
-    from backend.indexing import checksum
-    from backend.lexical_index import add_dense, open_lexical
+    from ingestion.contracts import checksum
+    from backend.indexing import add_dense, open_index
 
     base, output, calls = vector_index
     path = output / "documents.npy"
@@ -358,7 +293,7 @@ def test_invalid_dense_snapshot_never_reused(vector_index, fault):
     meta["bundle_id"] = digest(meta)
     metadata.write_text(json.dumps(meta))
     with pytest.raises(ValueError):
-        with open_lexical(output):
+        with open_index(output):
             pass
     with pytest.raises(ValueError):
         add_dense(base, output)
@@ -368,14 +303,13 @@ def test_invalid_dense_snapshot_never_reused(vector_index, fault):
 def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch):
     from fastapi.testclient import TestClient
     from backend import dense
-    from backend.search import create_app
 
     base, output, calls = vector_index
     with TestClient(create_app({"vector": output, "text": base})) as client:
-        catalog = {b["alias"]: b["modes"] for b in client.get("/search/catalog").json()}
+        catalog = {b["bundle_alias"]: b["modes"] for b in client.get("/search/catalog").json()}
         assert catalog == {"vector": ["lexical", "dense", "hybrid"], "text": ["lexical"]}
         monkeypatch.setattr(dense, "read_matrix", lambda *_: pytest.fail("reopened matrix"))
-        body = {"query": "pebble", "bundle_id": "vector"}
+        body = {"query": "pebble", "bundle_alias": "vector"}
         assert client.post("/search", json=body).status_code == 200
         assert not calls
         for mode in ("dense", "hybrid"):
@@ -394,7 +328,7 @@ def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch
         assert client.post("/search", json={**body, "mode": "dense", "dense_backend": "numpy"}).status_code == 200
         (output / "documents.npy").write_bytes(b"changed")
         assert client.post("/search", json={**body, "mode": "dense"}).status_code == 503
-        assert client.post("/search", json={**body, "bundle_id": "text"}).status_code == 200
+        assert client.post("/search", json={**body, "bundle_alias": "text"}).status_code == 200
 
 
 def test_encoder_failure_keeps_lexical_available_and_logs_only_request_metadata(vector_index, monkeypatch, caplog):
@@ -409,8 +343,8 @@ def test_encoder_failure_keeps_lexical_available_and_logs_only_request_metadata(
 
     monkeypatch.setattr(dense, "encode", fail)
     caplog.set_level(logging.INFO, logger=search.__name__)
-    with TestClient(search.create_app({"vector": output})) as client:
-        body = {"query": "pebble private question", "bundle_id": "vector"}
+    with TestClient(create_app({"vector": output})) as client:
+        body = {"query": "pebble private question", "bundle_alias": "vector"}
         error = client.post("/search", json={**body, "mode": "hybrid"})
         assert error.status_code == 503 and "private model path" not in error.text
         result = client.post("/search", json=body)

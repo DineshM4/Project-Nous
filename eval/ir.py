@@ -15,16 +15,15 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend import dense
-from backend.indexing import ROOT, checksum
-from backend.lexical_index import open_lexical
+from backend.indexing import open_index
 from backend.retrieval import MODES, search
 from ingestion import scifact
-from ingestion.contracts import digest
+from ingestion.contracts import ROOT, checksum, digest
 
 
 def run_identity(*extra_files):
     files = ("eval/ir.py", "ingestion/scifact.py", "ingestion/contracts.py", "backend/indexing.py", "backend/dense.py",
-             "backend/lexical_index.py", "backend/retrieval.py", *extra_files)
+             "backend/retrieval.py", *extra_files)
     return {"code_sha256": digest({n: checksum(ROOT / n) for n in files}), "lock_sha256": checksum(ROOT / "uv.lock")}
 
 
@@ -205,7 +204,7 @@ def run(config_path, out, *, compare=False):
     reports = {}
     try:
         start = perf_counter()
-        with open_lexical(ROOT / config.bundle) as index:
+        with open_index(ROOT / config.bundle) as index:
             if config.mode != "lexical" and index.dense is None:
                 raise ValueError("dense and hybrid runs require a verified dense bundle")
             if config.mode != "lexical" and not dense.available():

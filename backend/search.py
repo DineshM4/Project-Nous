@@ -6,65 +6,50 @@ backend.app mounts this router with the UI. backend.retrieval.search owns rankin
 import json
 import logging
 import sqlite3
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, FastAPI, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, StringConstraints
 
-from ingestion import scifact
-from ingestion.contracts import Contract, CorpusManifest, Digest, PaperLocation, RecordLocation, Text
+from ingestion import ingest_papers, scifact
+from ingestion.contracts import ROOT, Contract, Digest, PaperLocation, RecordLocation, Text
 
-from . import dense, qdrant_index
-from .context import EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, search_with_context
-from .indexing import ROOT
-from .lexical_index import LexicalIndex, open_lexical
-from .retrieval import MODES, supports_backend
+from . import dense, qdrant_index, retrieval
+from .context import DEFAULT_CONTEXT_BYTES, EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, search_with_context
+from .indexing import SearchIndex, open_index, read_database
 
 
+# One public alias per collection. Each dense bundle already includes the lexical index.
 DEFAULT_BUNDLES = {
-    "fixture": (ROOT / "work/demo-lex", "nous-fixture"),
-    "papers-local": (ROOT / "work/phase-b/papers-lex", "nous-approved-papers"),
-    "scifact": (ROOT / "work/phase-b/scifact-lex", scifact.DATASET),
-    "fixture-dense": (ROOT / "work/demo-dense", "nous-fixture"),
-    "papers-dense": (ROOT / "work/papers-dense", "nous-approved-papers"),
-    "scifact-dense": (ROOT / "work/scifact-dense", scifact.DATASET),
+    "fixture": (ingest_papers.FIXTURE, ROOT / "work/demo-dense", ROOT / "work/demo-lex"),
+    "papers": (ingest_papers.PAPERS, ROOT / "work/papers-dense", ROOT / "work/phase-b/papers-lex"),
+    "scifact": (scifact.DATASET, ROOT / "work/scifact-dense", ROOT / "work/phase-b/scifact-lex"),
 }
+BundleAlias = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 
 
-def _check_registration(alias, dataset, index, papers):
-    source = index.manifest["source"]
-    if source["dataset_id"] != dataset or alias.endswith("-dense") != (index.dense is not None):
-        raise ValueError("wrong dataset or index type for alias")
-    if dataset == scifact.DATASET and not scifact.matches_release(source):
-        raise ValueError("unexpected SciFact release")
-    if dataset == "nous-fixture":
-        path = ROOT / "tests/fixtures/comparisons/sources/manifest.json"
-        manifest = CorpusManifest.model_validate_json(path.read_bytes())
-        ids = {paper["id"] for paper in papers}
-        selected = [p for p in manifest.papers if p.paper_version_id in ids]
-        snapshot = manifest.model_copy(update={"papers": selected}).snapshot_bytes()
-        if len(selected) != len(ids) or source["input_sha256"]["manifest.json"] != sha256(snapshot).hexdigest():
-            raise ValueError("unexpected fixture source manifest")
+class HealthQuery(Contract):
+    bundle_alias: BundleAlias | None = None
 
 
 class SearchRequest(Contract):
-    bundle_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
-    document_ids: list[Annotated[Text, Field(max_length=256)]] | None = Field(default=None, min_length=1, max_length=100)
+    bundle_alias: BundleAlias
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=retrieval.MAX_QUERY_LENGTH)]
+    document_ids: list[Annotated[Text, Field(max_length=256)]] | None = Field(
+        default=None, min_length=1, max_length=retrieval.MAX_DOCUMENTS)
     mode: Literal["lexical", "dense", "hybrid"] = "lexical"
     dense_backend: Literal["numpy", "qdrant", "qdrant-exact"] | None = None
-    component_depth: int | None = Field(default=None, strict=True, ge=1, le=100)
-    rrf_constant: int | None = Field(default=None, strict=True, ge=1, le=1000)
-    k: int = Field(default=10, strict=True, ge=1, le=50)
-    context_bytes: int = Field(default=3200, strict=True, ge=EMPTY_CONTEXT_BYTES, le=MAX_CONTEXT_BYTES)
+    component_depth: int | None = Field(default=None, strict=True, ge=1, le=retrieval.MAX_DEPTH)
+    rrf_constant: int | None = Field(default=None, strict=True, ge=1, le=retrieval.MAX_RRF_CONSTANT)
+    k: int = Field(default=retrieval.DEFAULT_TOP_K, strict=True, ge=1, le=retrieval.MAX_TOP_K)
+    context_bytes: int = Field(default=DEFAULT_CONTEXT_BYTES, strict=True, ge=EMPTY_CONTEXT_BYTES, le=MAX_CONTEXT_BYTES)
 
 
 class SearchHit(Contract):
@@ -109,8 +94,6 @@ class SearchResult(Contract):
     context: SearchContext
     retrieval_ms: float
     packing_ms: float
-    generation: Literal["not_run"] = "not_run"
-    citation_validation: Literal["not_run"] = "not_run"
 
 
 def fingerprint(directory):
@@ -130,6 +113,7 @@ class RegisteredBundle:
     papers: list[dict]
     vectors: dense.DenseRows | None
     modes: tuple[str, ...]
+    qdrant_collection: str | None
 
     def ready(self):
         try:
@@ -148,13 +132,13 @@ async def invalid_search(request: Request, exc: RequestValidationError):
     if fields.intersection({("body", "mode"), ("body", "dense_backend"), ("body", "backend")}):
         return error(request, "unsupported_backend", 422, "Choose an available mode and backend.")
     messages = {
-        "query": "Enter a query of 1 to 1024 characters.",
-        "k": "Choose an integer k from 1 to 50.",
+        "query": f"Enter a query of 1 to {retrieval.MAX_QUERY_LENGTH} characters.",
+        "k": f"Choose an integer k from 1 to {retrieval.MAX_TOP_K}.",
         "context_bytes": f"Choose a byte budget from {EMPTY_CONTEXT_BYTES} to {MAX_CONTEXT_BYTES}.",
-        "document_ids": "Select 1 to 100 document IDs or omit the filter.",
-        "component_depth": "Choose an integer component depth from k to 100.",
-        "rrf_constant": "Choose an integer RRF constant from 1 to 1000.",
-        "bundle_id": "Choose a registered bundle alias.",
+        "document_ids": f"Select 1 to {retrieval.MAX_DOCUMENTS} document IDs or omit the filter.",
+        "component_depth": f"Choose an integer component depth from k to {retrieval.MAX_DEPTH}.",
+        "rrf_constant": f"Choose an integer RRF constant from 1 to {retrieval.MAX_RRF_CONSTANT}.",
+        "bundle_alias": "Choose a registered bundle alias.",
     }
     for key, message in messages.items():
         if ("body", key) in fields:
@@ -162,32 +146,51 @@ async def invalid_search(request: Request, exc: RequestValidationError):
     return error(request, "invalid_request", 422, "Invalid search configuration or JSON body.")
 
 
-def search_router(bundles=None, *, health_path="/healthz"):
-    paths = DEFAULT_BUNDLES if bundles is None else {alias: (path, None) for alias, path in bundles.items()}
+def search_router(bundles=None):
+    paths = DEFAULT_BUNDLES if bundles is None else {alias: (None, path, None) for alias, path in bundles.items()}
     verified: dict[str, RegisteredBundle] = {}
 
     @asynccontextmanager
     async def lifespan(api):
         verified.clear()
         encoder_ready = None
-        for alias, (directory, dataset) in paths.items():
-            try:
-                stamps = fingerprint(directory)
-                with open_lexical(directory) as index:
-                    papers = []
-                    if index.manifest["source"].get("transform") == "canonical-pdf-block-v1":
-                        rows = index.db.execute("SELECT paper_version_id, metadata FROM papers ORDER BY paper_version_id")
-                        papers = [{"id": key, "title": json.loads(data)["attribution"]["title"]} for key, data in rows]
-                    if dataset is not None:
-                        _check_registration(alias, dataset, index, papers)
-                    if index.dense is not None and encoder_ready is None:
-                        encoder_ready = dense.available()
-                    modes = MODES if index.dense is not None and encoder_ready else ("lexical",)
-                    entry = RegisteredBundle(directory, index.manifest, stamps, papers, index.dense, modes)
+
+        def register(directory, dataset, expect_dense):
+            nonlocal encoder_ready
+            stamps = fingerprint(directory)
+            with open_index(directory) as index:
+                source = index.manifest["source"]
+                if dataset is not None:
+                    if source["dataset_id"] != dataset or expect_dense != (index.dense is not None):
+                        raise ValueError("wrong dataset or index type for alias")
+                    if dataset == scifact.DATASET and not scifact.matches_release(source):
+                        raise ValueError("unexpected SciFact release")
+                papers = []
+                if source.get("transform") == "canonical-pdf-block-v1":
+                    rows = index.db.execute("SELECT paper_version_id, metadata FROM papers ORDER BY paper_version_id")
+                    papers = [{"id": key, "title": json.loads(data)["attribution"]["title"]} for key, data in rows]
+                if index.dense is not None and encoder_ready is None:
+                    encoder_ready = dense.available()
+                modes = retrieval.MODES if index.dense is not None and encoder_ready else ("lexical",)
+                if "dense" in modes:
+                    try:
+                        qdrant_index.verify(index)
+                    except qdrant_index.Unavailable as exc:
+                        logging.info("Qdrant disabled for %s (%s)", directory.name, exc)
+                return RegisteredBundle(directory, index.manifest, stamps, papers, index.dense,
+                                        modes, index.qdrant_collection)
+
+        for alias, (dataset, preferred, fallback) in paths.items():
+            for directory in (preferred, fallback):
+                if directory is None or not directory.exists():
+                    continue
+                try:
+                    entry = register(directory, dataset, directory == preferred)
                     if entry.ready():
                         verified[alias] = entry
-            except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-                logging.warning("Search bundle %s unavailable (%s)", alias, type(exc).__name__)
+                        break
+                except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+                    logging.warning("Skipping %s for %s (%s)", directory.name, alias, type(exc).__name__)
         yield
         verified.clear()
 
@@ -196,18 +199,19 @@ def search_router(bundles=None, *, health_path="/healthz"):
     def backends(entry):
         if "dense" not in entry.modes:
             return []
-        return qdrant_index.BACKENDS if qdrant_index.available(entry.manifest) else ["numpy"]
+        return qdrant_index.BACKENDS if entry.qdrant_collection else ["numpy"]
 
     @api.get("/search/catalog")
     def catalog():
-        return [{"alias": alias, "bundle_id": entry.manifest["bundle_id"],
+        return [{"bundle_alias": alias, "bundle_id": entry.manifest["bundle_id"],
+                 "document_count": entry.manifest["document_count"], "passage_count": entry.manifest["passage_count"],
                  "dataset_id": entry.manifest["source"]["dataset_id"], "papers": entry.papers, "modes": entry.modes,
                  "dense_backends": backends(entry)}
                 for alias, entry in verified.items() if entry.ready()]
 
-    @api.get(health_path)
-    def health(response: Response, bundle_id: str | None = None):
-        aliases = [bundle_id] if bundle_id is not None else paths
+    @api.get("/search/healthz")
+    def health(response: Response, query: Annotated[HealthQuery, Query()]):
+        aliases = [query.bundle_alias] if query.bundle_alias is not None else paths
         available = {alias: verified[alias].manifest["bundle_id"] for alias in aliases
                      if alias in verified and verified[alias].ready()}
         if not available:
@@ -216,10 +220,10 @@ def search_router(bundles=None, *, health_path="/healthz"):
 
     @api.post("/search", response_model=SearchResult)
     def run_search(config: SearchRequest, request: Request):
-        if not supports_backend(config.mode, config.dense_backend):
+        if not retrieval.supports_backend(config.mode, config.dense_backend):
             return error(request, "unsupported_backend", 422, "Lexical search does not use a dense backend.")
         # The request names a registered alias. The response also identifies the exact build.
-        alias = config.bundle_id
+        alias = config.bundle_alias
         if alias not in paths:
             if config.mode != "lexical":
                 return error(request, "unsupported_backend", 422, "Select a registered dense bundle.")
@@ -229,15 +233,17 @@ def search_router(bundles=None, *, health_path="/healthz"):
             return error(request, "service_unavailable", 503, "The selected bundle is unavailable.")
         if config.mode not in entry.modes:
             return error(request, "unsupported_backend", 422, "Mode unavailable for this bundle.")
-        uri = (entry.directory / "index.sqlite").absolute().as_uri() + "?mode=ro&immutable=1"
+        if config.dense_backend in ("qdrant", "qdrant-exact") and not entry.qdrant_collection:
+            return error(request, "service_unavailable", 503, "Qdrant was not verified at startup. Restart after setup.")
         try:
             # All SQLite operations, including close, run on this synchronous worker.
-            with closing(sqlite3.connect(uri, uri=True)) as db:
+            with read_database(entry.directory) as db:
                 # Reject a directory swap between the first stamp check and opening SQLite.
                 if not entry.ready():
                     return error(request, "service_unavailable", 503, "The selected bundle changed.")
                 ranked = search_with_context(
-                    LexicalIndex(db, entry.manifest, entry.vectors), config.query, context_bytes=config.context_bytes,
+                    SearchIndex(db, entry.manifest, entry.vectors, entry.qdrant_collection), config.query,
+                    context_bytes=config.context_bytes,
                     mode=config.mode, top_k=config.k, document_ids=config.document_ids,
                     component_depth=config.component_depth, rrf_constant=config.rrf_constant,
                     dense_backend=config.dense_backend)
@@ -270,15 +276,3 @@ async def identify(request: Request, call_next):
                                          request.state.request_id, response.status_code,
                                          (perf_counter() - start) * 1000)
     return response
-
-
-def create_app(bundles: dict[str, Path] | None = None):
-    api = FastAPI(title="Nous Retrieval Lab")
-    api.include_router(search_router(bundles))
-    api.add_exception_handler(RequestValidationError, invalid_search)
-
-    api.middleware("http")(identify)
-    return api
-
-
-app = create_app()

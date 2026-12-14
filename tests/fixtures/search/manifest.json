@@ -22,7 +22,7 @@
         "change_notice": "Fixture text is extracted and normalized for deterministic tests."
       },
       "pdf": {
-        "path": "tests/fixtures/comparisons/sources/synthetic-alpha-v1.pdf",
+        "path": "tests/fixtures/search/synthetic-alpha-v1.pdf",
         "versioned_url": null,
         "pin": {
           "sha256": "366341b4609b7d9071718224084b85a16e93507f199312e803354ea6920d4576",
@@ -51,7 +51,7 @@
         "change_notice": "Fixture text is extracted and normalized for deterministic tests."
       },
       "pdf": {
-        "path": "tests/fixtures/comparisons/sources/synthetic-beta-v1.pdf",
+        "path": "tests/fixtures/search/synthetic-beta-v1.pdf",
         "versioned_url": null,
         "pin": {
           "sha256": "05fff6a67d24a8e03f671834bfabc8111b8970a57a470c88e7a91cd11df9f2fd",

@@ -2,37 +2,28 @@
 
 from __future__ import annotations
 
-import argparse
-import json
 import os
 import re
 import ssl
-import stat
-import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import UTC, datetime
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic
-from typing import TYPE_CHECKING, BinaryIO, Literal
+from typing import TYPE_CHECKING, BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-import certifi
-
-if __package__:
-    from .contracts import CorpusManifest, Paper, PdfPin
-else:
-    from contracts import CorpusManifest, Paper, PdfPin
+from .contracts import ROOT, CorpusManifest, Paper
 
 if TYPE_CHECKING:
     from pymupdf import Document
 
 
+FIXTURE = "nous-fixture"
+PAPERS = "nous-approved-papers"
 MAX_PDF_BYTES = 32 * 1024 * 1024
 SOCKET_TIMEOUT_SECONDS = 10
 DOWNLOAD_TIMEOUT_SECONDS = 60
@@ -43,16 +34,40 @@ class AcquisitionError(Exception):
     """An input could not be acquired or verified against the manifest."""
 
 
-@dataclass(frozen=True)
-class AcquiredPaper:
-    paper_version_id: str
-    status: Literal["cached", "downloaded"]
-    pin: PdfPin
-
-
 class RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def pdf_manifest(dataset: str) -> CorpusManifest:
+    """Only the two curated manifests may supply PDF records."""
+    paths = {FIXTURE: "tests/fixtures/search/manifest.json", PAPERS: "corpus/manifest.json"}
+    manifest = CorpusManifest.model_validate_json((ROOT / paths[dataset]).read_bytes())
+    if dataset == FIXTURE:
+        if manifest.kind != "fixture":
+            raise ValueError("expected a synthetic fixture manifest")
+        return manifest
+    if manifest.kind != "arxiv" or len(manifest.papers) != 8:
+        raise ValueError("expected 8 arXiv papers")
+    for paper in manifest.papers:
+        reuse = paper.public_reuse
+        if reuse.bundle_text != "allowed" or reuse.displayed_excerpts != "allowed":
+            raise ValueError(f"{paper.paper_version_id}: public text and excerpt reuse must both be allowed")
+        if not paper.license.terms_url or not paper.license.evidence_url:
+            raise ValueError(f"{paper.paper_version_id}: missing license terms or version-specific evidence")
+        if not reuse.approved_blocks:
+            raise ValueError(f"{paper.paper_version_id}: no approved blocks for public use")
+    return manifest
+
+
+def pdf_metadata(dataset, manifest):
+    source = {"dataset_id": dataset, "transform": "canonical-pdf-block-v1",
+              "parser": manifest.parser.model_dump(mode="json"),
+              "input_sha256": {"manifest.json": sha256(manifest.snapshot_bytes()).hexdigest()}}
+    documents = {p.paper_version_id: {"attribution": p.attribution.model_dump(mode="json"),
+                                     "license": p.license.model_dump(mode="json"),
+                                     "reuse": p.public_reuse.note} for p in manifest.papers}
+    return source, documents
 
 
 def pdf_cache_path(root: Path, paper: Paper) -> Path:
@@ -63,9 +78,7 @@ def pdf_cache_path(root: Path, paper: Paper) -> Path:
 
 
 @contextmanager
-def open_verified_pdf(
-    path: Path, paper: Paper, expected: PdfPin | None
-) -> Iterator[tuple[Document, PdfPin]]:
+def open_verified_pdf(path: Path, paper: Paper) -> Iterator[Document]:
     """Open exactly the bytes checked against the pin for parsing."""
     import pymupdf
 
@@ -74,10 +87,10 @@ def open_verified_pdf(
     size = len(contents)
     if size > MAX_PDF_BYTES:
         raise AcquisitionError(f"PDF exceeds {MAX_PDF_BYTES} bytes")
-    digest = sha256(contents).hexdigest()
-    if expected is not None and digest != expected.sha256:
+    expected = paper.pdf.pin
+    if sha256(contents).hexdigest() != expected.sha256:
         raise AcquisitionError(f"PDF checksum mismatch at {path}")
-    if expected is not None and size != expected.size_bytes:
+    if size != expected.size_bytes:
         raise AcquisitionError(f"PDF size does not match the manifest at {path}")
     if not contents.startswith(b"%PDF-"):
         raise AcquisitionError("response is not a PDF")
@@ -92,7 +105,7 @@ def open_verified_pdf(
             page_count = document.page_count
             if document.needs_pass or document.is_repaired or not page_count:
                 raise AcquisitionError("PDF is encrypted, damaged, or has no pages")
-            if expected is not None and page_count != expected.page_count:
+            if page_count != expected.page_count:
                 raise AcquisitionError("PDF page count does not match the manifest")
             first_page = document[0].get_text()
             watermark = ARXIV_WATERMARK.search(first_page)
@@ -106,19 +119,7 @@ def open_verified_pdf(
         except (RuntimeError, ValueError) as error:
             raise AcquisitionError("PDF could not be opened or read") from error
 
-        pin = expected or PdfPin(
-            sha256=digest,
-            acquired_at=datetime.now(UTC),
-            size_bytes=size,
-            page_count=page_count,
-        )
-        yield document, pin
-
-
-def inspect_pdf(path: Path, paper: Paper, expected: PdfPin | None) -> PdfPin:
-    """Validate bytes and readable text, returning a pin for this observation."""
-    with open_verified_pdf(path, paper, expected) as (_, pin):
-        return pin
+        yield document
 
 
 def stream_pdf(paper: Paper, output: BinaryIO) -> None:
@@ -131,6 +132,7 @@ def stream_pdf(paper: Paper, output: BinaryIO) -> None:
     trust_paths = ssl.get_default_verify_paths()
     tls = ssl.create_default_context()
     if trust_paths.cafile is None and trust_paths.capath is None:
+        import certifi
         tls.load_verify_locations(cafile=certifi.where())
     opener = build_opener(RejectRedirects(), HTTPSHandler(context=tls))
     deadline = monotonic() + DOWNLOAD_TIMEOUT_SECONDS
@@ -174,7 +176,7 @@ def stream_pdf(paper: Paper, output: BinaryIO) -> None:
         raise AcquisitionError(f"PDF download failed for {url}: {error}") from error
 
 
-def download_pdf(paper: Paper, destination: Path) -> AcquiredPaper:
+def download_pdf(paper: Paper, destination: Path) -> None:
     """Validate a download before adding it to the cache without replacing files."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(
@@ -185,91 +187,26 @@ def download_pdf(paper: Paper, destination: Path) -> AcquiredPaper:
             stream_pdf(paper, output)
             output.flush()
             os.fsync(output.fileno())
-            pin = inspect_pdf(temporary, paper, paper.pdf.pin)
-            try:
+            with open_verified_pdf(temporary, paper):
                 os.link(temporary, destination)
-            except FileExistsError:
-                inspect_pdf(destination, paper, pin)
-                return AcquiredPaper(paper.paper_version_id, "cached", pin)
-            return AcquiredPaper(paper.paper_version_id, "downloaded", pin)
         finally:
             temporary.unlink(missing_ok=True)
 
 
-def write_pins(path: Path, original: bytes, data: dict) -> None:
-    """Publish the complete manifest atomically after all acquisitions pass."""
-    contents = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".part", delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            os.fchmod(output.fileno(), stat.S_IMODE(path.stat().st_mode))
-            output.write(contents)
-            output.flush()
-            os.fsync(output.fileno())
-            if path.read_bytes() != original:
-                raise AcquisitionError("manifest changed during acquisition; rerun with the current file")
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-
-def acquire_manifest(
-    manifest_path: Path, *, root: Path, offline: bool = False, record_pins: bool = False
-) -> list[AcquiredPaper]:
-    """Verify cached inputs or acquire them from their exact arXiv URLs."""
-    if offline and record_pins:
-        raise AcquisitionError("recording first-time pins requires an online acquisition")
-    root = root.resolve()
-    manifest_path = manifest_path.resolve()
-    original = manifest_path.read_bytes()
-    data = json.loads(original)
-    manifest = CorpusManifest.model_validate(data)
-
-    unpinned = [paper.paper_version_id for paper in manifest.papers if paper.pdf.pin is None]
-    if unpinned and not record_pins:
-        raise AcquisitionError(f"unrecorded PDF pins for {', '.join(unpinned)}; use --record-pins online")
-
-    results = []
-    for paper, entry in zip(manifest.papers, data["papers"], strict=True):
+def acquire_papers(manifest: CorpusManifest, root: Path, *, offline: bool = False) -> dict[str, str]:
+    """Fetch missing pinned revisions only. Never replace a PDF or modify the manifest."""
+    results = {}
+    for paper in manifest.papers:
         try:
             destination = pdf_cache_path(root, paper)
-            if paper.pdf.pin is not None and destination.exists():
-                pin = inspect_pdf(destination, paper, paper.pdf.pin)
-                result = AcquiredPaper(paper.paper_version_id, "cached", pin)
+            if destination.exists():
+                with open_verified_pdf(destination, paper):
+                    results[paper.paper_version_id] = "cached"
             elif offline or paper.pdf.versioned_url is None:
                 raise AcquisitionError(f"missing cached PDF at {destination}")
             else:
-                result = download_pdf(paper, destination)
-            if paper.pdf.pin is None:
-                entry["pdf"]["pin"] = result.pin.model_dump(mode="json")
-            results.append(result)
+                download_pdf(paper, destination)
+                results[paper.paper_version_id] = "downloaded"
         except (AcquisitionError, OSError) as error:
             raise AcquisitionError(f"{paper.paper_version_id}: {error}") from error
-
-    if unpinned:
-        write_pins(manifest_path, original, data)
     return results
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=Path, required=True)
-    modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--offline", action="store_true", help="verify cached inputs without network access")
-    modes.add_argument("--record-pins", action="store_true", help="record missing pins from verified arXiv downloads")
-    args = parser.parse_args()
-    try:
-        results = acquire_manifest(
-            args.manifest, root=Path.cwd(), offline=args.offline, record_pins=args.record_pins
-        )
-    except (AcquisitionError, OSError, ValueError) as error:
-        print(f"Acquisition failed: {error}", file=sys.stderr)
-        return 1
-    for result in results:
-        pin = result.pin
-        print(f"{result.paper_version_id} {result.status}: {pin.page_count} pages, {pin.size_bytes} bytes, {pin.sha256}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

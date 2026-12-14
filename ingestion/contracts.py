@@ -1,9 +1,9 @@
-"""Version 1 inputs and canonical evidence for the offline PDF pipeline."""
+"""Pinned input contracts and source locations shared by builders and readers."""
 
 import json
 import re
-from hashlib import sha256
-from pathlib import PurePosixPath
+from hashlib import file_digest, sha256
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 
+ROOT = Path(__file__).resolve().parents[1]
 MAX_BLOCK_UTF8_BYTES = 2048
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -26,6 +27,11 @@ PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 NonnegativeInt = Annotated[int, Field(strict=True, ge=0)]
 ReusePermission = Literal["pending", "allowed", "excluded"]
 ARXIV_REVISION = re.compile(r"\d{4}\.\d{4,5}v[1-9]\d*")
+
+
+def checksum(path: Path) -> str:
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
 def stable_json(value: object) -> bytes:
@@ -62,7 +68,7 @@ class PdfPin(Contract):
 class PdfSource(Contract):
     path: Text
     versioned_url: HttpUrl | None
-    pin: PdfPin | None
+    pin: PdfPin
 
     @field_validator("path")
     @classmethod
@@ -134,8 +140,8 @@ class CorpusManifest(Contract):
 
         for paper in self.papers:
             if self.kind == "fixture":
-                if paper.pdf.versioned_url is not None or paper.pdf.pin is None:
-                    raise ValueError("fixture PDFs must be local and checksummed")
+                if paper.pdf.versioned_url is not None:
+                    raise ValueError("fixture PDFs must be local")
             else:
                 revision = paper.paper_version_id
                 if ARXIV_REVISION.fullmatch(revision) is None:
@@ -143,13 +149,6 @@ class CorpusManifest(Contract):
                 if str(paper.pdf.versioned_url) != f"https://arxiv.org/pdf/{revision}":
                     raise ValueError(f"PDF URL does not match the arXiv revision: {revision}")
         return self
-
-
-class PageLocator(Contract):
-    """The physical PDF page, counted from one."""
-
-    kind: Literal["pdf_page"]
-    value: PositiveInt
 
 
 class SourceSpan(Contract):
@@ -172,7 +171,11 @@ class SourceSpan(Contract):
         return self
 
 
-class PaperLocation(PageLocator):
+class PaperLocation(Contract):
+    """One-based physical PDF page and original text spans."""
+
+    kind: Literal["pdf_page"]
+    value: PositiveInt
     revision: str
     source_link: str
     source_spans: Annotated[list[SourceSpan], Field(min_length=1)]
@@ -183,34 +186,3 @@ class RecordLocation(Contract):
     record_id: str
     release: str | None = None
     fields: dict[str, tuple[int, int]] | None = None
-
-
-class CanonicalBlock(Contract):
-    """Block identity binds the paper, PDF checksum, parser configuration, and ordinal.
-
-    The content hash separately commits to the normalized UTF-8 text.
-    """
-
-    block_id: Digest
-    paper_version_id: Text
-    text: Annotated[str, StringConstraints(min_length=1)]
-    content_sha256: Digest
-    ordinal: NonnegativeInt
-    section_path: list[Text] | None = None
-    locator: PageLocator
-    parser_version: Text
-    source_link: Text
-    source_spans: Annotated[list[SourceSpan], Field(min_length=1)]
-
-    @model_validator(mode="after")
-    def validate_text_and_locator(self) -> Self:
-        encoded = self.text.encode("utf-8")
-        if len(encoded) > MAX_BLOCK_UTF8_BYTES:
-            raise ValueError("canonical text exceeds the block byte limit")
-        digest = sha256(encoded).hexdigest()
-        if not self.text.strip() or digest != self.content_sha256:
-            raise ValueError("content hash must match nonempty canonical text")
-        source, _, page = self.source_link.partition("#page=")
-        if not source or page != str(self.locator.value):
-            raise ValueError("source link must match the physical PDF page")
-        return self

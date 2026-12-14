@@ -1,18 +1,13 @@
-"""Build a local lexical bundle from the pinned BEIR SciFact archive or extracted directory."""
+"""Read documents and passages from the pinned BEIR SciFact archive or extracted directory."""
 
-import argparse
 import csv
 import hashlib
 import json
-import sqlite3
 import warnings
 from collections import Counter
-from pathlib import Path
 from zipfile import ZipFile
 
-from backend.indexing import checksum
-from backend.lexical_index import build_lexical
-from ingestion.contracts import digest
+from .contracts import checksum, digest
 
 
 ARCHIVE_SHA256 = "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165"
@@ -130,7 +125,7 @@ def corpus_records(data):
     return documents, passages
 
 
-def build_scifact(path, output):
+def scifact_records(path):
     files = read_inputs(path)
     documents, passages = corpus_records(files["corpus.jsonl"])
     splits = split_counts(files, documents)
@@ -139,20 +134,4 @@ def build_scifact(path, output):
     source = {"dataset_id": DATASET, "archive_sha256": ARCHIVE_SHA256, "input_sha256": INPUT_SHA256,
               "distribution": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip",
               "transform": TRANSFORM, "rights": CREDIT, "splits": splits}
-    return build_lexical(output, source, documents, passages)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    build = parser.add_subparsers(dest="command", required=True).add_parser("build")
-    build.add_argument("--input", type=Path, required=True)
-    build.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
-    try:
-        print(json.dumps(build_scifact(args.input, args.out), indent=2))
-    except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
-        parser.exit(1, f"SciFact build failed: {exc}\n")
-
-
-if __name__ == "__main__":
-    main()
+    return source, documents, passages

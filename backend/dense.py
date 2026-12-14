@@ -8,9 +8,7 @@ from threading import Lock
 
 import numpy as np
 
-from ingestion.contracts import digest
-
-from .indexing import checksum
+from ingestion.contracts import checksum, digest
 
 
 MODEL = "sentence-transformers/all-MiniLM-L6-v2"

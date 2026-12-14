@@ -1,31 +1,25 @@
-"""Shared SQLite storage, the fixed-query v1 index and the v1/v2 build and verify CLI."""
+"""Immutable v2 search bundles with SQLite and optional aligned MiniLM rows."""
 
-import argparse
 import hashlib
 import json
 import re
+import shutil
 import sqlite3
-import sys
 import unicodedata
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from .embeddings import DOCUMENT, MODELS, QUERIES, QUERY, embedding_contract, normalized, offline_encoder
+from ingestion import ingest_papers, scifact
+from ingestion.contracts import MAX_BLOCK_UTF8_BYTES, PaperLocation, RecordLocation, checksum, digest
+
+from . import dense
 
 
 FTS_INTEGRITY_CHECK = "INSERT INTO blocks_fts(blocks_fts, rank) VALUES ('integrity-check', 1)"
-ARTIFACTS = ("index.sqlite", "documents.npy", "queries.npy")
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def checksum(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def lexical_query(text):
@@ -60,176 +54,221 @@ def write_database_rows(db, paper_rows, block_rows, corpus):
     db.execute("INSERT INTO blocks_fts(blocks_fts) VALUES ('rebuild')")
 
 
-# V1 comparisons use fixed questions and a separate query matrix.
-
-def write_database(path, papers, blocks, corpus):
-    paper_rows = ((p["paper_version_id"], json.dumps(p)) for p in papers)
-    block_rows = ((i, b["block_id"], b["paper_version_id"], b["text"], json.dumps(b))
-                  for i, b in enumerate(blocks, 1))
-    with closing(sqlite3.connect(path)) as db, db:
-        write_database_rows(db, paper_rows, block_rows, corpus)
-        db.execute(FTS_INTEGRITY_CHECK)
-
-
 @dataclass
-class Index:
+class SearchIndex:
     db: sqlite3.Connection
-    documents: np.ndarray
-    queries: dict
-    block_ids: tuple
-    metadata: dict
+    manifest: dict
+    dense: "dense.DenseRows | None" = None
+    qdrant_collection: str | None = None
 
-    @cached_property
-    def paper_rows(self) -> dict[str, list[int]]:
-        """Vector positions in verified SQLite order, including papers with no blocks."""
-        positions = {paper: [] for paper, in self.db.execute("SELECT paper_version_id FROM papers")}
-        owners = self.db.execute("SELECT paper_version_id FROM blocks ORDER BY rowid")
-        for position, (paper,) in enumerate(owners):
-            positions[paper].append(position)
-        return positions
+
+def _pdf_sources(source, documents):
+    dataset = source["dataset_id"]
+    manifest = ingest_papers.pdf_manifest(dataset)
+    if ingest_papers.pdf_metadata(dataset, manifest) != (source, documents):
+        raise ValueError("PDF snapshot differs from current permissions, parser or attribution")
+    return {paper.paper_version_id: paper for paper in manifest.papers}
+
+
+def _verify_rows(db, meta):
+    documents = {key: json.loads(data) for key, data in db.execute("SELECT paper_version_id, metadata FROM papers")}
+    passages = []
+    source = meta["source"]
+    dataset = source["dataset_id"]
+    papers = _pdf_sources(source, documents) if dataset in (ingest_papers.FIXTURE, ingest_papers.PAPERS) else None
+    rows = db.execute("SELECT block_id, paper_version_id, text, canonical FROM blocks ORDER BY rowid")
+    for key, parent, text, data in rows:
+        record = json.loads(data)
+        if (parent not in documents or not isinstance(record, dict) or record.get("passage_id") != key
+                or record.get("document_id") != parent or record.get("text") != text):
+            raise ValueError("lexical passage differs from its indexed row")
+        if hashlib.sha256(text.encode()).hexdigest() != record["content_sha256"]:
+            raise ValueError(f"content hash mismatch for passage {key}")
+        loc = record.get("locator")
+        if papers is not None:
+            page = PaperLocation.model_validate(loc)
+            pdf = papers[parent].pdf
+            if (page.revision != parent or page.value > pdf.pin.page_count
+                    or page.source_link != f"{pdf.versioned_url or pdf.path}#page={page.value}"):
+                raise ValueError("invalid PDF locator")
+            if len(text.encode()) > MAX_BLOCK_UTF8_BYTES:
+                raise ValueError("PDF passage exceeds the block byte limit")
+        else:
+            record_location = RecordLocation.model_validate(loc)
+            if record_location.record_id != parent:
+                raise ValueError("invalid dataset locator")
+            if dataset == scifact.DATASET:
+                title = documents[parent]["title"]
+                fields = {"title": (0, len(title)), "text": (len(title) + 1, len(text))}
+                if (not text.startswith(title + "\n") or record_location.fields != fields
+                        or record_location.release != source["archive_sha256"]):
+                    raise ValueError("invalid SciFact release or field boundaries")
+        passages.append(record)
+    if dataset == ingest_papers.PAPERS:
+        approved = {(key, b.block_id): b.content_sha256 for key, p in papers.items()
+                    for b in p.public_reuse.approved_blocks}
+        if {(p["document_id"], p["passage_id"]): p["content_sha256"] for p in passages} != approved:
+            raise ValueError("indexed passages differ from approved selection")
+    corpus = db.execute("SELECT manifest_sha256, blocks_sha256 FROM corpus").fetchall()
+    if (len(documents) != meta["document_count"] or len(passages) != meta["passage_count"]
+            or digest([p["passage_id"] for p in passages]) != meta["row_map_sha256"]
+            or digest([documents, passages]) != meta["records_sha256"]
+            or corpus != [(digest(meta["source"]), meta["records_sha256"])]):
+        raise ValueError("lexical bundle row map, records or source version mismatch")
+    return tuple(p["passage_id"] for p in passages), tuple(p["document_id"] for p in passages)
+
+
+def _read_artifacts(directory):
+    """Check the manifest and file contents before trusting a row mapping."""
+    files = list(directory.iterdir())
+    names = {p.name for p in files}
+    base = {"index.sqlite", "bundle.json"}
+    if directory.is_symlink() or names not in (base, base | {"documents.npy"}):
+        raise ValueError("expected a complete v2 lexical bundle")
+    path = directory / "index.sqlite"
+    manifest_path = directory / "bundle.json"
+    if any(p.is_symlink() or not p.is_file() for p in files):
+        raise ValueError("bundle artifacts must be regular files")
+    meta = json.loads(manifest_path.read_bytes())
+    if not isinstance(meta, dict) or not isinstance(meta.get("source"), dict):
+        raise ValueError("invalid lexical bundle manifest")
+    if ("dense" in meta) != ("documents.npy" in names):
+        raise ValueError("incomplete dense bundle")
+    dataset = meta["source"].get("dataset_id")
+    if not isinstance(dataset, str) or not dataset.strip():
+        raise ValueError("missing dataset ID")
+    if (meta.get("version"), meta.get("mode"), meta.get("tokenizer")) != (2, "lexical", "unicode61"):
+        raise ValueError("incompatible lexical bundle")
+    identity = {k: v for k, v in meta.items() if k != "bundle_id"}
+    if meta.get("bundle_id") != digest(identity) or checksum(path) != meta.get("sqlite_sha256"):
+        raise ValueError("lexical bundle checksum mismatch")
+    matrix = dense.read_matrix(directory / "documents.npy", meta) if "dense" in meta else None
+    return meta, matrix
+
+
+def read_database(directory):
+    uri = (directory / "index.sqlite").resolve().as_uri() + "?mode=ro&immutable=1"
+    return closing(sqlite3.connect(uri, uri=True))
 
 
 @contextmanager
-def open_index(directory, *, expected_encoder=None):
+def open_index(directory):
     directory = Path(directory)
-    meta = json.loads((directory / "bundle.json").read_bytes())
-    encoding = meta["embedding"]
-    name = encoding["encoder"]
-    if (meta["version"] != 1 or name not in MODELS or encoding != embedding_contract(name)
-            or (expected_encoder is not None and name != expected_encoder)):
-        raise ValueError("incompatible index or fixed query contract")
-    if meta["sha256"] != {file: checksum(directory / file) for file in ARTIFACTS}:
-        raise ValueError("index artifact checksum mismatch")
-    keys = tuple(meta["block_ids"])
-    with closing(sqlite3.connect((directory / "index.sqlite").resolve().as_uri() + "?mode=ro&immutable=1",
-                                 uri=True)) as db:
-        rows = db.execute("SELECT block_id FROM blocks ORDER BY rowid")
-        if not keys or tuple(r[0] for r in rows) != keys or len(keys) != meta["block_count"]:
-            raise ValueError("vector row map differs from SQLite blocks")
-        corpus = db.execute("SELECT manifest_sha256, blocks_sha256 FROM corpus").fetchone()
-        if corpus != (meta["manifest_sha256"], meta["blocks_sha256"]):
-            raise ValueError("corpus version mismatch")
-        db.execute("SELECT rowid FROM blocks_fts WHERE blocks_fts MATCH ? LIMIT 1", ('"index"',)).fetchone()
-        matrices = []
-        for file, count in (("documents.npy", len(keys)), ("queries.npy", len(QUERIES))):
-            matrix = np.load(directory / file, allow_pickle=False, mmap_mode="r")
-            if (matrix.dtype != np.float32 or matrix.shape != (count, encoding["width"])
-                    or not np.allclose(np.linalg.norm(matrix, axis=1), 1.0, atol=1e-5)):
-                raise ValueError(f"incompatible or unnormalized vectors in {file}")
-            matrices.append(matrix)
-        queries = dict(zip(QUERIES, matrices[1], strict=True))
-        hashes = {key: hashlib.sha256(row.tobytes()).hexdigest() for key, row in queries.items()}
-        if hashes != meta["query_vector_sha256"]:
-            raise ValueError("query vectors differ from their dimension mapping")
-        yield Index(db, matrices[0], queries, keys, meta)
+    meta, matrix = _read_artifacts(directory)
+    with read_database(directory) as db:
+        ids, parents = _verify_rows(db, meta)
+        # FTS5 checks its postings against the content table via a write command.
+        # Run it on a disposable copy so the published database stays immutable.
+        with closing(sqlite3.connect(":memory:")) as check:
+            db.backup(check)
+            try:
+                check.execute(FTS_INTEGRITY_CHECK)
+            except sqlite3.Error as exc:
+                raise ValueError("invalid lexical FTS5 index") from exc
+        rows = None
+        if matrix is not None:
+            rows = dense.DenseRows(matrix, ids, {key: i for i, key in enumerate(ids)}, parents)
+        yield SearchIndex(db, meta, rows)
 
 
-def build_index(blocks_path, output, encoder, *, fixture_manifest=None):
-    from ingestion.cli import BundleError, verify_bundle
-
-    if blocks_path.name != "blocks.jsonl":
-        raise ValueError("supply blocks.jsonl from the Phase 1 bundle")
-    folder = blocks_path.parent
-    source = json.loads((folder / "manifest.json").read_bytes())
-    release = source["kind"] != "fixture"
-    try:
-        files = verify_bundle(folder, root=ROOT, manifest_path=fixture_manifest, release=release)
-    except BundleError as error:
-        raise ValueError(f"Phase 1 bundle verification failed: {error}") from error
-    report = json.loads(files["report.json"])
+def build_lexical(output, source, documents, passages):
+    """Publish only a verified, complete build. Matching retries verify the existing output."""
+    output = Path(output)
+    passages = sorted(passages, key=lambda p: p["passage_id"])
+    if not passages:
+        raise ValueError("cannot index an empty corpus")
+    for key, document in documents.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("invalid document ID")
+        if not document.get("attribution") or not document.get("license") or not document.get("reuse"):
+            raise ValueError(f"missing attribution, license or reuse decision for {key}")
+    for passage in passages:
+        if not passage["passage_id"].strip() or not passage["text"].strip():
+            raise ValueError("empty passage ID or text")
+        if passage["document_id"] not in documents:
+            raise ValueError(f"unknown parent for passage {passage['passage_id']}")
+    meta = {
+        "version": 2, "mode": "lexical", "tokenizer": "unicode61", "source": source,
+        "document_count": len(documents), "passage_count": len(passages),
+        "row_map_sha256": digest([p["passage_id"] for p in passages]),
+        "records_sha256": digest([documents, passages]),
+    }
 
     if output.exists() or output.is_symlink():
-        with open_index(output, expected_encoder=encoder) as index:
-            if any(index.metadata[key] != report[key] for key in ("manifest_sha256", "blocks_sha256")):
-                raise ValueError("existing output has a different corpus; choose a new directory")
-        return
-    papers = json.loads(files["manifest.json"])["papers"]
-    blocks = [json.loads(line) for line in files["blocks.jsonl"].splitlines()]
-    width = MODELS[encoder][1]
+        with open_index(output) as index:
+            if index.dense is not None or any(index.manifest[key] != val for key, val in meta.items()):
+                raise ValueError("different corpus or configuration at output; choose a new directory")
+            return index.manifest
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=output.parent) as temporary:
-        stage = Path(temporary) / "index"
+    with TemporaryDirectory(dir=output.parent) as tmp:
+        stage = Path(tmp) / "index"
         stage.mkdir()
-        write_database(stage / "index.sqlite", papers, blocks, report)
-        with offline_encoder(encoder) as encode:
-            for name, texts, task in (("documents", [b["text"] for b in blocks], DOCUMENT),
-                                      ("queries", list(QUERIES.values()), QUERY)):
-                vectors = normalized(encode(texts, task), len(texts), width)
-                np.save(stage / f"{name}.npy", vectors, allow_pickle=False)
-        query_matrix = np.load(stage / "queries.npy", allow_pickle=False)
-        meta = {
-            "query_vector_sha256": {key: hashlib.sha256(row.tobytes()).hexdigest()
-                                    for key, row in zip(QUERIES, query_matrix, strict=True)},
-            "version": 1, "embedding": embedding_contract(encoder),
-            "manifest_sha256": report["manifest_sha256"], "blocks_sha256": report["blocks_sha256"],
-            "block_count": len(blocks), "block_ids": [b["block_id"] for b in blocks],
-            "sha256": {name: checksum(stage / name) for name in ARTIFACTS},
-        }
-        (stage / "bundle.json").write_text(json.dumps(meta, indent=2) + "\n")
-        with open_index(stage, expected_encoder=encoder):
-            pass
-        stage.rename(output)
+        db_path = stage / "index.sqlite"
+        doc_rows = ((key, json.dumps(documents[key], sort_keys=True)) for key in sorted(documents))
+        block_rows = ((i, p["passage_id"], p["document_id"], p["text"], json.dumps(p, sort_keys=True))
+                      for i, p in enumerate(passages, 1))
+        corpus = {"manifest_sha256": digest(source), "blocks_sha256": meta["records_sha256"]}
+        with closing(sqlite3.connect(db_path)) as db, db:
+            write_database_rows(db, doc_rows, block_rows, corpus)
+        meta["sqlite_sha256"] = checksum(db_path)
+        return _publish(stage, output, meta)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    build = commands.add_parser("build")
-    build.add_argument("--blocks", type=Path, required=True)
-    build.add_argument("--out", type=Path, required=True)
-    build.add_argument("--embedding", choices=MODELS, required=True)
-    build.add_argument("--fixture-manifest", type=Path, help="pinned source manifest for a synthetic fixture build")
-    lexical = commands.add_parser("build-lexical", help="adapt a verified PDF bundle for arbitrary lexical search")
-    lexical.add_argument("--source", type=Path, required=True)
-    lexical.add_argument("--out", type=Path, required=True)
-    lexical.add_argument("--data-root", type=Path, default=ROOT, help="checkout with pinned PDFs and manifest")
-    lexical.add_argument("--fixture-manifest", type=Path)
-    extend = commands.add_parser("add-dense")
-    extend.add_argument("--from-bundle", type=Path, required=True)
-    extend.add_argument("--out", type=Path, required=True)
-    verify = commands.add_parser("verify")
-    verify.add_argument("--bundle", type=Path, required=True)
-    verify.add_argument("--embedding", choices=MODELS)
-    args = parser.parse_args()
-    if args.command == "add-dense":
-        from .dense import EncoderUnavailable
-        from .lexical_index import add_dense
-
-        try:
-            print(json.dumps(add_dense(args.from_bundle, args.out), indent=2))
-        except EncoderUnavailable as exc:
-            parser.exit(1, f"{exc}: {exc.__cause__}\n")
-        return
-    if args.command == "build-lexical":
-        from ingestion.cli import BundleError
-        from .lexical_index import build_pdf_lexical
-
-        try:
-            meta = build_pdf_lexical(args.source, args.out, root=args.data_root, fixture_manifest=args.fixture_manifest)
-        except BundleError as exc:
-            raise ValueError(f"PDF source verification failed: {exc}") from exc
-        print(json.dumps(meta, indent=2))
-        return
-    if args.command == "verify" and json.loads((args.bundle / "bundle.json").read_bytes())["version"] == 2:
-        from .lexical_index import open_lexical
-
-        if args.embedding is not None:
-            raise ValueError("--embedding applies to v1 indexes only")
-        with open_lexical(args.bundle) as index:
-            print(f"Verified v2 bundle {index.manifest['bundle_id']}, {index.manifest['passage_count']} passages")
-        return
-    if args.command == "build":
-        build_index(args.blocks, args.out, args.embedding, fixture_manifest=args.fixture_manifest)
-        directory = args.out
+def _publish(stage, output, meta):
+    meta["bundle_id"] = digest(meta)
+    (stage / "bundle.json").write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    if "dense" in meta:
+        # add_dense inherited the verified source's SQLite checksum and row map.
+        # Check the copy and new matrix without scanning the same rows and postings twice.
+        stored, _ = _read_artifacts(stage)
+        if stored != meta:
+            raise ValueError("staged dense manifest changed")
+        dataset = meta["source"]["dataset_id"]
+        if dataset in (ingest_papers.PAPERS, ingest_papers.FIXTURE):
+            # Permissions may have changed during encoding. The SQLite rows were verified on entry.
+            manifest = ingest_papers.pdf_manifest(dataset)
+            if ingest_papers.pdf_metadata(dataset, manifest)[0] != meta["source"]:
+                raise ValueError("pinned PDF manifest changed during encoding")
     else:
-        directory = args.bundle
-    with open_index(directory, expected_encoder=args.embedding) as index:
-        print(f"Verified {directory}: {index.metadata['embedding']['model']}, "
-              f"{len(index.block_ids)} blocks, {len(index.queries)} fixed queries")
+        with open_index(stage):
+            pass
+    stage.rename(output)
+    return meta
 
 
-if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as error:
-        sys.exit(f"Index error: {error}")
+def add_dense(source, output):
+    """Extend a verified immutable lexical snapshot in a fresh sibling staging directory."""
+    output = Path(output)
+    with open_index(source) as index:
+        if index.dense is not None:
+            raise ValueError("expected a lexical-only source")
+
+        if output.exists() or output.is_symlink():
+            with open_index(output) as existing:
+                base = {k: v for k, v in existing.manifest.items() if k not in ("dense", "bundle_id")}
+                if existing.dense is None or digest(base) != index.manifest["bundle_id"]:
+                    raise ValueError("different source or encoder at output")
+                return existing.manifest
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output.parent) as tmp:
+            stage = Path(tmp) / "dense"
+            stage.mkdir()
+            shutil.copyfile(Path(source) / "index.sqlite", stage / "index.sqlite")
+            meta = dict(index.manifest)
+            del meta["bundle_id"]
+            matrix = np.empty((meta["passage_count"], dense.WIDTH), dtype=np.float32)
+            cursor = index.db.execute("SELECT text FROM blocks ORDER BY rowid")
+            truncated = 0
+            for start in range(0, len(matrix), dense.BATCH):
+                texts = [row[0] for row in cursor.fetchmany(dense.BATCH)]
+                batch, count = dense.encode(texts, query=False)
+                matrix[start:start + len(texts)] = batch
+                truncated += count
+            path = stage / "documents.npy"
+            np.save(path, matrix, allow_pickle=False)
+            meta["dense"] = {"encoder": dense.CONTRACT, "matrix_sha256": checksum(path),
+                             "records_sha256": meta["records_sha256"], "row_map_sha256": meta["row_map_sha256"],
+                             "truncated_documents": truncated}
+            return _publish(stage, output, meta)

@@ -1,108 +1,37 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { compare, dimensionIds, dimensions, loadPapers, type Matrix, type Paper } from './api'
-import { ComparisonMatrix, paperTitle } from './ComparisonMatrix'
 import { SearchLab } from './SearchLab'
 import './style.css'
 
-type Result = { kind: 'idle' | 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; matrix: Matrix }
-
-function message(error: unknown) {
-  return error instanceof Error ? error.message : 'The service could not be reached.'
+function Header() {
+  const guide = useRef<HTMLDialogElement>(null)
+  return <header>
+    <div className="bar">
+      <span className="brand">
+        <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+          <rect width="36" height="36" rx="9" fill="currentColor" />
+          <path d="M8 23l10 5 10-5M8 18l10 5 10-5M8 13l10 5 10-5-10-5z"
+            fill="none" stroke="#f7f9ec" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
+        </svg>Project Nous
+      </span>
+      <span className="local">Local search</span>
+      <button className="guide" onClick={() => guide.current?.showModal()}>
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M10 5Q6 2 1.5 4v12Q6 14 10 17q4-3 8.5-1V4Q14 2 10 5v12" fill="none" stroke="currentColor" strokeWidth="1.4"/>
+        </svg>Lab guide
+      </button>
+    </div>
+    <dialog aria-labelledby="guide" ref={guide}>
+      <form method="dialog"><button aria-label="Close guide">×</button></form>
+      <h2 id="guide">Compare two runs</h2>
+      <h3>1. Rank passages</h3>
+      <p>Try an example query. Lexical search uses BM25 to rank matching terms. Dense search uses cosine similarity to find related meanings. Hybrid RRF combines the two lists by rank.</p>
+      <h3>2. Change one setting</h3>
+      <p>Lower the byte budget and run again. The ranking stays the same, but fewer whole passages may fit. A paper filter changes which passages can compete in the first place.</p>
+      <h3>3. Check the evidence</h3>
+      <p>Review movement since the previous run, then inspect a source page or record. Run details include timings and a JSON export with your query and passage text. Keep exports private.</p>
+    </dialog>
+  </header>
 }
 
-function Comparison() {
-  const [papers, setPapers] = useState<Paper[]>([])
-  const [libraryError, setLibraryError] = useState('')
-  const [libraryAttempt, setLibraryAttempt] = useState(0)
-  const [selected, setSelected] = useState<string[]>([])
-  const [result, setResult] = useState<Result>({ kind: 'idle' })
-  const current = useRef<AbortController | null>(null)
-
-  useEffect(() => {
-    const request = new AbortController()
-    loadPapers(request.signal).then(rows => {
-      if (request.signal.aborted) return
-      setPapers(rows)
-      setSelected(rows.slice(0, 2).map(p => p.paper_version_id))
-    }).catch(error => { if (!request.signal.aborted) setLibraryError(message(error)) })
-    return () => { request.abort(); current.current?.abort() }
-  }, [libraryAttempt])
-
-  function toggle(id: string) {
-    current.current?.abort()
-    setResult({ kind: 'idle' })
-    setSelected(ids => ids.includes(id) ? ids.filter(i => i !== id) : [...ids, id])
-  }
-
-  const selectedPapers = selected.map(id => papers.find(p => p.paper_version_id === id)!)
-
-  async function run() {
-    current.current?.abort()
-    const request = new AbortController()
-    current.current = request
-    setResult({ kind: 'loading' })
-    try {
-      const matrix = await compare(selectedPapers, request.signal)
-      if (!request.signal.aborted) setResult({ kind: 'ready', matrix })
-    } catch (error) {
-      if (!request.signal.aborted) setResult({ kind: 'error', message: message(error) })
-    }
-  }
-
-  return (
-    <main>
-      <h1>Compare papers</h1>
-      <p className="intro">Compare retrieval methods across four dimensions using synthetic research papers.</p>
-      <div className="workspace">
-        <section className="library" aria-labelledby="library">
-          <h2 id="library">Paper library</h2><p className="hint">Select two or three papers.</p>
-          {libraryError ? <div role="alert">{libraryError}<button onClick={() => {
-            setLibraryError(''); setLibraryAttempt(n => n + 1)
-          }}>Retry library</button></div> : papers.length === 0 ? <p role="status">Loading papers…</p> :
-          <fieldset><legend className="sr-only">Papers to compare</legend>
-            {papers.map(p => <label key={p.paper_version_id} className={selected.includes(p.paper_version_id) ? 'chosen' : ''}>
-              <input type="checkbox" checked={selected.includes(p.paper_version_id)}
-                disabled={!selected.includes(p.paper_version_id) && selected.length >= 3}
-                onChange={() => toggle(p.paper_version_id)} />
-              <span>{paperTitle(p)}<small>{p.paper_version_id}</small></span>
-            </label>)}
-          </fieldset>}
-          <div className="selection-count" aria-live="polite">{selected.length} selected</div>
-          <button className="compare" disabled={selected.length < 2 || result.kind === 'loading'} onClick={run}>
-            {result.kind === 'loading' ? 'Comparing…' : 'Compare papers'} <span aria-hidden="true">→</span>
-          </button>
-        </section>
-        <section className="results" aria-labelledby="results">
-          <h2 id="results">Comparison matrix</h2>
-          {result.kind === 'ready' ? <>
-            <p className="hint" role="status">{result.matrix.paper_version_ids.length} papers · 4 dimensions. Select a claim to inspect its evidence.</p>
-            <ComparisonMatrix matrix={result.matrix} papers={selectedPapers} />
-          </> : result.kind === 'error' ?
-            <div className="error" role="alert"><h3>Comparison unavailable</h3><p>{result.message}</p></div> :
-            result.kind === 'loading' ? <p className="notice" role="status">Comparing the selected papers…</p> :
-            <><p className="hint">Run a comparison to see the papers side by side.</p>
-              <dl>{dimensionIds.map(dim => <div key={dim}><dt>{dimensions[dim][0]}</dt><dd>{dimensions[dim][1]}</dd></div>)}</dl>
-            </>}
-        </section>
-      </div>
-    </main>
-  )
-}
-
-function App() {
-  const lab = location.pathname === '/lab'
-  document.title = (lab ? 'Retrieval Lab' : 'Compare papers') + ' · Project Nous'
-  return <>
-    <header><div className="bar"><span className="brand"><b aria-hidden="true">N</b>Project Nous</span>
-      <nav aria-label="Workspace">
-        <a href="/lab" aria-current={lab ? 'page' : undefined}>Retrieval Lab</a>
-        <a href="/" aria-current={lab ? undefined : 'page'}>Comparison matrix</a>
-      </nav>
-      <span className="mode">{lab ? 'Local search' : 'Fixture example'}</span>
-    </div></header>
-    {lab ? <SearchLab /> : <Comparison />}
-  </>
-}
-
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(<><Header /><SearchLab /></>)

@@ -1,5 +1,5 @@
 {
-  "bundle_id": "fixture",
+  "bundle_alias": "fixture",
   "query": "training inference plain text passages",
   "mode": "lexical",
   "k": 5,

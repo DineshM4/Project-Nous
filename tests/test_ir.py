@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.lexical_index import build_lexical
+from backend.indexing import build_lexical
 from eval import ir
 from ingestion import scifact
 from ingestion.contracts import digest

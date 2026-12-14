@@ -4,130 +4,25 @@ import sqlite3
 import numpy as np
 import pytest
 
-from backend import embeddings, indexing
-from ingestion.cli import build_bundle
+from backend import indexing
+from backend.indexing import build_lexical, open_index
+from ingestion.ingest_papers import FIXTURE
+from ingestion.normalize import pdf_records
 from ingestion.contracts import digest
 
 
 @pytest.fixture
-def source(tmp_path):
-    root = indexing.ROOT
-    folder = tmp_path / "source"
-    build_bundle(root / "tests/fixtures/corpus/manifest.json", folder, root=root)
-    return folder / "blocks.jsonl"
+def source():
+    return pdf_records(FIXTURE)
 
 
-@pytest.fixture
-def bundle(source, tmp_path):
-    output = tmp_path / "index"
-    indexing.build_index(source, output, "fixture")
-    return output
-
-
-def test_fixture_reopens_and_rebuilds_without_drift(source, bundle, tmp_path, monkeypatch):
-    second = tmp_path / "second"
-    indexing.build_index(source, second, "fixture")
-    assert {p.name: p.read_bytes() for p in bundle.iterdir()} == {
-        p.name: p.read_bytes() for p in second.iterdir()
-    }
-    monkeypatch.setattr(indexing, "offline_encoder", lambda *args: pytest.fail("unexpected embedding"))
-    indexing.build_index(source, bundle, "fixture")
-    with indexing.open_index(bundle) as index:
-        expected = [json.loads(line) for line in source.read_text().splitlines()]
-        restored = [json.loads(r[0]) for r in index.db.execute("SELECT canonical FROM blocks ORDER BY rowid")]
-        assert restored == expected
-        assert index.block_ids == tuple(b["block_id"] for b in expected)
-        assert index.documents.shape == (10, 64)
-        assert not index.documents.flags.writeable
-        assert list(index.queries) == list(embeddings.QUERIES)
-        for text, vector in zip(embeddings.QUERIES.values(), index.queries.values(), strict=True):
-            raw = embeddings.fixture_vectors([text], embeddings.QUERY)
-            np.testing.assert_allclose(vector, raw[0] / np.linalg.norm(raw))
-        term = indexing.lexical_query('retrieval") OR (*)')
-        hits = index.db.execute("SELECT rowid FROM blocks_fts WHERE blocks_fts MATCH ?", (term,)).fetchall()
-        assert hits
-        assert indexing.lexical_query('!?:*') == ""
-        with pytest.raises(sqlite3.OperationalError, match="readonly"):
-            index.db.execute("DELETE FROM blocks")
-    with pytest.raises(ValueError, match="incompatible"):
-        with indexing.open_index(bundle, expected_encoder="gemini"):
-            pass
-
-
-@pytest.mark.parametrize("damage", ["checksum", "shape", "zero", "row_map", "stale_query", "missing_query", "model", "query_order"])
-def test_rejects_invalid_bundle(bundle, damage):
-    path = bundle / "bundle.json"
-    meta = json.loads(path.read_bytes())
-    if damage in {"shape", "zero", "checksum"}:
-        queries = bundle / "queries.npy"
-        shape = (3, 64) if damage == "shape" else (4, 64)
-        np.save(queries, np.zeros(shape, dtype=np.float32))
-        if damage != "checksum":
-            meta["sha256"][queries.name] = indexing.checksum(queries)
-    elif damage == "query_order":
-        queries = bundle / "queries.npy"
-        np.save(queries, np.load(queries)[::-1])
-        meta["sha256"][queries.name] = indexing.checksum(queries)
-    elif damage == "row_map":
-        meta["block_ids"].reverse()
-    elif damage == "stale_query":
-        meta["embedding"]["queries"][0]["text"] += " again"
-    elif damage == "missing_query":
-        meta["embedding"]["queries"].pop()
-    elif damage == "model":
-        meta["embedding"]["model"] = "unrelated-model"
-    path.write_text(json.dumps(meta))
-    with pytest.raises(ValueError):
-        with indexing.open_index(bundle):
-            pass
-
-
-def test_source_mismatch_preserves_output(source, bundle):
-    previous = {p.name: p.read_bytes() for p in bundle.iterdir()}
-    source.write_bytes(source.read_bytes() + b"\n")
-    with pytest.raises(ValueError, match="Phase 1 bundle verification failed"):
-        indexing.build_index(source, bundle, "fixture")
-    assert {p.name: p.read_bytes() for p in bundle.iterdir()} == previous
-
-
-def test_gemini_build_and_failure(source, tmp_path, monkeypatch):
-    from google import genai
-    from unittest.mock import MagicMock
-
-    output = tmp_path / "index"
-    client = MagicMock()
-    monkeypatch.setattr(genai, "Client", lambda **kwargs: client)
-    monkeypatch.setattr(embeddings.sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(embeddings.getpass, "getpass", lambda _: "fixture-only")
-    calls = []
-    def embed(*, model, contents, config):
-        calls.append((model, config.task_type, config.output_dimensionality, len(contents)))
-        response = MagicMock()
-        response.embeddings = [MagicMock(values=[1.0] * 768) for _ in contents]
-        return response
-    endpoint = client.__enter__.return_value.models.embed_content
-    endpoint.side_effect = embed
-    indexing.build_index(source, output, "gemini")
-    assert calls == [
-        ("gemini-embedding-001", embeddings.DOCUMENT, 768, 10),
-        ("gemini-embedding-001", embeddings.QUERY, 768, 4),
-    ]
-    endpoint.side_effect = ValueError("secret test sentinel")
-    broken = tmp_path / "failed"
-    with pytest.raises(ValueError, match=r"^Gemini embedding request failed \(ValueError\)$"):
-        indexing.build_index(source, broken, "gemini")
-    assert not broken.exists()
-    with indexing.open_index(output, expected_encoder="gemini") as index:
-        assert index.documents.shape == (10, 768)
-
-
-@pytest.mark.parametrize("kind", ["corpus", "v1", "lexical", "dense"])
+@pytest.mark.parametrize("kind", ["lexical", "dense"])
 def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, monkeypatch, kind):
     import errno
     from pathlib import Path
 
     from backend import dense
-    from backend.lexical_index import add_dense, build_pdf_lexical
+    from backend.indexing import add_dense
 
     def unit_vectors(texts, *, query):
         vectors = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
@@ -137,15 +32,11 @@ def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, mo
     monkeypatch.setattr(dense, "encode", unit_vectors)
     base = tmp_path / "base"
     if kind == "dense":
-        build_pdf_lexical(source.parent, base)
+        build_lexical(base, *source)
 
     def build(path):
-        if kind == "corpus":
-            build_bundle(indexing.ROOT / "tests/fixtures/corpus/manifest.json", path, root=indexing.ROOT)
-        elif kind == "v1":
-            indexing.build_index(source, path, "fixture")
-        elif kind == "lexical":
-            build_pdf_lexical(source.parent, path)
+        if kind == "lexical":
+            build_lexical(path, *source)
         else:
             add_dense(base, path)
 
@@ -165,64 +56,59 @@ def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, mo
     assert collision.value.errno in (errno.EEXIST, errno.ENOTEMPTY)
     assert {p.name: p.read_bytes() for p in output.iterdir()} == expected
     build(output)
-    if kind == "v1":
-        with indexing.open_index(output, expected_encoder="fixture") as index:
-            assert index.metadata["block_count"] == 10
+
+
+def test_dense_publication_rechecks_pdf_manifest(lexical_bundle, tmp_path, monkeypatch):
+    from backend import dense
+    from ingestion import ingest_papers
+
+    def change_during_encoding(texts, *, query):
+        manifest = ingest_papers.pdf_manifest(FIXTURE)
+        manifest.papers[0].attribution.title = "Revised"
+        monkeypatch.setattr(ingest_papers, "pdf_manifest", lambda dataset: manifest)
+        matrix = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+        matrix[:, 0] = 1
+        return matrix, 0
+
+    monkeypatch.setattr(dense, "encode", change_during_encoding)
+    with pytest.raises(ValueError, match="manifest changed during encoding"):
+        indexing.add_dense(lexical_bundle, tmp_path / "dense")
+    assert not (tmp_path / "dense").exists()
 
 
 def test_staged_lexical_build_checks_postings_before_publication(source, tmp_path, monkeypatch):
-    from backend import lexical_index
-
-    write = lexical_index.write_database_rows
+    write = indexing.write_database_rows
 
     def omit_postings(db, *args):
         write(db, *args)
         db.execute("INSERT INTO blocks_fts(blocks_fts) VALUES ('delete-all')")
 
-    monkeypatch.setattr(lexical_index, "write_database_rows", omit_postings)
+    monkeypatch.setattr(indexing, "write_database_rows", omit_postings)
     output = tmp_path / "broken"
     with pytest.raises(ValueError, match="FTS5"):
-        lexical_index.build_pdf_lexical(source.parent, output)
+        build_lexical(output, *source)
     assert not output.exists()
 
 
-def test_fixture_manifest_cannot_override_release_verification(source, tmp_path):
-    manifest = source.parent / "manifest.json"
-    snapshot = json.loads(manifest.read_bytes())
-    snapshot["kind"] = "arxiv"
-    manifest.write_text(json.dumps(snapshot))
-    with pytest.raises(ValueError, match="release verification uses the repository corpus manifest"):
-        indexing.build_index(source, tmp_path / "index", "fixture",
-                             fixture_manifest=indexing.ROOT / "tests/fixtures/comparisons/sources/manifest.json")
-    assert not (tmp_path / "index").exists()
-
-
 def test_pdf_lexical_snapshot_and_rebuild(source, tmp_path):
-    from backend.lexical_index import build_pdf_lexical, open_lexical
-
     first = tmp_path / "lexical"
-    meta = build_pdf_lexical(source.parent, first)
-    assert build_pdf_lexical(source.parent, first) == meta
-    assert build_pdf_lexical(source.parent, tmp_path / "rebuilt") == meta
-    original = {b["block_id"]: b for b in map(json.loads, source.read_text().splitlines())}
-    with open_lexical(first) as index:
-        assert index.manifest["document_count"] == 1
-        for key, canonical in index.db.execute("SELECT block_id, canonical FROM blocks ORDER BY rowid"):
-            record = json.loads(canonical)
-            assert record["passage_id"] == key
-            assert record["content_sha256"] == original[key]["content_sha256"]
-            assert record["locator"]["source_spans"] == original[key]["source_spans"]
-            assert record["locator"]["value"] == original[key]["locator"]["value"]
+    meta = build_lexical(first, *source)
+    assert build_lexical(first, *source) == meta
+    assert build_lexical(tmp_path / "rebuilt", *pdf_records(FIXTURE)) == meta
+    assert meta["document_count"] == 3 and meta["passage_count"] == 20
+    # Frozen pre-consolidation digest covers the text, titles, links, pages and native spans.
+    assert meta["records_sha256"] == "a91a738f0bf9b354e98733850c5c621a5dab3196f5cd35ed1428269c73f38e57"
+    with open_index(first) as index:
+        rows = [json.loads(value) for value, in index.db.execute("SELECT canonical FROM blocks ORDER BY rowid")]
+        assert rows == sorted(source[2], key=lambda p: p["passage_id"])
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
             index.db.execute("DELETE FROM blocks")
 
 
 @pytest.mark.parametrize("damage", ["sqlite", "row_map", "version", "missing"])
 def test_lexical_bundle_rejects_damage(source, tmp_path, damage):
-    from backend.lexical_index import build_pdf_lexical, open_lexical
-
     target = tmp_path / "lexical"
-    meta = build_pdf_lexical(source.parent, target)
+    meta = build_lexical(target, *source)
     if damage == "missing":
         (target / "index.sqlite").unlink()
     elif damage == "sqlite":
@@ -237,8 +123,31 @@ def test_lexical_bundle_rejects_damage(source, tmp_path, damage):
         meta["bundle_id"] = digest(meta)
         (target / "bundle.json").write_text(json.dumps(meta))
     with pytest.raises(ValueError):
-        with open_lexical(target):
+        with open_index(target):
             pass
+
+
+@pytest.mark.parametrize("damage", ["hash", "link", "page", "oversize", "span"])
+def test_bad_pdf_passage_never_publishes(tmp_path, source, damage):
+    from hashlib import sha256
+
+    row = source[2][0]
+    loc = row["locator"]
+    if damage == "hash":
+        row["text"] += "changed"
+    elif damage == "page":
+        loc["value"] = 999
+        loc["source_link"] = loc["source_link"].split("#")[0] + "#page=999"
+    elif damage == "link":
+        loc["source_link"] = "other.pdf#page=1"
+    elif damage == "span":
+        loc["source_spans"][0]["end"] = 0
+    else:
+        row["text"] = "é" * 1025
+        row["content_sha256"] = sha256(row["text"].encode()).hexdigest()
+    with pytest.raises(ValueError):
+        build_lexical(tmp_path / "bad", *source)
+    assert not (tmp_path / "bad").exists()
 
 
 def test_scifact_rejects_unpinned_inputs(tmp_path):
@@ -286,7 +195,6 @@ def test_dataset_passage_preserves_native_fields_and_identity():
 
 @pytest.mark.parametrize("damage", ["rights", "parent", "text", "locator", "record_id", "passage_id", "dataset_id"])
 def test_bad_passage_never_publishes(tmp_path, damage):
-    from backend.lexical_index import build_lexical
     from ingestion.scifact import corpus_records
 
     documents, passages = corpus_records(b'{"_id":"1","title":"A","text":"An abstract."}')
@@ -322,10 +230,8 @@ def test_bad_passage_never_publishes(tmp_path, damage):
 def test_lexical_verification_checks_database_contents(source, tmp_path, damage):
     from contextlib import closing
 
-    from backend.lexical_index import build_pdf_lexical, open_lexical
-
     target = tmp_path / "lexical"
-    meta = build_pdf_lexical(source.parent, target)
+    meta = build_lexical(target, *source)
     path = target / "index.sqlite"
     with closing(sqlite3.connect(path)) as db, db:
         db.execute(damage)
@@ -335,7 +241,7 @@ def test_lexical_verification_checks_database_contents(source, tmp_path, damage)
     meta["bundle_id"] = digest(meta)
     (target / "bundle.json").write_text(json.dumps(meta))
     with pytest.raises(ValueError):
-        with open_lexical(target):
+        with open_index(target):
             pass
 
 
@@ -355,7 +261,6 @@ def test_scifact_warns_about_duplicate_query_text_across_distinct_ids():
 
 @pytest.mark.parametrize("fault", ["release", "offsets"])
 def test_scifact_locator_must_match_source_and_text(tmp_path, fault):
-    from backend.lexical_index import build_lexical
     from ingestion import scifact
 
     docs, passages = scifact.corpus_records(b'{"_id":"a","title":"ABC","text":"body"}')

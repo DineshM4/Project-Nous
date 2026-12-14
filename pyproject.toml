@@ -10,10 +10,9 @@ dependencies = [
 ]
 
 [dependency-groups]
-provider = ["google-genai==3.6.1", "httpx2"]
 local-model = ["sentence-transformers", "torch==2.13.0", "transformers==5.8.1"]
 ingestion = ["pymupdf==1.28.2", "certifi==2026.11.20"]
-test = [{ include-group = "ingestion" }, { include-group = "provider" }, "pytest==9.1.1"]
+test = [{ include-group = "ingestion" }, "httpx2", "pytest==9.1.1"]
 qdrant = [
     "httpx2",
     "qdrant-client==1.18.0",

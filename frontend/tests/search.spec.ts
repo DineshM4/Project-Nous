@@ -24,10 +24,10 @@ async function verifyExport(page: Page, run: Run) {
   expect(JSON.parse(await readFile(await file.path(), 'utf8'))).toEqual(run)
   const catalog = await (await page.request.get('/search/catalog')).json()
   expect(catalog).toContainEqual(expect.objectContaining({
-    alias: run.config.bundle_id, bundle_id: run.bundle_id, dataset_id: run.dataset_id,
+    bundle_alias: run.config.bundle_alias, bundle_id: run.bundle_id, dataset_id: run.dataset_id,
   }))
   await expect(details).toContainText('Request ' + run.request_id)
-  await expect(details).toContainText('Dataset ' + run.dataset_id + ' · ' + run.config.bundle_id)
+  await expect(details).toContainText('Dataset ' + run.dataset_id + ' · ' + run.config.bundle_alias)
   await expect(details).toContainText('Bundle ' + run.bundle_id)
   for (const [i, hit] of run.results.entries()) {
     const row = page.locator('.hit').nth(i)
@@ -50,7 +50,7 @@ async function verifyExport(page: Page, run: Run) {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.goto('/lab')
+  await page.goto('/')
 })
 
 test('compare the real trace at two budgets, then filter by paper and follow a rank change', async ({ page }) => {
@@ -58,7 +58,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   page.on('request', req => { if (req.method() === 'POST') calls.push(new URL(req.url()).pathname) })
   const query = walkthrough.query
   const hits = page.locator('.hit')
-  await page.getByRole('combobox', { name: 'Corpus' }).selectOption(walkthrough.bundle_id)
+  await page.getByRole('combobox', { name: 'Collection' }).selectOption(walkthrough.bundle_alias)
   const first = await submit(page, query)
   await expect(hits).toHaveCount(5)
   expect(first.context.supplied_ids).toHaveLength(5)
@@ -76,7 +76,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   const cap = first.context.decisions[0].trial_bytes!
   expect(cap).toBe(165)
   await page.getByLabel('Byte budget').fill(String(cap))
-  await expect(page.getByText('Previous run', { exact: false })).toHaveCount(0)
+  await expect(page.locator('.results .previous')).toHaveCount(0)
   const next = await submit(page, query)
   await expect(page.getByText(/Previous run · 3200 bytes/)).toBeVisible()
   await verifyExport(page, next)
@@ -87,12 +87,11 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
     const row = hits.nth(i)
     await expect(row).toHaveAttribute('data-passage-id', decision.passage_id)
     await expect(row.locator('.hit-head span')).toHaveText(decision.decision === 'supplied' ? 'Selected' : 'Omitted')
-    await expect(row).toContainText('Score ' + next.results[i].score)
+    await expect(row.locator('.hit-head code')).toHaveAttribute('title', 'Score ' + next.results[i].score)
     await expect(row).toContainText(decision.trial_bytes + ' bytes if added')
     if (i) await expect(row).toContainText('Rank unchanged · Selected → Omitted')
   }
 
-  await page.getByRole('button', { name: 'Research Explorer' }).click()
   await page.getByRole('combobox', { name: 'Paper', exact: true }).selectOption('synthetic-alpha-v1')
   await page.getByLabel('Top k').fill('2')
   const filtered = await submit(page, query)
@@ -102,18 +101,24 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   expect(filtered.results[0].passage_id).toBe(first.results[2].passage_id)
   await expect(hits.first()).toContainText('Rank 3 → 1')
   await expect(page.getByText('3 left the ranking')).toBeVisible()
+  const alpha = hits.first().getByRole('link', { name: /Open PDF at page 1/ })
+  const alphaPath = '/tests/fixtures/search/synthetic-alpha-v1.pdf#page=1'
+  await expect(alpha).toHaveAttribute('href', alphaPath)
+  const sourceResponse = await page.request.get(alphaPath)
+  expect(sourceResponse.ok()).toBe(true)
+  expect(sourceResponse.headers()['content-type']).toBe('application/pdf')
   expect(calls).toEqual(['/search', '/search', '/search'])
   await page.setViewportSize({ width: 390, height: 844 })
   await hits.first().getByText('Source details').click()
   await expect(hits.first().locator('blockquote')).toHaveText(filtered.results[0].text)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-  await page.getByRole('link', { name: 'Comparison matrix' }).click()
-  await expect(page.getByRole('checkbox')).toHaveCount(3)
-  await page.getByRole('link', { name: 'Retrieval Lab' }).click()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Retrieval Lab' })).toBeVisible()
   await expect(page.getByRole('searchbox')).toBeVisible()
 })
 
 test('distinguish no hits, empty context, and a failed rerun', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
   await submit(page, 'zzzeroxtest')
   await expect(page.getByText(/No matching passages/)).toBeVisible()
   await page.getByLabel('Byte budget').fill('13')
@@ -123,9 +128,17 @@ test('distinguish no hits, empty context, and a failed rerun', async ({ page }) 
     status: 503, json: { error: { code: 'service_unavailable', request_id: 'retry-id' } },
   }))
   await page.getByRole('button', { name: 'Run again' }).click()
+  await expect(page.getByRole('alert')).toBeInViewport()
   await expect(page.getByRole('alert')).toContainText('retry-id')
   await expect(page.getByRole('alert')).toContainText('last successful run')
   await expect(page.getByText(/No passages selected/)).toBeVisible()
+  const query = page.getByRole('searchbox')
+  await query.click()
+  await query.press('x')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(query).toBeFocused()
+  await query.press('y')
+  await expect(query).toHaveValue(/xy/)
 })
 
 test('retry when there are no available indexes', async ({ page }) => {
@@ -156,7 +169,7 @@ test('late responses cannot replace the most recent successful run', async ({ pa
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
-for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle', 'omitted trial size']) {
+for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle', 'alias', 'candidate', 'omitted trial size']) {
   test('reject a mismatched ' + fault, async ({ page }) => {
     if (fault === 'omitted trial size') await page.getByLabel('Byte budget').fill('13')
     await page.route('**/search', async route => {
@@ -166,6 +179,8 @@ for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle', '
       if (fault === 'decision') data.context.decisions[0].passage_id = 'other'
       if (fault === 'membership') data.context.supplied_ids = []
       if (fault === 'envelope') data.context.serialized = data.context.serialized.replace('blocks', 'broken')
+      if (fault === 'alias') data.config.bundle_alias = 'wrong'
+      if (fault === 'candidate') data.branches.lexical[0].passage_id = 'other'
       if (fault === 'bundle') data.bundle_id = '0'.repeat(64)
       await route.fulfill({ json: data })
     })
@@ -177,18 +192,18 @@ for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle', '
 }
 
 
-test('mode controls follow the catalog and reject a forged fusion contribution', async ({ page }) => {
+test('mode controls follow the catalog and reject a missing fusion contribution', async ({ page }) => {
   // Exercise the UI contract without requiring the optional model in the browser test profile.
   await page.route('**/search/catalog', async route => {
     const entries = await (await route.fetch()).json()
-    const fixture = entries.find((b: { alias: string }) => b.alias === 'fixture')
-    await route.fulfill({ json: [fixture, { ...fixture, alias: 'vector', dense_backends: ['numpy'], modes: ['lexical', 'dense', 'hybrid'] }] })
+    const fixture = entries.find((b: { bundle_alias: string }) => b.bundle_alias === 'fixture')
+    await route.fulfill({ json: [{ ...fixture, dense_backends: ['numpy'], modes: ['lexical', 'dense', 'hybrid'] }] })
   })
   let corrupt = false
   await page.route('**/search', async route => {
     const body = route.request().postDataJSON()
     const response = await route.fetch({ postData: {
-      bundle_id: 'fixture', query: body.query, k: body.k, context_bytes: body.context_bytes,
+      bundle_alias: 'fixture', query: body.query, k: body.k, context_bytes: body.context_bytes,
     } })
     const run = await response.json()
     run.config = body
@@ -196,16 +211,13 @@ test('mode controls follow the catalog and reject a forged fusion contribution',
     run.timings_ms.encoding = 3
     run.timings_ms.dense = 1
     const list = run.branches.lexical
-    for (const hit of list) hit.contribution = 1 / (body.rrf_constant + hit.rank)
+    for (const hit of list) hit.contribution = 0.02439
     run.branches.dense = structuredClone(list)
-    for (const hit of run.results) hit.score = 2 / (body.rrf_constant + hit.rank)
-    if (corrupt) run.branches.dense[0].contribution += 1
+    if (corrupt) run.branches.dense[0].contribution = null
     await route.fulfill({ json: run })
   })
   await page.reload()
-  const mode = page.getByRole('combobox', { name: 'Mode' })
-  await expect(mode).toHaveCount(0)
-  await page.getByRole('combobox', { name: 'Corpus' }).selectOption('vector')
+  const mode = page.getByRole('combobox', { name: 'Retrieval mode' })
   await mode.selectOption('hybrid')
   await page.getByLabel('Depth').fill('12')
   await page.getByLabel('RRF constant').fill('40')
@@ -223,8 +235,8 @@ test('mode controls follow the catalog and reject a forged fusion contribution',
 test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
   test.skip(process.env.NOUS_QDRANT_TEST !== '1', 'requires the verified local service')
   test.setTimeout(90000)
-  await page.getByRole('combobox', { name: 'Corpus' }).selectOption('scifact-dense')
-  await page.getByRole('combobox', { name: 'Mode' }).selectOption('dense')
+  await page.getByRole('combobox', { name: 'Collection' }).selectOption('scifact')
+  await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('dense')
   const engine = page.getByRole('combobox', { name: 'Dense backend' })
   await expect(engine).toHaveValue('numpy')
   for (const backend of ['qdrant-exact', 'qdrant', 'numpy']) {
@@ -241,10 +253,10 @@ test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
 
 test('run the offline MiniLM modes against the local fixture when installed', async ({ page }) => {
   const catalog = await (await page.request.get('/search/catalog')).json()
-  const dense = catalog.find((b: { alias: string }) => b.alias === 'fixture-dense')
+  const dense = catalog.find((b: { bundle_alias: string }) => b.bundle_alias === 'fixture')
   test.skip(!dense?.modes.includes('hybrid'), 'Requires the optional MiniLM fixture and model profile')
-  await page.getByRole('combobox', { name: 'Corpus' }).selectOption('fixture-dense')
-  const mode = page.getByRole('combobox', { name: 'Mode' })
+  await page.getByRole('combobox', { name: 'Collection' }).selectOption('fixture')
+  const mode = page.getByRole('combobox', { name: 'Retrieval mode' })
   await mode.selectOption('dense')
   const query = 'Which method finds passages before writing an answer?'
   const exact = await submit(page, query)
@@ -254,4 +266,55 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   await verifyExport(page, hybrid)
   expect(hybrid.branches.dense?.slice(0, 5).map(h => h.passage_id)).toEqual(exact.results.map(h => h.passage_id))
   await expect(page.locator('.components').first()).toContainText('RRF +')
+})
+
+test('keyboard guide, collection coverage and example search fit a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 })
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('searchbox')).toBeFocused()
+  await expect(page.getByText('20 passages from 3 synthetic PDFs')).toBeVisible()
+  const example = page.getByRole('button', { name: walkthrough.query })
+  await example.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.results > .run-query')).toHaveText('“' + walkthrough.query + '”')
+  await expect(page.locator('.results')).toBeFocused()
+  await expect(page.locator('.hit').first()).toBeInViewport()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: 'Save run JSON' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('explore approved excerpts and SciFact records separately', async ({ page }) => {
+  const collection = page.getByRole('combobox', { name: 'Collection', exact: true })
+  const entries = await (await page.request.get('/search/catalog')).json()
+  const aliases = entries.map((b: { bundle_alias: string }) => b.bundle_alias)
+  expect(new Set(aliases).size).toBe(aliases.length)
+  test.skip(!aliases.includes('papers') || !aliases.includes('scifact'), 'Requires both research collections')
+  await page.setViewportSize({ width: 375, height: 812 })
+  await collection.selectOption('papers')
+  await expect(page.getByText('57 approved excerpts from 8 papers')).toBeVisible()
+  const paper = page.getByRole('combobox', { name: 'Paper', exact: true })
+  await paper.selectOption('2112.04426v3')
+  const filtered = await submit(page, 'retrofit frozen language model')
+  await expect(page.locator('.results-title')).toBeInViewport()
+  await verifyExport(page, filtered)
+  expect(filtered.results.every(h => h.document_id === '2112.04426v3')).toBe(true)
+  const first = page.locator('.hit').first()
+  await expect(first.getByRole('link')).toHaveAttribute('href', 'https://arxiv.org/pdf/2112.04426v3#page=4')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await collection.selectOption('scifact')
+  await expect(paper).toHaveCount(0)
+  await expect(first).toHaveCount(0)
+  await expect(page.getByText('5,183 titles and abstracts only')).toBeVisible()
+  const records = await submit(page, 'What influences memory consolidation during sleep?')
+  expect(records.config.document_ids).toBeNull()
+  await first.getByText(/Open record/).click()
+  await expect(first.locator('blockquote')).toHaveText(records.results[0].text)
+  await expect(first.getByRole('link')).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })

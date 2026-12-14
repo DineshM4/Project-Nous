@@ -17,6 +17,7 @@ function Source({ hit }: { hit: Hit }) {
     <details className="source-info">
       <summary>{loc.kind === 'pdf_page' ? 'Source details' : 'Open record ' + loc.record_id}</summary>
       <blockquote>{hit.text}</blockquote>
+      <small>{hit.document_id} · Passage {hit.passage_id}</small>
       {loc.kind === 'pdf_page'
         ? <p>Revision {loc.revision} · Page {loc.value} · {loc.source_spans.map(s =>
           'Block ' + s.native_block + ' [' + s.start + ', ' + s.end + ')').join(' · ')}</p>
@@ -43,7 +44,7 @@ function membership(d: Decision) {
 
 const engines = { numpy: 'NumPy exact', 'qdrant-exact': 'Qdrant exact', qdrant: 'Qdrant' }
 type Engine = keyof typeof engines
-const modeNames = { lexical: 'Lexical', dense: 'Dense', hybrid: 'Hybrid RRF' }
+const modeNames = { lexical: 'Lexical · BM25', dense: 'Dense · MiniLM', hybrid: 'Hybrid RRF' }
 
 function Passage({ hit, trace, previous, comparing, branches }: {
   branches: Run['branches']
@@ -54,14 +55,14 @@ function Passage({ hit, trace, previous, comparing, branches }: {
   return <li className="hit" data-passage-id={hit.passage_id}>
     <div className="hit-head">
       <strong>#{hit.rank}</strong>
-      <code>Score {hit.score}</code>
+      <code title={'Score ' + hit.score}>Score {Number(hit.score.toPrecision(6))}</code>
       <span className={selected ? 'selected' : 'omitted'}>{membership(trace)}</span>
     </div>
-    {branches.dense && <div className="components">
+    {branches.lexical && branches.dense && <div className="components">
       {Object.entries(branches).map(([name, list]) => {
         const row = list.find(candidate => candidate.passage_id === hit.passage_id)
         return <small key={name}>{name === 'dense' ? 'Cosine' : 'BM25'} {row
-          ? '#' + row.rank + ' · ' + row.score + (row.contribution ? ' · RRF +' + row.contribution.toFixed(6) : '')
+          ? '#' + row.rank + ' · ' + Number(row.score.toPrecision(5)) + (row.contribution ? ' · RRF +' + row.contribution.toFixed(6) : '')
           : 'outside candidate list · RRF +0'}</small>
       })}
     </div>}
@@ -71,7 +72,6 @@ function Passage({ hit, trace, previous, comparing, branches }: {
           membership(previous) + ' → ' + membership(trace))
       : 'New in ranking'}</p>}
     <h3>{title ?? hit.document_id}</h3>
-    <small>{hit.document_id} · Passage {hit.passage_id}</small>
     <p className="excerpt">{hit.locator.kind === 'dataset_record' && hit.title
       ? hit.text.slice(hit.title.length).trimStart() : hit.text}</p>
     <p className="reason">{trace.decision === 'duplicate' ? 'Duplicate passage' :
@@ -103,17 +103,18 @@ function Summary({ run }: { run: Run }) {
       <progress aria-label="Context bytes used" max={c.context_bytes} value={run.context.used_bytes} />
       <strong>{run.context.used_bytes} / {c.context_bytes} bytes</strong>
     </div>
-    <details>
+    <details className="run-details">
       <summary>Run details</summary>
       <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
       <p>{Object.entries(run.timings_ms).map(([stage, ms]) => stage + ' ' + ms.toFixed(2) + ' ms').join(' · ')}</p>
       {run.encoder && <small>{run.encoder.model} · {run.encoder.revision}</small>}
       {run.qdrant && <small>Collection {run.qdrant.collection} · {run.qdrant.exact ? 'Exact' : 'ef ' + run.qdrant.ef}</small>}
-      <p>UTF-8 bytes include the JSON envelope. Generation and citation validation did not run.</p>
+      <p>UTF-8 bytes include the JSON envelope.</p>
+      <p>Export includes your query and the full retrieved text.</p>
       <small>Request {run.request_id}</small>
-      <small>Dataset {run.dataset_id} · {c.bundle_id}</small>
+      <small>Dataset {run.dataset_id} · {c.bundle_alias}</small>
       <small>Bundle {run.bundle_id}</small>
-      <button className="claim" onClick={() => saveRun(run)}>Save run JSON</button>
+      <button className="save-run" onClick={() => saveRun(run)}>Save run JSON</button>
     </details>
   </>
 }
@@ -123,6 +124,7 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
   const ids = new Set(run.results.map(h => h.passage_id))
   const dropped = previous?.context.decisions.filter(d => !ids.has(d.passage_id)) ?? []
   return <>
+    <div className="results-title"><h2>Ranked passages</h2><span>{run.retrieval_ms.toFixed(2)} ms retrieval</span></div>
     {previous && <details className="previous">
       <summary>Previous run · {previous.context.cap_bytes} bytes · {previous.context.supplied_ids.length} selected</summary>
       <Summary run={previous} />
@@ -142,17 +144,68 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
   </>
 }
 
+const examples: Record<string, string[]> = {
+  'nous-fixture': ['training inference plain text passages', 'Which method retrieves evidence before generation?', 'inference time'],
+  'nous-approved-papers': ['How can retrieval help a frozen language model?', 'When should a model retrieve more evidence?', 'Adaptive retrieval for complex questions'],
+  'beir-scifact': ['How does sleep affect memory?', 'Physical activity and cardiovascular health', 'What factors influence cell growth?'],
+}
+
+function coverage(b: Bundle) {
+  const n = b.passage_count.toLocaleString('en-US')
+  if (b.dataset_id === 'beir-scifact') return n + ' titles and abstracts only'
+  if (b.dataset_id === 'nous-approved-papers') return n + ' approved excerpts from ' + b.document_count + ' papers'
+  return n + ' passages from ' + b.document_count + ' synthetic PDFs'
+}
+
+function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) => void }) {
+  return <section className="examples" aria-labelledby="examples">
+    <div className="example-heading">
+      <div>
+        <h2 id="examples">Try an example</h2>
+        <p>Choose a query to run with your current settings.</p>
+      </div>
+      <svg viewBox="0 0 144 86" aria-hidden="true" fill="none" strokeWidth="1.6" strokeLinejoin="round">
+        <g stroke="#54806c">
+          <rect x="58" y="9" width="53" height="64" rx="4" fill="#bad1bb" transform="rotate(16 85 41)" />
+          <rect x="44" y="6" width="53" height="64" rx="4" fill="#e0ebd8" transform="rotate(3 71 38)" />
+          <g transform="rotate(-11 56 45)">
+            <rect x="26" y="11" width="55" height="68" rx="4" fill="#fffef9" />
+            <path d="M36 25h21m-21 9h35m-35 8h30m-30 8h34m-34 8h26m-26 8h19" strokeLinecap="round"/>
+          </g>
+        </g>
+        <g stroke="#174e40" strokeWidth="3">
+          <circle cx="81" cy="47" r="19" fill="#fcfdf5" />
+          <path d="M95 61l18 16" strokeWidth="7" strokeLinecap="round"/>
+          <path d="M72 42h18m-18 9h13" stroke="#bc7c36" strokeWidth="4"/>
+        </g>
+      </svg>
+    </div>
+    {(examples[corpus.dataset_id] ?? []).map(q =>
+      <button className="example" key={q} onClick={() => choose(q)}>{q}<span aria-hidden="true">↗</span></button>)}
+  </section>
+}
+
 function Inspector({ catalog }: { catalog: Bundle[] }) {
-  const pdf = catalog.filter(b => b.papers.length)
-  const [explore, setExplore] = useState(false)
   const [corpus, setCorpus] = useState(catalog[0])
   const [mode, setMode] = useState<Run['config']['mode']>('lexical')
-  const [paper, setPaper] = useState('')
   const [runs, setRuns] = useState<Run[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const current = useRef<AbortController | null>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const results = useRef<HTMLElement>(null)
   useEffect(() => () => current.current?.abort(), [])
+
+  useEffect(() => {
+    if (runs.length && window.matchMedia('(max-width: 760px)').matches) {
+      results.current?.focus({ preventScroll: true })
+      results.current?.scrollIntoView({ block: 'start' })
+    }
+  }, [runs])
+
+  useEffect(() => {
+    if (error) results.current?.querySelector('[role=alert]')?.scrollIntoView({ block: 'nearest' })
+  }, [error])
 
   function resetRequest() {
     current.current?.abort()
@@ -160,13 +213,26 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
     setError('')
   }
 
+  function choose(query: string) {
+    const field = input.current!
+    field.value = query
+    field.form!.requestSubmit()
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     resetRequest()
     const form = new FormData(event.currentTarget)
     const query = String(form.get('query')).trim()
+    const paper = form.get('paper')
     if (!query || Array.from(query).length > 1024) {
       setError('Enter a query of 1 to 1,024 characters.')
+      input.current?.focus()
+      return
+    }
+    if (mode === 'hybrid' && Number(form.get('depth')) < Number(form.get('k'))) {
+      setError('Depth must be at least Top k. Increase depth or reduce Top k.')
+      event.currentTarget.querySelector<HTMLInputElement>('[name=depth]')?.focus()
       return
     }
     const request = new AbortController()
@@ -174,13 +240,16 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
     setPending(true)
     try {
       const run = await search(corpus, {
-        bundle_id: corpus.alias, query, mode,
+        bundle_alias: corpus.bundle_alias, query, mode,
         dense_backend: mode === 'lexical' ? null : form.get('engine') as Engine,
         component_depth: mode === 'hybrid' ? Number(form.get('depth')) : null,
-        rrf_constant: mode === 'hybrid' ? Number(form.get('constant')) : null, document_ids: paper ? [paper] : null,
+        rrf_constant: mode === 'hybrid' ? Number(form.get('constant')) : null, document_ids: paper ? [String(paper)] : null,
         k: Number(form.get('k')), context_bytes: Number(form.get('budget')),
       }, request.signal)
-      if (!request.signal.aborted) setRuns(last => [run, ...last.slice(0, 1)])
+      if (!request.signal.aborted) {
+        setRuns(last => [run, ...last.slice(0, 1)])
+        if (document.activeElement?.closest('.examples')) results.current?.focus({ preventScroll: true })
+      }
     } catch (err) {
       if (!request.signal.aborted) setError(err instanceof TypeError || !(err instanceof Error)
         ? 'Search is unavailable. Check the local service and retry.' : err.message)
@@ -190,62 +259,65 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
   }
 
   return <div className="workspace">
-    <form className="library" onSubmit={submit} onChange={resetRequest}>
-      <h2>Search settings</h2>
-      {pdf.length > 0 && <div className="presets" role="group" aria-label="Preset">
-        <button type="button" aria-pressed={!explore} onClick={() => {
-          resetRequest(); setExplore(false); setPaper('')
-        }}>Corpus search</button>
-        <button type="button" aria-pressed={explore} onClick={() => {
-          resetRequest(); setExplore(true)
-          if (!corpus.papers.length) {
-            setCorpus(pdf[0])
-            setMode('lexical')
-          }
-        }}>Research Explorer</button>
-      </div>}
-      <label>Query<input type="search" name="query" required placeholder="Try inference time" /></label>
-      <label>Corpus<select value={corpus.alias} onChange={e => {
-        setMode('lexical')
-        setCorpus(catalog.find(b => b.alias === e.target.value)!)
-        setPaper('')
-      }}>
-        {(explore ? pdf : catalog).map(b =>
-          <option key={b.alias} value={b.alias}>
-            {names[b.dataset_id] ?? b.alias}{b.modes.includes('dense') ? ' + MiniLM' :
-              b.alias.endsWith('-dense') ? ' (' + b.alias + ', lexical only)' : ''}
-          </option>)}
-      </select></label>
-      {explore && <label>Paper<select value={paper} onChange={e => setPaper(e.target.value)}>
-        <option value="">All papers</option>
-        {corpus.papers.map(p => <option key={p.id} value={p.id}>{p.title} · {p.id}</option>)}
-      </select></label>}
-      {corpus.modes.length > 1 && <label>Mode<select value={mode} onChange={e =>
-        setMode(e.target.value as Run['config']['mode'])}>
-        {corpus.modes.map(m => <option key={m} value={m}>{modeNames[m]}</option>)}
-      </select></label>}
-      {mode !== 'lexical' && <label>Dense backend<select name="engine" defaultValue="numpy">
-        {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
-      </select></label>}
-      {mode === 'hybrid' && <div className="limits">
-        <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
-        <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
-      </div>}
-      <div className="limits" key="limits">
-        <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
-        <label>Byte budget<input name="budget" type="number" min="13" max="32768" required defaultValue="3200" /></label>
+    <form className="search" onSubmit={submit} onChange={resetRequest}>
+      <div className="query">
+        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+          <circle cx="10" cy="10" r="7"/><path d="M15.5 15.5L21 21" strokeLinecap="round"/>
+        </svg>
+        <input type="search" name="query" ref={input} required aria-label="Query" placeholder="Ask a question or search for terms…" />
+        <button className="run-search" type="submit">{pending ? 'Searching…' : runs.length ? 'Run again' : 'Run search'} <span aria-hidden="true">→</span></button>
       </div>
-      <button className="compare" type="submit">{runs.length ? 'Run again' : 'Run search'} <span aria-hidden="true">→</span></button>
-      <p className="hint">{{ lexical: 'Search matches any query term.', dense: 'MiniLM ranks passages by cosine similarity.',
-        hybrid: 'RRF combines lexical and dense ranks. Set each list’s depth to at least k.' }[mode]} The budget limits which whole passages enter the context.</p>
+      <div className="library">
+        <h2>
+          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/>
+          </svg>Search settings
+        </h2>
+        <div>
+          <label>Collection<select value={corpus.bundle_alias} onChange={e => {
+            setCorpus(catalog.find(b => b.bundle_alias === e.target.value)!)
+            setMode('lexical')
+            setRuns([])
+          }}>
+            {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{names[b.dataset_id] ?? b.bundle_alias}</option>)}
+          </select></label>
+          <p className="hint">{coverage(corpus)}</p>
+        </div>
+        {corpus.papers.length > 0 && <label>Paper<select key={corpus.bundle_alias} name="paper">
+          <option value="">All papers</option>
+          {corpus.papers.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+        </select></label>}
+        <div className="method">
+          <label>Retrieval mode<select disabled={corpus.modes.length === 1} value={mode} onChange={e =>
+            setMode(e.target.value as Run['config']['mode'])}>
+            {corpus.modes.map(m => <option key={m} value={m}>{modeNames[m]}</option>)}
+          </select></label>
+          <p className="hint">{corpus.modes.length === 1 ? 'Add MiniLM vectors to enable dense and hybrid search.' :
+            { lexical: 'BM25 ranks matches to your search terms.', dense: 'MiniLM ranks passages by cosine similarity.',
+              hybrid: 'Combine lexical and dense ranks. Depth must be at least Top k.' }[mode]}</p>
+        </div>
+        {mode !== 'lexical' && <label>Dense backend<select name="engine" defaultValue="numpy">
+          {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
+        </select></label>}
+        {mode === 'hybrid' && <div className="limits">
+          <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
+          <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
+        </div>}
+        <div>
+          <div className="limits">
+            <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
+            <label>Byte budget<input name="budget" type="number" min="13" max="32768" required defaultValue="3200" /></label>
+          </div>
+          <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
+        </div>
+      </div>
     </form>
-    <section className="results" aria-labelledby="ranked">
-      <h2 id="ranked">Ranked passages</h2>
+    <section className="results" aria-label="Search results" tabIndex={-1} ref={results}>
       {error && <div className="error" role="alert">{error}{runs.length > 0 && ' Showing the last successful run.'}</div>}
-      <div role="status">{pending ? 'Searching…' : runs.length ?
-        <span className="sr-only">{runs[0].results.length} ranked, {runs[0].context.supplied_ids.length} selected</span> :
-        <p className="hint">Run a search to inspect scores, source locations and context decisions.</p>}</div>
-      {runs.length > 0 && <Ranking key={runs[0].request_id} run={runs[0]} previous={runs[1]} />}
+      <div role="status" className="sr-only">{pending ? 'Searching…' : runs.length ?
+        runs[0].results.length + ' ranked, ' + runs[0].context.supplied_ids.length + ' selected' : ''}</div>
+      {runs.length > 0 ? <Ranking key={runs[0].request_id} run={runs[0]} previous={runs[1]} /> :
+        <Examples corpus={corpus} choose={choose} />}
     </section>
   </div>
 }
@@ -266,9 +338,9 @@ export function SearchLab() {
 
   return <main className="lab">
     <h1>Retrieval Lab</h1>
-    <p className="intro">Trace a search from ranked passages to the context that fits your budget.</p>
+    <p className="intro">Compare rankings, inspect sources and see which passages fit your context budget.</p>
     {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={() => {
       setError(''); setAttempt(n => n + 1)
-    }}>Retry</button></div> : catalog.length ? <Inspector catalog={catalog} /> : <p role="status">Loading corpora…</p>}
+    }}>Retry</button></div> : catalog.length ? <Inspector catalog={catalog} /> : <p role="status">Loading collections…</p>}
   </main>
 }

@@ -1,21 +1,12 @@
 import pytest
 
-
-@pytest.fixture(scope="module")
-def comparison_index_dir(tmp_path_factory):
-    from backend import indexing
-    from ingestion.cli import build_bundle
-
-    folder = tmp_path_factory.mktemp("comparison-index")
-    manifest = indexing.ROOT / "tests/fixtures/comparisons/sources/manifest.json"
-    build_bundle(manifest, folder / "corpus", root=indexing.ROOT)
-    indexing.build_index(folder / "corpus/blocks.jsonl", folder / "index", "fixture", fixture_manifest=manifest)
-    return folder / "index"
+from backend.indexing import build_lexical
+from ingestion.ingest_papers import FIXTURE
+from ingestion.normalize import pdf_records
 
 
-@pytest.fixture(scope="module")
-def comparison_index(comparison_index_dir):
-    from backend import indexing
-
-    with indexing.open_index(comparison_index_dir) as opened:
-        yield opened
+@pytest.fixture
+def lexical_bundle(tmp_path):
+    target = tmp_path / "lexical"
+    build_lexical(target, *pdf_records(FIXTURE))
+    return target

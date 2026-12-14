@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pymupdf
 
-from .contracts import MAX_BLOCK_UTF8_BYTES, CanonicalBlock, PageLocator, Paper, ParserConfig, PdfPin, SourceSpan, digest
-from .ingest_papers import AcquisitionError, open_verified_pdf, pdf_cache_path
+from .contracts import MAX_BLOCK_UTF8_BYTES, ROOT, Paper, ParserConfig, SourceSpan, digest
+from .ingest_papers import PAPERS, AcquisitionError, open_verified_pdf, pdf_cache_path, pdf_manifest, pdf_metadata
 
 
 OPTIONS_VERSION = "page-blocks-v1"
@@ -22,16 +22,25 @@ ADAPTIVE_CORRECTED_PAGES = (8, 14)
 WORD = re.compile(r"\S+")
 
 
-class NormalizationError(Exception):
+class NormalizationError(ValueError):
     """Source text or parser settings could not produce verifiable blocks."""
 
 
-@dataclass(frozen=True)
-class NormalizedPaper:
-    pin: PdfPin
-    blocks: list[CanonicalBlock]
-    empty_pages: list[int]
-    corrected_pages: list[int]
+def pdf_records(dataset):
+    manifest = pdf_manifest(dataset)
+    validate_parser(manifest.parser)
+    passages = []
+    for paper in manifest.papers:
+        rows = normalize_paper(ROOT, paper, manifest.parser)
+        if dataset == PAPERS:
+            approved = {b.block_id: b.content_sha256 for b in paper.public_reuse.approved_blocks}
+            rows = [row for row in rows if row["passage_id"] in approved]
+            if len(rows) != len(approved):
+                raise ValueError(f"{paper.paper_version_id}: approved block missing")
+            if any(row["content_sha256"] != approved[row["passage_id"]] for row in rows):
+                raise ValueError(f"{paper.paper_version_id}: approved text hash differs")
+        passages.extend(rows)
+    return *pdf_metadata(dataset, manifest), passages
 
 
 def normalize_text(text: str) -> str:
@@ -137,10 +146,8 @@ def bounded_groups(
             yield normalize_text(span_text(piece, native)), [piece]
 
 
-def normalize_paper(root: Path, paper: Paper, parser: ParserConfig) -> NormalizedPaper:
+def normalize_paper(root: Path, paper: Paper, parser: ParserConfig) -> list[dict]:
     pin = paper.pdf.pin
-    if pin is None:
-        raise NormalizationError("missing PDF pin")
     apply_adaptive_corrections = (
         paper.paper_version_id == ADAPTIVE_REVISION
         and parser.corrections_version == ADAPTIVE_CORRECTIONS_VERSION
@@ -152,38 +159,31 @@ def normalize_paper(root: Path, paper: Paper, parser: ParserConfig) -> Normalize
         unicodedata.unidata_version, MAX_BLOCK_UTF8_BYTES,
     ]
     source_url = str(paper.pdf.versioned_url or paper.pdf.path)
-    result = NormalizedPaper(pin=pin, blocks=[], empty_pages=[], corrected_pages=[])
+    passages = []
 
     try:
-        with open_verified_pdf(pdf_cache_path(root, paper), paper, pin) as (document, _):
+        with open_verified_pdf(pdf_cache_path(root, paper), paper) as document:
             for number, page in enumerate(document, start=1):
                 native = native_blocks(page, parser)
-                if not native:
-                    result.empty_pages.append(number)
                 if apply_adaptive_corrections and number in ADAPTIVE_CORRECTED_PAGES:
                     groups = adaptive_groups(number, native)
-                    result.corrected_pages.append(number)
                 else:
                     groups = [[block.span] for block in native.values()]
 
-                locator = PageLocator(kind="pdf_page", value=number)
                 for group in groups:
                     for text, spans in bounded_groups(group, native):
-                        ordinal = len(result.blocks)
-                        result.blocks.append(CanonicalBlock(
-                            block_id=digest([*identity, ordinal]),
-                            paper_version_id=paper.paper_version_id,
-                            text=text,
-                            content_sha256=sha256(text.encode("utf-8")).hexdigest(),
-                            ordinal=ordinal,
-                            locator=locator,
-                            parser_version=parser.version,
-                            source_link=f"{source_url}#page={number}",
-                            source_spans=spans,
-                        ))
+                        # The ordinal includes unapproved blocks, so changing selection never renumbers IDs.
+                        passages.append({
+                            "passage_id": digest([*identity, len(passages)]),
+                            "document_id": paper.paper_version_id,
+                            "text": text, "content_sha256": sha256(text.encode()).hexdigest(),
+                            "locator": {"kind": "pdf_page", "value": number, "revision": paper.paper_version_id,
+                                        "source_link": f"{source_url}#page={number}",
+                                        "source_spans": [span.model_dump(mode="json") for span in spans]},
+                        })
     except (AcquisitionError, OSError, RuntimeError, ValueError) as error:
-        raise NormalizationError(str(error)) from error
+        raise NormalizationError(f"{paper.paper_version_id}: {error}") from error
 
-    if not result.blocks:
+    if not passages:
         raise NormalizationError("PDF produced no canonical blocks")
-    return result
+    return passages

@@ -1,0 +1,26 @@
+{
+  "model": "mini",
+  "device": "cpu",
+  "mps": true,
+  "model_load_s": 0.06213262490928173,
+  "docs_s": 0.9506901251152158,
+  "docs_per_s": 134.63903391705836,
+  "tokens_per_s": 25899.08041488915,
+  "input_max": 224,
+  "peak_MiB": 1073.671875,
+  "median": 2.706729108467698,
+  "p95": 3.3699157647788525,
+  "shape": [
+    128,
+    384
+  ],
+  "seq_limit": 256,
+  "input_hash": "8201a8e33f2031288dcea46a4ef4e4949ba6dd819bd597a9539f84adcaf8f6d2",
+  "prefix_count": 115,
+  "positives": 34,
+  "scores": {
+    "nDCG@10": 0.9090137523817353,
+    "R@10": 0.96875,
+    "RR@10": 0.8901785714285714
+  }
+}

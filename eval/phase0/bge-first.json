@@ -1,0 +1,26 @@
+{
+  "model": "bge",
+  "device": "cpu",
+  "mps": true,
+  "model_load_s": 0.9677556660026312,
+  "docs_s": 17.33009016700089,
+  "docs_per_s": 7.385997347188149,
+  "tokens_per_s": 1617.8219345555792,
+  "input_max": 224,
+  "peak_MiB": 2448.21875,
+  "median": 44.81289559043944,
+  "p95": 59.83945820480585,
+  "shape": [
+    128,
+    1024
+  ],
+  "seq_limit": 8192,
+  "input_hash": "8201a8e33f2031288dcea46a4ef4e4949ba6dd819bd597a9539f84adcaf8f6d2",
+  "prefix_count": 115,
+  "positives": 34,
+  "scores": {
+    "nDCG@10": 0.910341554799108,
+    "R@10": 0.9375,
+    "RR@10": 0.9010416666666667
+  }
+}

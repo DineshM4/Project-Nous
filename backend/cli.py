@@ -17,6 +17,44 @@ from .context import DEFAULT_CONTEXT_BYTES, search_with_context
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog="python -m backend.cli", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    library = commands.add_parser("library", help="manage private papers and inspect extraction before building")
+    library.add_argument("--root", type=Path, default=ROOT / "work/library")
+    actions = library.add_subparsers(dest="action", required=True)
+    actions.add_parser("list")
+    actions.add_parser("cleanup", help="retry removal of detached originals, indexes and projections")
+    create = actions.add_parser("create")
+    create.add_argument("name")
+    create.add_argument("--preset", default="structure")
+    create.add_argument("--model", default="minilm")
+    for action in ("build", "project", "search", "members", "import", "inspect", "chunks", "remove"):
+        sub = actions.add_parser(action)
+        sub.add_argument("collection")
+        if action == "build":
+            sub.add_argument("--model", choices=("lexical", "minilm", "bge-m3"))
+            sub.add_argument("--preset", choices=("fixed", "sliding", "structure", "semantic"))
+        if action == "project":
+            sub.add_argument("--repair", action="store_true")
+        if action == "search":
+            sub.add_argument("--mode", choices=retrieval.MODES, default="lexical")
+            sub.add_argument("--query", required=True)
+            sub.add_argument("--top-k", type=int, default=5)
+            sub.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
+        if action == "import":
+            source = sub.add_mutually_exclusive_group(required=True)
+            source.add_argument("--pdf", type=Path)
+            source.add_argument("--arxiv")
+        if action in ("inspect", "chunks"):
+            sub.add_argument("document")
+        if action == "chunks":
+            sub.add_argument("--preset", choices=("fixed", "sliding", "structure", "semantic"))
+            sub.add_argument("--limit", type=int, default=224, help="MiniLM input limit including special tokens")
+            sub.add_argument("--overlap", type=int)
+            sub.add_argument("--minimum", type=int)
+            sub.add_argument("--threshold", type=float)
+            sub.add_argument("--no-hierarchy", action="store_true")
+        if action == "remove":
+            sub.add_argument("--document", help="omit to remove the entire collection")
+
     fetch = commands.add_parser("fetch-papers", help="fetch missing pinned PDFs or check the cache")
     fetch.add_argument("--offline", action="store_true", help="require all eight PDFs in the cache")
 
@@ -25,7 +63,8 @@ def parse_args(argv):
     build.add_argument("--input", type=Path, help="pinned SciFact zip or extracted directory")
     build.add_argument("--out", type=Path, required=True)
 
-    extend = commands.add_parser("add-dense", help="extend a lexical index with aligned MiniLM vectors")
+    extend = commands.add_parser("add-dense", help="extend a lexical index with aligned MiniLM or BGE-M3 vectors")
+    extend.add_argument("--model", choices=("minilm", "bge-m3"), default="minilm")
     extend.add_argument("--from-bundle", type=Path, required=True)
     extend.add_argument("--out", type=Path, required=True)
 
@@ -50,7 +89,75 @@ def parse_args(argv):
     return args
 
 
+def run_library(args):
+    from ingestion.ingest_papers import import_arxiv, import_pdf
+    from ingestion.library import catalog
+
+    from . import collections
+
+    with catalog(args.root) as library:
+        if args.action == "build":
+            meta = collections.build(library, args.collection, preset=args.preset, model=args.model)
+            return {"bundle_alias": meta["source"]["dataset_id"], "bundle_id": meta["bundle_id"],
+                    "passage_count": meta["passage_count"], "cleanup_pending": collections.retire(library)}
+        if args.action == "project":
+            return collections.project(library, args.collection, repair=args.repair)
+        if args.action == "search":
+            with indexing.open_index(collections.active_path(library, args.collection)) as index:
+                collections.verify_active(library, args.collection, index.manifest)
+                if args.dense_backend in ("qdrant", "qdrant-exact"):
+                    qdrant_index.verify(index)
+                return retrieval.search(index, args.query, mode=args.mode, top_k=args.top_k,
+                                        dense_backend=args.dense_backend)
+        if args.action == "list":
+            return library.collections()
+        if args.action == "create":
+            return library.create(args.name, args.preset, args.model)
+        if args.action == "cleanup":
+            collections.cleanup(library)
+            return {"cleanup": "complete"}
+        if args.action == "members":
+            return library.members(args.collection)
+        if args.action == "remove":
+            library.remove(args.collection, args.document)
+            return {"removed": args.document or args.collection, "cleanup_pending": collections.retire(library)}
+        if args.action == "import":
+            if args.arxiv is not None:
+                result = import_arxiv(library, args.collection, args.arxiv)
+            else:
+                if args.pdf.is_symlink() or not args.pdf.is_file():
+                    raise ValueError("expected a regular local PDF")
+                with args.pdf.open("rb") as stream:
+                    result = import_pdf(library, args.collection, args.pdf.name, stream)
+            if collections.retire(library):
+                result["cleanup_pending"] = True
+            return result
+        from ingestion.docling_parser import inspect_document
+
+        if args.action == "inspect":
+            if library.collection(args.collection)["status"] == "ready":
+                with indexing.open_index(collections.active_path(library, args.collection)) as index:
+                    collections.verify_active(library, args.collection, index.manifest)
+                    library.member(args.collection, args.document)
+                    return indexing.snapshot.inspection(index.db, args.document).model_dump(mode="json")
+            return inspect_document(library, args.collection, args.document).model_dump(mode="json")
+
+        from dataclasses import asdict
+        from .chunking import ChunkConfig, chunk_document
+        from .token_windows import TokenBudget
+
+        preset = args.preset or library.collection(args.collection)["preset"]
+        config = ChunkConfig(preset=preset, limit=args.limit, overlap=args.overlap, minimum=args.minimum,
+                             threshold=args.threshold, hierarchy=not args.no_hierarchy)
+        budget = TokenBudget.minilm(config.limit)
+        config.boundaries(budget)
+        document = inspect_document(library, args.collection, args.document)
+        return asdict(chunk_document(document, config, budget=budget))
+
+
 def run(args):
+    if args.command == "library":
+        return run_library(args)
     if args.command == "fetch-papers":
         return acquire_papers(pdf_manifest(PAPERS), ROOT, offline=args.offline)
     if args.command == "build":
@@ -62,11 +169,13 @@ def run(args):
             records = pdf_records(FIXTURE if args.collection == "fixture" else PAPERS)
         return indexing.build_lexical(args.out, *records)
     if args.command == "add-dense":
-        return indexing.add_dense(args.from_bundle, args.out)
+        return indexing.add_dense(args.from_bundle, args.out, args.model)
 
     with indexing.open_index(args.bundle) as index:
         if args.command == "verify":
             return index.manifest
+        if index.manifest["source"].get("transform") == "private-pdf-v1":
+            raise ValueError("use library search or library project with the active collection")
         if args.command == "build-qdrant":
             from qdrant_client.http.exceptions import ApiException
 

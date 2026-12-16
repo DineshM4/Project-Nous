@@ -4,9 +4,12 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 
 
-def test_only_search_operations_are_public():
+def test_search_and_collection_operations():
     paths = create_app().openapi()["paths"]
     assert {(method, path) for path, ops in paths.items() for method in ops} == {
+        ("post", "/collections/{key}/build"), ("post", "/collections/{key}/projection"),
+        ("delete", "/collections/{key}/documents/{document}"), ("delete", "/collections/{key}"),
+        ("get", "/collections/{key}/documents/{document}/source"),
         ("get", "/search/catalog"), ("get", "/search/healthz"), ("post", "/search"),
     }
 

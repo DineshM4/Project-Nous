@@ -115,20 +115,20 @@ def compare(index, config, experiment, out):
         raise ValueError("expected at least 100 distinct training queries")
     vectors = {}
     for qid in ids:
-        vectors[qid] = dense.encode([queries[qid]], query=True)[0]
+        vectors[qid] = dense.encode([queries[qid]], query=True, contract=index.manifest["dense"]["encoder"])[0]
         if len(vectors) == 1:
             cold = (perf_counter() - START) * 1000
 
     rows = index.dense
-    docs = list(dict.fromkeys(rows.parents))[:width]
-    selected = [key for key, doc in zip(rows.ids, rows.parents, strict=True) if doc in docs]
+    docs = list(dict.fromkeys(rows.document_ids))[:width]
+    selected = [key for key, doc in zip(rows.ids, rows.document_ids, strict=True) if doc in docs]
     filters = {"all": (None, None), "filtered": (docs, selected)}
     modes = {"numpy": None, "exact": None, **{f"ef{ef}": ef for ef in breadths}}
     workload = config.model_dump(mode="json")
     summary = {**run_identity("eval/qdrant_benchmark.py", "backend/qdrant_index.py", "backend/app.py", "backend/search.py",
                               "backend/context.py"),
                "experiment": experiment, "workload": workload, "workload_sha256": digest(workload),
-               "source": index.manifest["source"], "encoder": dense.CONTRACT, "document_ids": docs,
+               "source": index.manifest["source"], "encoder": index.manifest["dense"]["encoder"], "document_ids": docs,
                "k": k, "queries": len(ids), "seed": config.seed, "atol": db.TOL,
                "startup_through_first_encode_ms": cold, "platform": platform.platform(),
                "python": platform.python_version(), "versions": {p: version(p) for p in

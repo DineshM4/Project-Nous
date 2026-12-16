@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { loadCatalog, search, type Bundle, type Hit, type Run } from './searchApi'
+import { loadCatalog, search, StaleBundle, type Bundle, type Hit, type Run } from './searchApi'
 
 const names: Record<string, string> = {
   'nous-fixture': 'Synthetic papers', 'nous-approved-papers': 'Approved papers', 'beir-scifact': 'BEIR SciFact',
@@ -8,6 +8,24 @@ const names: Record<string, string> = {
 function Source({ hit }: { hit: Hit }) {
   const loc = hit.locator
   const credit = hit.attribution
+  if (loc.kind === 'pdf_slices') {
+    const source = '/collections/' + hit.dataset_id.slice(2) + '/documents/' + hit.document_id + '/source'
+    const page = loc.spans[0].locations[0].page
+    return <>
+      <a className="source" target="_blank" rel="noreferrer" href={source + (page ? '#page=' + page : '')}>
+        Open private PDF{page ? ' at page ' + page : ''} ↗
+      </a>
+      <details className="source-info"><summary>Source details</summary>
+        <blockquote>{hit.text}</blockquote>
+        <small>{hit.document_id} · Passage {hit.passage_id}</small>
+        <p>Revision {loc.revision}</p>
+        <small>Content SHA-256 {hit.content_sha256}</small>
+        {loc.spans.map(s => <p key={s.element_id}>Element {s.element_id} [{s.start}, {s.end}) · {
+          s.locations.map(l => l.page ? 'Page ' + l.page + ' (' + l.precision + ')' : 'Document').join(', ')
+        }</p>)}
+      </details>
+    </>
+  }
   return <>
     {loc.kind === 'pdf_page' &&
       <a className="source" target="_blank" rel="noreferrer"
@@ -18,6 +36,7 @@ function Source({ hit }: { hit: Hit }) {
       <summary>{loc.kind === 'pdf_page' ? 'Source details' : 'Open record ' + loc.record_id}</summary>
       <blockquote>{hit.text}</blockquote>
       <small>{hit.document_id} · Passage {hit.passage_id}</small>
+      {loc.element_range && <p>Element {loc.element_id} [{loc.element_range.join(', ')})</p>}
       {loc.kind === 'pdf_page'
         ? <p>Revision {loc.revision} · Page {loc.value} · {loc.source_spans.map(s =>
           'Block ' + s.native_block + ' [' + s.start + ', ' + s.end + ')').join(' · ')}</p>
@@ -44,7 +63,7 @@ function membership(d: Decision) {
 
 const engines = { numpy: 'NumPy exact', 'qdrant-exact': 'Qdrant exact', qdrant: 'Qdrant' }
 type Engine = keyof typeof engines
-const modeNames = { lexical: 'Lexical · BM25', dense: 'Dense · MiniLM', hybrid: 'Hybrid RRF' }
+const modeNames = { lexical: 'Lexical · BM25', dense: 'Dense · Cosine', hybrid: 'Hybrid RRF' }
 
 function Passage({ hit, trace, previous, comparing, branches }: {
   branches: Run['branches']
@@ -72,7 +91,7 @@ function Passage({ hit, trace, previous, comparing, branches }: {
           membership(previous) + ' → ' + membership(trace))
       : 'New in ranking'}</p>}
     <h3>{title ?? hit.document_id}</h3>
-    <p className="excerpt">{hit.locator.kind === 'dataset_record' && hit.title
+    <p className="excerpt">{hit.locator.kind === 'dataset_record' && hit.title && hit.text.startsWith(hit.title + '\n')
       ? hit.text.slice(hit.title.length).trimStart() : hit.text}</p>
     <p className="reason">{trace.decision === 'duplicate' ? 'Duplicate passage' :
       selected ? 'Fits the budget' : 'Over budget'} · {trace.bytes_before} bytes before
@@ -98,7 +117,6 @@ function Summary({ run }: { run: Run }) {
       {c.mode === 'hybrid' && ' · depth ' + c.component_depth + ' · constant ' + c.rrf_constant}
       {' · '}{names[run.dataset_id] ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
       {' · k = '}{c.k} · {run.results.length} ranked · {run.context.supplied_ids.length} selected</p>
-    {run.query_truncated && <p className="notice">MiniLM truncated the query at {run.encoder?.max_wordpieces} wordpieces.</p>}
     <div className="usage">
       <progress aria-label="Context bytes used" max={c.context_bytes} value={run.context.used_bytes} />
       <strong>{run.context.used_bytes} / {c.context_bytes} bytes</strong>
@@ -152,12 +170,18 @@ const examples: Record<string, string[]> = {
 
 function coverage(b: Bundle) {
   const n = b.passage_count.toLocaleString('en-US')
-  if (b.dataset_id === 'beir-scifact') return n + ' titles and abstracts only'
-  if (b.dataset_id === 'nous-approved-papers') return n + ' approved excerpts from ' + b.document_count + ' papers'
+  if (b.dataset_id === 'beir-scifact') return b.document_count.toLocaleString('en-US') + ' titles and abstracts only'
+  if (b.dataset_id === 'nous-approved-papers') {
+    const excerpts = b.approved_count ?? b.passage_count
+    return excerpts + ' approved excerpts from ' + b.document_count + ' papers' +
+      (excerpts === b.passage_count ? '' : ' · ' + n + ' passages')
+  }
+  if (b.bundle_alias.startsWith('u_')) return n + ' private passages · ' + (b.encoder ?? 'Lexical')
   return n + ' passages from ' + b.document_count + ' synthetic PDFs'
 }
 
 function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) => void }) {
+  if (corpus.bundle_alias.startsWith('u_')) return <p>Enter a query to search {corpus.name}.</p>
   return <section className="examples" aria-labelledby="examples">
     <div className="example-heading">
       <div>
@@ -185,7 +209,7 @@ function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) 
   </section>
 }
 
-function Inspector({ catalog }: { catalog: Bundle[] }) {
+function Inspector({ catalog, refresh }: { catalog: Bundle[]; refresh: () => void }) {
   const [corpus, setCorpus] = useState(catalog[0])
   const [mode, setMode] = useState<Run['config']['mode']>('lexical')
   const [runs, setRuns] = useState<Run[]>([])
@@ -251,6 +275,10 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
         if (document.activeElement?.closest('.examples')) results.current?.focus({ preventScroll: true })
       }
     } catch (err) {
+      if (!request.signal.aborted && err instanceof StaleBundle) {
+        refresh()
+        return
+      }
       if (!request.signal.aborted) setError(err instanceof TypeError || !(err instanceof Error)
         ? 'Search is unavailable. Check the local service and retry.' : err.message)
     } finally {
@@ -279,7 +307,7 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
             setMode('lexical')
             setRuns([])
           }}>
-            {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{names[b.dataset_id] ?? b.bundle_alias}</option>)}
+            {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{b.name ?? names[b.dataset_id] ?? b.bundle_alias}</option>)}
           </select></label>
           <p className="hint">{coverage(corpus)}</p>
         </div>
@@ -292,8 +320,8 @@ function Inspector({ catalog }: { catalog: Bundle[] }) {
             setMode(e.target.value as Run['config']['mode'])}>
             {corpus.modes.map(m => <option key={m} value={m}>{modeNames[m]}</option>)}
           </select></label>
-          <p className="hint">{corpus.modes.length === 1 ? 'Add MiniLM vectors to enable dense and hybrid search.' :
-            { lexical: 'BM25 ranks matches to your search terms.', dense: 'MiniLM ranks passages by cosine similarity.',
+          <p className="hint">{corpus.modes.length === 1 ? 'Add encoder vectors to enable dense and hybrid search.' :
+            { lexical: 'BM25 ranks matches to your search terms.', dense: 'The selected encoder ranks passages by cosine similarity.',
               hybrid: 'Combine lexical and dense ranks. Depth must be at least Top k.' }[mode]}</p>
         </div>
         {mode !== 'lexical' && <label>Dense backend<select name="engine" defaultValue="numpy">
@@ -341,6 +369,9 @@ export function SearchLab() {
     <p className="intro">Compare rankings, inspect sources and see which passages fit your context budget.</p>
     {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={() => {
       setError(''); setAttempt(n => n + 1)
-    }}>Retry</button></div> : catalog.length ? <Inspector catalog={catalog} /> : <p role="status">Loading collections…</p>}
+    }}>Retry</button></div> : catalog.length ? <Inspector catalog={catalog} refresh={() => {
+      setCatalog([])
+      setAttempt(n => n + 1)
+    }} /> : <p role="status">Loading collections…</p>}
   </main>
 }

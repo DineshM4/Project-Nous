@@ -6,7 +6,8 @@ import os
 import re
 import ssl
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
@@ -16,10 +17,11 @@ from typing import TYPE_CHECKING, BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from .contracts import ROOT, CorpusManifest, Paper
+from .contracts import ROOT, CorpusManifest, Paper, PdfPin
 
 if TYPE_CHECKING:
     from pymupdf import Document
+    from .library import Library
 
 
 FIXTURE = "nous-fixture"
@@ -210,3 +212,139 @@ def acquire_papers(manifest: CorpusManifest, root: Path, *, offline: bool = Fals
         except (AcquisitionError, OSError) as error:
             raise AcquisitionError(f"{paper.paper_version_id}: {error}") from error
     return results
+
+
+# General-purpose originals are private. Only the curated path above uses native blocks.
+MAX_PAGES = 100
+USER_WATERMARK = re.compile(
+    r"^arXiv:[ \t]*((?:[0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[A-Z]{2})?/[0-9]{7})v[1-9][0-9]*)\s",
+    re.MULTILINE,
+)
+
+
+def _check_pdf(path: Path) -> tuple[int, str | None]:
+    """Use Docling's lightweight PDFium dependency for preflight, never for indexing."""
+    import pypdfium2 as pdf
+
+    with path.open("rb") as stream:
+        if stream.read(5) != b"%PDF-":
+            raise AcquisitionError("invalid PDF signature")
+    try:
+        with pdf.PdfDocument(path) as doc:
+            if pdf.raw.FPDF_GetSecurityHandlerRevision(doc) != -1:
+                raise AcquisitionError("encrypted PDF")
+            if not pdf.raw.FPDF_DocumentHasValidCrossReferenceTable(doc):
+                raise AcquisitionError("damaged PDF")
+            if not 0 < len(doc) <= MAX_PAGES:
+                raise AcquisitionError(f"expected 1 to {MAX_PAGES} pages")
+            for number in range(len(doc)):
+                with closing(doc[number]) as page, closing(page.get_textpage()) as text_page:
+                    text = text_page.get_text_bounded()
+                if text.strip():
+                    watermark = USER_WATERMARK.search(text) if number == 0 else None
+                    return len(doc), watermark[1] if watermark else None
+    except (pdf.PdfiumError, ValueError) as error:
+        raise AcquisitionError("unreadable or encrypted PDF") from error
+    raise AcquisitionError("unsupported PDF without extractable text (OCR disabled)")
+
+
+def import_pdf(library: Library, key: str, name: str, stream: BinaryIO, *,
+               media_type: str = "application/pdf", length: int | None = None):
+    """A display name never becomes a filesystem path."""
+    if (not name.strip() or len(name) > 255 or not name.isprintable() or name in (".", "..")
+            or any(char in name for char in "/\\:")):
+        raise AcquisitionError("invalid PDF display name")
+    return _receive(library, key, name, iter(lambda: stream.read(65536), b""), media_type, length)
+
+
+def _receive(library, key, reference, chunks, media_type, length, resolved_url=None, identifier=None):
+    library.collection(key)
+    if media_type.partition(";")[0].strip().lower() != "application/pdf":
+        raise AcquisitionError("expected application/pdf")
+    if length is not None and (type(length) is not int or not 0 < length <= MAX_PDF_BYTES):
+        raise AcquisitionError("invalid or excessive declared PDF length")
+
+    with NamedTemporaryFile(dir=library.staging, prefix=".intake-", suffix=".part") as output:
+        hashed = sha256()
+        size = 0
+        for chunk in chunks:
+            size += len(chunk)
+            if size > MAX_PDF_BYTES:
+                raise AcquisitionError("PDF exceeds size limit")
+            hashed.update(chunk)
+            output.write(chunk)
+        if not size or length is not None and size != length:
+            raise AcquisitionError("empty PDF or incorrect content length")
+        output.flush()
+        os.fsync(output.fileno())
+        path = Path(output.name)
+        count, watermark = _check_pdf(path)
+        if identifier and watermark and identifier not in (watermark, watermark.rsplit("v", 1)[0]):
+            raise AcquisitionError("arXiv watermark does not match requested paper")
+        pin = PdfPin(sha256=hashed.hexdigest(), acquired_at=datetime.now(UTC), size_bytes=size, page_count=count)
+        return library.add(key, path, pin, reference, resolved_url, watermark if identifier else None)
+
+
+# https://info.arxiv.org/help/arxiv_identifier.html
+_ARCHIVES = set("""
+acc-phys adap-org alg-geom ao-sci astro-ph atom-ph bayes-an chao-dyn chem-ph
+cmp-lg comp-gas cond-mat cs dg-ga funct-an gr-qc hep-ex hep-lat hep-ph hep-th
+math math-ph mtrl-th nlin nucl-ex nucl-th patt-sol physics plasm-ph q-alg
+q-bio quant-ph solv-int supr-con
+""".split())
+_ARXIV_LINK = re.compile(
+    r"https://arxiv\.org/(?:abs|pdf)/"
+    r"(?P<id>(?:(?P<archive>[a-z]+(?:-[a-z]+)?)(?:\.[A-Z]{2})?/)?"
+    r"(?P<date>[0-9]{4})(?P<number>\.?[0-9]{3,5})(?:v[1-9][0-9]*)?)"
+    r"(?:\.pdf)?(?:#page=[1-9][0-9]*)?"
+)
+
+
+def arxiv_id(reference: str) -> str:
+    """Parse the entire submitted reference before constructing a new fixed-host URL."""
+    match = _ARXIV_LINK.fullmatch(reference)
+    if not match or len(reference) > 256:
+        raise AcquisitionError("expected an HTTPS arXiv paper link")
+    date, number, archive = match["date"], match["number"], match["archive"]
+    if archive:
+        valid = (archive in _ARCHIVES and (date >= "9107" or date <= "0703")
+                 and len(number) == 3 and number.isdecimal())
+    else:
+        valid = date >= "0704" and number.startswith(".") and len(number) == (5 if date < "1501" else 6)
+    if not valid or not 1 <= int(date[2:]) <= 12 or not int(number.strip(".")):
+        raise AcquisitionError("invalid arXiv identifier")
+    return match["id"]
+
+
+def import_arxiv(library: Library, key: str, reference: str, *, transport=None):
+    import httpx
+
+    identifier = arxiv_id(reference)
+    library.collection(key)
+    url = f"https://arxiv.org/pdf/{identifier}"
+    headers = {"User-Agent": "ProjectNous/1.0 (single paper import)",
+               "Accept": "application/pdf", "Accept-Encoding": "identity"}
+    deadline = monotonic() + DOWNLOAD_TIMEOUT_SECONDS
+
+    def bounded(response):
+        for chunk in response.iter_bytes():
+            if monotonic() >= deadline:
+                raise AcquisitionError("PDF download timed out")
+            yield chunk
+        if monotonic() >= deadline:
+            raise AcquisitionError("PDF download timed out")
+
+    try:
+        with httpx.Client(timeout=SOCKET_TIMEOUT_SECONDS, trust_env=False, follow_redirects=False,
+                          transport=transport) as client, client.stream("GET", url, headers=headers) as response:
+            if response.status_code != 200 or str(response.url) != url:
+                raise AcquisitionError(f"arXiv download rejected (HTTP {response.status_code})")
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise AcquisitionError("encoded PDF response")
+            declared = response.headers.get("content-length")
+            if declared is not None and not re.fullmatch("[0-9]{1,12}", declared):
+                raise AcquisitionError("invalid content length")
+            return _receive(library, key, reference, bounded(response), response.headers.get("content-type", ""),
+                            int(declared) if declared is not None else None, url, identifier)
+    except httpx.HTTPError as error:
+        raise AcquisitionError("arXiv download failed") from error

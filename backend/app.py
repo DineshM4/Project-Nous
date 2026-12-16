@@ -14,9 +14,9 @@ from ingestion.ingest_papers import FIXTURE, pdf_manifest
 from .search import identify, invalid_search, search_router
 
 
-def create_app(bundles: dict[str, Path] | None = None, *, frontend_dist: Path = ROOT / "frontend/dist"):
+def create_app(bundles: dict[str, Path] | None = None, *, library_root: Path | None = None, frontend_dist: Path = ROOT / "frontend/dist"):
     api = FastAPI(title="Nous Retrieval Lab")
-    api.include_router(search_router(bundles))
+    api.include_router(search_router(bundles, library_root))
     api.add_exception_handler(RequestValidationError, invalid_search)
     api.middleware("http")(identify)
 
@@ -51,4 +51,4 @@ def create_app(bundles: dict[str, Path] | None = None, *, frontend_dist: Path = 
     return api
 
 
-app = create_app()
+app = create_app(library_root=ROOT / "work/library")

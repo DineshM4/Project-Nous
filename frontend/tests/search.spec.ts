@@ -35,6 +35,7 @@ async function verifyExport(page: Page, run: Run) {
     await expect(row).toContainText('Content SHA-256 ' + hit.content_sha256)
     const loc = hit.locator
     if (loc.kind === 'pdf_page') await expect(row).toContainText('Revision ' + loc.revision + ' · Page ' + loc.value)
+    else if (loc.kind === 'pdf_slices') await expect(row).toContainText('Revision ' + loc.revision)
     else if (loc.release) await expect(row).toContainText('Record ' + loc.record_id + ' · Release ' + loc.release)
   }
   if (run.encoder) await expect(details).toContainText(run.encoder.model + ' · ' + run.encoder.revision)
@@ -274,6 +275,7 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.keyboard.press('Escape')
+  await expect(page.getByRole('searchbox')).toBeVisible()
   await page.keyboard.press('Tab')
   await expect(page.getByRole('searchbox')).toBeFocused()
   await expect(page.getByText('20 passages from 3 synthetic PDFs')).toBeVisible()
@@ -298,6 +300,9 @@ test('explore approved excerpts and SciFact records separately', async ({ page }
   await page.setViewportSize({ width: 375, height: 812 })
   await collection.selectOption('papers')
   await expect(page.getByText('57 approved excerpts from 8 papers')).toBeVisible()
+  const papers = entries.find((b: { bundle_alias: string }) => b.bundle_alias === 'papers')
+  expect(papers.approved_count).toBe(57)
+  if (papers.passage_count > 57) await expect(page.getByText('· ' + papers.passage_count + ' passages')).toBeVisible()
   const paper = page.getByRole('combobox', { name: 'Paper', exact: true })
   await paper.selectOption('2112.04426v3')
   const filtered = await submit(page, 'retrofit frozen language model')
@@ -317,4 +322,24 @@ test('explore approved excerpts and SciFact records separately', async ({ page }
   await expect(first.locator('blockquote')).toHaveText(records.results[0].text)
   await expect(first.getByRole('link')).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('open a private synthetic source and clear stale results after a rebuild', async ({ page }) => {
+  const key = process.env.NOUS_PRIVATE_FIXTURE
+  test.skip(!key, 'Requires the synthetic PDF built as a private collection')
+  const select = page.getByRole('combobox', { name: 'Collection' })
+  await select.selectOption('u_' + key)
+  const run = await submit(page, 'retrieval timing')
+  await verifyExport(page, run)
+  const source = await page.getByRole('link', { name: /Open private PDF/ }).first().getAttribute('href')
+  expect(source).toContain('/collections/' + key + '/documents/' + run.results[0].document_id + '/source')
+  const pdf = await page.request.get(source!)
+  expect(pdf.headers()['content-type']).toBe('application/pdf')
+  await page.route('**/search', route => route.fulfill({
+    status: 409, json: { error: { code: 'stale_bundle', request_id: 'stale' } },
+  }))
+  const refreshed = page.waitForResponse('**/search/catalog')
+  await page.getByRole('searchbox').press('Enter')
+  await refreshed
+  await expect(page.locator('.hit')).toHaveCount(0)
 })

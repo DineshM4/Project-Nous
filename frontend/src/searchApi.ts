@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import fixture from '../../tests/fixtures/search/manifest.json'
 
+export class StaleBundle extends Error {}
+
 const envelope = z.object({ error: z.object({ code: z.string(), request_id: z.string() }) })
 
 async function json(path: string, init: RequestInit, messages: Record<string, string> = {}) {
@@ -10,7 +12,8 @@ async function json(path: string, init: RequestInit, messages: Record<string, st
     const problem = envelope.safeParse(body)
     if (problem.success) {
       const { code, request_id } = problem.data.error
-      throw new Error((messages[code] ?? 'The request failed.') + ' Request ID: ' + request_id)
+      const Failure = code === 'stale_bundle' ? StaleBundle : Error
+      throw new Failure((messages[code] ?? 'The request failed.') + ' Request ID: ' + request_id)
     }
     throw new Error('The service returned HTTP ' + response.status + '. Try again.')
   }
@@ -22,9 +25,10 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const mode = z.enum(['lexical', 'dense', 'hybrid'])
 const backend = z.enum(['numpy', 'qdrant-exact', 'qdrant'])
 const bundle = z.object({
-  dense_backends: z.array(backend),
+  dense_backends: z.array(backend), name: id.optional(), encoder: id.nullish(),
   modes: z.array(mode).min(1),
   bundle_alias: id, bundle_id: digest, dataset_id: id,
+  approved_count: z.int().positive().optional(),
   document_count: z.int().positive(), passage_count: z.int().positive(),
   papers: z.array(z.object({ id, title: id })),
 })
@@ -42,13 +46,27 @@ const bytes = z.int().nonnegative()
 const range = z.tuple([bytes, bytes])
 const locator = z.discriminatedUnion('kind', [
   z.object({
+    kind: z.literal('pdf_slices'), revision: digest,
+    spans: z.array(z.object({
+      element_id: digest, start: bytes, end: positive,
+      locations: z.array(z.object({
+        page: positive.nullable(), precision: z.enum(['span', 'element', 'page', 'document']),
+        origin: z.enum(['TOPLEFT', 'BOTTOMLEFT']).nullable(), bbox: z.array(z.number()).length(4).nullable(),
+        parser_span: z.tuple([z.int(), z.int()]).nullable(), normalized_span: range.nullable(),
+        basis: z.enum(['orig', 'unknown']),
+      })).min(1),
+    })).min(1),
+  }),
+  z.object({
     kind: z.literal('pdf_page'), value: positive, revision: id, source_link: id,
+    element_id: id.optional(), element_range: range.optional(),
     source_spans: z.array(z.object({
       native_block: bytes, start: bytes, end: positive, bbox: z.array(z.number()).length(4),
     })).min(1),
   }),
   z.object({
     kind: z.literal('dataset_record'), record_id: id, release: id.nullish(),
+    element_id: id.optional(), element_range: range.optional(),
     fields: z.record(id, range).nullish(),
   }),
 ])
@@ -65,7 +83,7 @@ const decision = z.object({
   bytes_before: bytes, trial_bytes: bytes.nullable(), span: range.nullable(),
 })
 const config = z.object({
-  bundle_alias: id, query: id, document_ids: z.array(id).nullable(), mode,
+  bundle_alias: id, expected_bundle_id: digest.nullish(), query: id, document_ids: z.array(id).nullable(), mode,
   dense_backend: backend.nullable(),
   component_depth: positive.max(100).nullable(), rrf_constant: positive.max(1000).nullable(),
   k: positive.max(50), context_bytes: z.int().min(13).max(32768),
@@ -91,6 +109,12 @@ export type Hit = z.infer<typeof hit>
 
 function validSource(h: Hit, corpus: Bundle) {
   const loc = h.locator
+  if (loc.kind === 'pdf_slices') {
+    return /^u_[0-9a-f]{32}$/.test(corpus.bundle_alias) && corpus.dataset_id === corpus.bundle_alias &&
+      digest.safeParse(h.document_id).success && corpus.papers.some(p => p.id === h.document_id) &&
+      loc.spans.every(s => s.start < s.end) &&
+      loc.spans.reduce((n, s) => n + s.end - s.start, loc.spans.length - 1) === Array.from(h.text).length
+  }
   if (loc.kind === 'dataset_record') return !corpus.papers.length && loc.record_id === h.document_id
   if (loc.revision !== h.document_id || !corpus.papers.some(p => p.id === h.document_id)) return false
   const page = '#page=' + loc.value
@@ -128,7 +152,7 @@ function validBranches(run: Run) {
 function matches(run: Run, request: Run['config'], corpus: Bundle) {
   const { config } = run
   // The request selects an alias. The response must also match the catalog's snapshot digest.
-  if (config.bundle_alias !== request.bundle_alias || config.bundle_alias !== corpus.bundle_alias ||
+  if ((config.expected_bundle_id != null && config.expected_bundle_id !== corpus.bundle_id) || config.bundle_alias !== request.bundle_alias || config.bundle_alias !== corpus.bundle_alias ||
       run.bundle_id !== corpus.bundle_id ||
       run.dataset_id !== corpus.dataset_id || !corpus.modes.includes(config.mode)) return false
   if (config.query !== request.query || config.k !== request.k || config.context_bytes !== request.context_bytes ||
@@ -179,11 +203,15 @@ function validContext(run: Run, corpus: Bundle) {
 
 export async function search(corpus: Bundle, request: Run['config'], signal: AbortSignal) {
   const parsed = result.safeParse(await json('/search', {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      ...request, expected_bundle_id: corpus.bundle_id,
+    }),
   }, {
     service_unavailable: request.dense_backend?.startsWith('qdrant')
       ? 'Qdrant search is unavailable. Select NumPy or verify the collection.'
       : 'Search is unavailable. Check the index and retry.',
+    stale_bundle: 'Collection changed. Refresh the catalog before searching.',
+    input_too_long: 'The query exceeds the encoder token limit. Shorten it and retry.',
     unsupported_backend: 'Mode unavailable. Refresh the catalog and try again.',
     unknown_bundle: 'This corpus is unavailable. Reload to refresh the catalog.',
     invalid_request: 'Check the query, limits and component depth. Depth must be at least k.',

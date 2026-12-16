@@ -4,7 +4,7 @@ import json
 import sqlite3
 from time import perf_counter
 
-from . import dense as minilm, qdrant_index
+from . import dense, qdrant_index
 from .indexing import SearchIndex, lexical_query
 
 
@@ -27,13 +27,13 @@ def lexical_hits(db: sqlite3.Connection, query: str, limit: int, document_ids) -
     condition = ""
     if document_ids is not None:
         placeholders = ",".join("?" for _ in document_ids)
-        condition = f"AND b.paper_version_id IN ({placeholders})"
+        condition = f"AND b.document_id IN ({placeholders})"
         params.extend(document_ids)
     return db.execute(f"""
-        SELECT b.block_id, -bm25(blocks_fts) AS score
-        FROM blocks_fts JOIN blocks AS b ON b.rowid = blocks_fts.rowid
-        WHERE blocks_fts MATCH ? {condition}
-        ORDER BY score DESC, b.block_id ASC LIMIT ?
+        SELECT b.passage_id, -bm25(chunks_fts) AS score
+        FROM chunks_fts JOIN chunks AS b ON b.rowid = chunks_fts.rowid
+        WHERE chunks_fts MATCH ? {condition}
+        ORDER BY score DESC, b.passage_id ASC LIMIT ?
     """, (*params, limit)).fetchall()
 
 
@@ -66,7 +66,7 @@ def _document_filter(db: sqlite3.Connection, document_ids) -> list[str] | None:
         raise ValueError("invalid document ID")
     selected = sorted(set(document_ids))
     placeholders = ",".join("?" for _ in selected)
-    found = db.execute(f"SELECT count(*) FROM papers WHERE paper_version_id IN ({placeholders})", selected)
+    found = db.execute(f"SELECT count(*) FROM documents WHERE document_id IN ({placeholders})", selected)
     if found.fetchone()[0] != len(selected):
         raise ValueError("unknown document ID in filter")
     return selected
@@ -79,7 +79,7 @@ def _dense_hits(index: SearchIndex, vector, depth: int, document_ids: list[str] 
         if document_ids is not None:
             placeholders = ",".join("?" for _ in document_ids)
             rows = index.db.execute(
-                f"SELECT block_id FROM blocks WHERE paper_version_id IN ({placeholders})", document_ids)
+                f"SELECT passage_id FROM chunks WHERE document_id IN ({placeholders})", document_ids)
             allowed = [key for key, in rows]
         return index.dense.nearest(vector, depth, allowed), None
 
@@ -88,7 +88,7 @@ def _dense_hits(index: SearchIndex, vector, depth: int, document_ids: list[str] 
     if len(hits) < depth:
         # A small filter can legitimately select fewer passages than requested.
         eligible = (len(index.dense.ids) if document_ids is None
-                    else sum(parent in document_ids for parent in index.dense.parents))
+                    else sum(parent in document_ids for parent in index.dense.document_ids))
         if len(hits) < min(depth, eligible):
             raise qdrant_index.Unavailable("incomplete Qdrant result")
     return hits, {"collection": index.qdrant_collection, "exact": ef is None, "ef": ef}
@@ -101,14 +101,32 @@ def _fetch_passages(db: sqlite3.Connection, hits: list[tuple[str, float]], datas
     keys = [key for key, _ in hits]
     placeholders = ",".join("?" for _ in keys)
     rows = db.execute(f"""
-        SELECT b.block_id, b.canonical, p.metadata FROM blocks b
-        JOIN papers p USING (paper_version_id) WHERE b.block_id IN ({placeholders})
+        SELECT c.passage_id,c.document_id,c.text,c.content_sha256,d.metadata,d.inspection
+        FROM chunks c JOIN documents d USING(document_id) WHERE passage_id IN ({placeholders})
     """, keys)
-    records = {key: (json.loads(record), json.loads(metadata)) for key, record, metadata in rows}
+    records = {key: (doc, text, sha, json.loads(metadata), header) for key, doc, text, sha, metadata, header in rows}
+    locations = db.execute(f"""
+        SELECT s.passage_id,s.position,s.element_id,s.start,s.end,l.location
+        FROM chunk_spans s JOIN locations l USING(element_id)
+        WHERE s.passage_id IN ({placeholders}) ORDER BY s.passage_id,s.position,l.position
+    """, keys)
+    spans = {key: [] for key in keys}
+    for key, pos, eid, a, b, loc in locations:
+        if pos == len(spans[key]):
+            spans[key].append(dict(element_id=eid, start=a, end=b, locations=[]))
+        spans[key][pos]["locations"].append(json.loads(loc))
     results = []
     for rank, (key, score) in enumerate(hits, 1):
-        record, metadata = records[key]
-        results.append({**metadata, **record, "dataset_id": dataset_id, "rank": rank, "score": score})
+        doc, text, sha, metadata, header = records[key]
+        if header:
+            loc = dict(kind="pdf_slices", revision=json.loads(header)["sha256"], spans=spans[key])
+        else:
+            span, = spans[key]
+            loc, = span["locations"]
+            if span["element_id"] != key:
+                loc.update(element_id=span["element_id"], element_range=[span["start"], span["end"]])
+        results.append(dict(metadata, passage_id=key, document_id=doc, text=text, locator=loc,
+                            content_sha256=sha, dataset_id=dataset_id, rank=rank, score=score))
     return results
 
 
@@ -116,7 +134,7 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
            document_ids: list[str] | tuple[str, ...] | None = None, mode: str = "lexical",
            component_depth: int | None = None, rrf_constant: int | None = None,
            dense_backend: str | None = None) -> dict:
-    """Rank a v2 snapshot once and hydrate only the final unique hits."""
+    """Rank a v3 snapshot once and hydrate only the final unique hits."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= MAX_QUERY_LENGTH:
         raise ValueError(f"query must contain 1 to {MAX_QUERY_LENGTH} characters")
     if type(top_k) is not int or not 1 <= top_k <= MAX_TOP_K:
@@ -149,8 +167,9 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
         timings["lexical"] = (perf_counter() - start) * 1000
     if mode != "lexical":
         start = perf_counter()
-        vector, count = minilm.encode([query], query=True)
-        truncated = bool(count)
+        vector, count = dense.encode([query], query=True, contract=index.manifest["dense"]["encoder"])
+        if count:
+            raise dense.InputTooLong("Query exceeds the encoder token limit")
         timings["encoding"] = (perf_counter() - start) * 1000
         start = perf_counter()
         branches["dense"], qdrant_trace = _dense_hits(index, vector, depth, document_ids, dense_backend)

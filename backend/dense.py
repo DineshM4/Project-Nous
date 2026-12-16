@@ -1,7 +1,9 @@
-"""Optional CPU MiniLM and exact cosine search for verified v2 bundles."""
+"""Pinned offline CPU encoders and exact cosine search."""
 
+import json
+import os
 from dataclasses import dataclass
-from functools import cache
+from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Lock
@@ -11,75 +13,108 @@ import numpy as np
 from ingestion.contracts import checksum, digest
 
 
-MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
-WIDTH = 384
-LIMIT = 256
-BATCH = 32
-FILES = ("model.safetensors", "config.json", "config_sentence_transformers.json", "modules.json",
-         "sentence_bert_config.json", "1_Pooling/config.json", "tokenizer.json", "tokenizer_config.json",
-         "special_tokens_map.json", "vocab.txt")
-CONTRACT = {
-    "model": MODEL, "revision": REVISION, "tokenizer_revision": REVISION,
-    "snapshot_sha256": "0cfc83afb449f81d5535c4f5d76b097ee7074a09fdb02ad94ea5bb3c282e01f6",
-    "pooling": "mean", "max_wordpieces": LIMIT, "document_prompt": "", "query_prompt": "",
-    "width": WIDTH, "dtype": "float32", "normalization": "l2", "metric": "cosine",
-}
+_FILES = json.loads(Path(__file__).with_name("encoder_files.json").read_text())
+
+
+def _profile(key, model, revision, width, limit, pooling, batch, weights):
+    files = _FILES[key]
+    return dict(key=key, model=model, revision=revision, tokenizer_revision=revision,
+                files=files, snapshot_sha256=digest(files), pooling=pooling, max_wordpieces=limit,
+                document_prompt="", query_prompt="", width=width, dtype="float32", normalization="l2",
+                metric="cosine", device="cpu", batch_size=batch, weights=weights, weights_only=True)
+
+
+MINILM = _profile("minilm", "sentence-transformers/all-MiniLM-L6-v2",
+                  "1110a243fdf4706b3f48f1d95db1a4f5529b4d41", 384, 256, "mean", 32, "safetensors")
+BGE = _profile("bge-m3", "BAAI/bge-m3", "5617a9f61b028005a4858fdac845db406aefb181",
+               1024, 8192, "cls", 4, "pytorch")
+PROFILES = {p["key"]: p for p in (MINILM, BGE)}
 _lock = Lock()
+_loaded = None
 
 
 class EncoderUnavailable(RuntimeError):
     """The pinned local encoder could not serve this request."""
 
 
-def snapshot():
+class InputTooLong(ValueError):
+    """The actual encoder input would be truncated."""
+
+
+def profile(contract):
+    expected = PROFILES.get(contract.get("key")) if isinstance(contract, dict) else None
+    if expected is None or digest(contract) != digest(expected):
+        raise ValueError("incompatible encoder contract")
+    return expected
+
+
+def snapshot(contract=MINILM):
     from huggingface_hub import snapshot_download
 
-    directory = Path(snapshot_download(MODEL, revision=REVISION, local_files_only=True))
-    if digest({name: checksum(directory / name) for name in FILES}) != CONTRACT["snapshot_sha256"]:
-        raise ValueError("incompatible MiniLM files")
+    spec = profile(contract)
+    directory = Path(snapshot_download(spec["model"], revision=spec["revision"],
+                                       allow_patterns=list(spec["files"]), local_files_only=True))
+    for name, expected in spec["files"].items():
+        if checksum(directory / name) != expected:
+            raise ValueError(f"incompatible {spec['key']} files")
     return directory
 
 
-def available():
+def available(contract=MINILM):
     try:
-        return find_spec("sentence_transformers") is not None and snapshot().is_dir()
+        return find_spec("sentence_transformers") is not None and snapshot(contract).is_dir()
     except (ImportError, OSError, ValueError):
         return False
 
 
-@cache
-def _load():
+def _load(contract=MINILM):
+    global _loaded
     from sentence_transformers import SentenceTransformer
 
-    # Recheck the files at first use. The local cache can change after catalog startup.
-    model = SentenceTransformer(str(snapshot()), device="cpu", local_files_only=True, trust_remote_code=False,
-                                model_kwargs={"use_safetensors": True})
-    if model.max_seq_length != LIMIT:
-        raise ValueError("incompatible MiniLM truncation limit")
-    return model.eval().float()
+    spec = profile(contract)
+    key = digest(spec)
+    if _loaded and _loaded[0] == key:
+        return _loaded[1]
+    _loaded = None
+    path = snapshot(spec)
+    if spec is BGE:
+        os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
+    model = SentenceTransformer(str(path), device="cpu", local_files_only=True, trust_remote_code=False,
+                                model_kwargs={"weights_only": True, "use_safetensors": spec is MINILM})
+    if model.max_seq_length != spec["max_wordpieces"] or model.get_embedding_dimension() != spec["width"]:
+        raise ValueError("incompatible encoder shape or limit")
+    _loaded = (key, model.eval().float())
+    return _loaded[1]
 
 
-def check_vectors(values, count):
-    if not isinstance(values, np.ndarray) or values.shape != (count, WIDTH) or values.dtype != np.float32:
-        raise ValueError("incompatible MiniLM shape or dtype")
+def check_vectors(values, count, width=MINILM["width"]):
+    if not isinstance(values, np.ndarray) or values.shape != (count, width) or values.dtype != np.float32:
+        raise ValueError("incompatible vector shape or dtype")
     if not np.isfinite(values).all() or not np.allclose(np.linalg.norm(values, axis=1), 1, atol=1e-5, rtol=0):
-        raise ValueError("expected finite unit MiniLM vectors")
+        raise ValueError("expected finite unit vectors")
 
 
-def encode(texts, *, query):
-    # Serialize cold load and CPU inference. Never import the optional stack on lexical searches.
+def encode(texts, *, query, contract=MINILM):
+    spec = profile(contract)
+    if not texts or any(not t.strip() for t in texts):
+        raise ValueError("empty encoder input")
+    prompt = spec["query_prompt" if query else "document_prompt"]
     with _lock:
         try:
-            model = _load()
-            lengths = model.tokenizer(texts, truncation=False, padding=False, verbose=False)["input_ids"]
-            encode_batch = model.encode_query if query else model.encode_document
-            vectors = encode_batch(texts, prompt="", batch_size=BATCH, normalize_embeddings=True,
-                                   show_progress_bar=False, convert_to_numpy=True)
-            check_vectors(vectors, len(texts))
-            return vectors, sum(len(tokens) > LIMIT for tokens in lengths)
+            model = _load(spec)
+            lengths = model.tokenizer([prompt + t for t in texts], truncation=False,
+                                      padding=False, verbose=False)["input_ids"]
+            if any(len(tokens) > spec["max_wordpieces"] for tokens in lengths):
+                raise InputTooLong(f"{spec['key']} accepts at most {spec['max_wordpieces']} tokens including specials")
+            batch = model.encode_query if query else model.encode_document
+            vectors = batch(texts, prompt=prompt, batch_size=spec["batch_size"], normalize_embeddings=True,
+                            show_progress_bar=False, convert_to_numpy=True)
+            check_vectors(vectors, len(texts), spec["width"])
+            return vectors, 0
+        except InputTooLong:
+            raise
         except Exception as exc:
-            raise EncoderUnavailable("Check the local-model group and pinned MiniLM snapshot") from exc
+            raise EncoderUnavailable(f"Check the local-model group and pinned {spec['key']} snapshot") from exc
 
 
 @dataclass(frozen=True)
@@ -87,10 +122,10 @@ class DenseRows:
     vectors: np.ndarray
     ids: tuple[str, ...]
     positions: dict[str, int]
-    parents: tuple[str, ...]
+    document_ids: tuple[str, ...]
 
     def nearest(self, vector, limit, allowed=None):
-        check_vectors(vector, 1)
+        check_vectors(vector, 1, self.vectors.shape[1])
         ids, rows = self.ids, self.vectors
         if allowed is not None:
             ids = tuple(allowed)
@@ -101,20 +136,24 @@ class DenseRows:
         return sorted(zip(ids, scores.tolist(), strict=True), key=lambda h: (-h[1], h[0]))[:limit]
 
 
+def alignment(ids, matrix):
+    """Bind each stable passage ID to the bytes of its own vector, independently of the file hash."""
+    return digest([(key, sha256(row).hexdigest()) for key, row in zip(ids, matrix, strict=True)])
+
+
 def read_matrix(path, meta):
-    count = meta["passage_count"]
     info = meta["dense"]
-    if (not isinstance(info, dict) or type(info.get("truncated_documents")) is not int
-            or info["encoder"] != CONTRACT or info["records_sha256"] != meta["records_sha256"]
-            or info["row_map_sha256"] != meta["row_map_sha256"]
-            or not 0 <= info["truncated_documents"] <= count):
-        raise ValueError("incompatible dense encoder or document fingerprint")
+    spec = profile(info["encoder"])
+    if (type(info.get("truncated_documents")) is not int or info["truncated_documents"] != 0
+            or info["records_sha256"] != meta["records_sha256"] or info["row_map_sha256"] != meta["row_map_sha256"]
+            or info["chunks_sha256"] != meta["chunks_sha256"]):
+        raise ValueError("incompatible dense manifest changed or rows misaligned")
     if checksum(path) != info["matrix_sha256"]:
         raise ValueError("dense matrix checksum mismatch")
     try:
         matrix = np.load(path, allow_pickle=False)
     except EOFError as exc:
         raise ValueError("incomplete dense matrix") from exc
-    check_vectors(matrix, count)
+    check_vectors(matrix, meta["passage_count"], spec["width"])
     matrix.setflags(write=False)
     return matrix

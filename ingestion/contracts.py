@@ -171,7 +171,12 @@ class SourceSpan(Contract):
         return self
 
 
-class PaperLocation(Contract):
+class NativeLocation(Contract):
+    element_id: str | None = Field(default=None, exclude_if=lambda x: x is None)
+    element_range: tuple[NonnegativeInt, PositiveInt] | None = Field(default=None, exclude_if=lambda x: x is None)
+
+
+class PaperLocation(NativeLocation):
     """One-based physical PDF page and original text spans."""
 
     kind: Literal["pdf_page"]
@@ -181,8 +186,67 @@ class PaperLocation(Contract):
     source_spans: Annotated[list[SourceSpan], Field(min_length=1)]
 
 
-class RecordLocation(Contract):
+class RecordLocation(NativeLocation):
     kind: Literal["dataset_record"]
     record_id: str
     release: str | None = None
     fields: dict[str, tuple[int, int]] | None = None
+
+
+class ElementLocation(Contract):
+    """Raw Docling offsets are retained for diagnosis. Only verified intervals index text."""
+
+    page: PositiveInt | None
+    bbox: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat] | None = None
+    origin: Literal["TOPLEFT", "BOTTOMLEFT"] | None = None
+    parser_span: tuple[int, int] | None = None
+    basis: Literal["orig", "unknown"] = "unknown"
+    normalized_span: tuple[NonnegativeInt, PositiveInt] | None = None
+    precision: Literal["span", "element", "page", "document"]
+
+
+class Element(Contract):
+    element_id: Digest
+    ordinal: NonnegativeInt
+    section_id: Digest
+    kind: str
+    text: str
+    page_range: tuple[PositiveInt, PositiveInt]
+    parser_ref: str
+    locations: list[ElementLocation]
+    caption_ids: list[Digest] = Field(default_factory=list)
+    eligible: bool
+    warnings: list[str]
+
+
+class Section(Contract):
+    section_id: Digest
+    ordinal: NonnegativeInt
+    parent_id: Digest | None
+    heading_id: Digest | None
+    level: PositiveInt | None
+
+
+class Inspection(Contract):
+    document_id: Digest
+    sha256: Digest
+    page_count: PositiveInt
+    extraction_id: Digest
+    title: str | None
+    sections: list[Section]
+    elements: list[Element]
+    excluded_count: NonnegativeInt
+    warnings: list[str]
+
+
+class LocatedSlice(Contract):
+    element_id: Digest
+    start: NonnegativeInt
+    end: PositiveInt
+    locations: Annotated[list[ElementLocation], Field(min_length=1)]
+
+
+class PrivateLocation(Contract):
+    kind: Literal["pdf_slices"]
+    revision: Digest
+    spans: Annotated[list[LocatedSlice], Field(min_length=1)]

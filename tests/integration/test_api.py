@@ -159,13 +159,13 @@ def test_collection_uses_one_verified_snapshot_per_startup(lexical_bundle, tmp_p
 
     from backend import dense, indexing, qdrant_index
 
-    def encode(texts, *, query):
-        vectors = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+    def encode(texts, *, query, contract=None):
+        vectors = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
         vectors[:, 0] = 1
         return vectors, 0
 
     monkeypatch.setattr(dense, "encode", encode)
-    monkeypatch.setattr(dense, "available", lambda: True)
+    monkeypatch.setattr(dense, "available", lambda *a: True)
     monkeypatch.setattr(qdrant_index, "verify", lambda index: None)
     vectors = tmp_path / "dense"
     meta = indexing.add_dense(lexical_bundle, vectors)

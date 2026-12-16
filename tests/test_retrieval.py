@@ -125,8 +125,8 @@ def test_filter_precedes_branch_limits_and_keeps_negative_cosines(tmp_path, monk
 
     scores = {text: score for _, _, text, score in examples}
 
-    def encode(texts, *, query):
-        vectors = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+    def encode(texts, *, query, contract=None):
+        vectors = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
         vectors[:, 0] = 1 if query else [scores[text] for text in texts]
         vectors[:, 1] = np.sqrt(1 - vectors[:, 0] ** 2)
         return vectors, 0
@@ -172,16 +172,16 @@ def vector_index(tmp_path, monkeypatch):
     build_lexical(base, {"dataset_id": "toy"}, docs, passages)
     calls = []
 
-    def fake(texts, *, query):
+    def fake(texts, *, query, contract=None):
         calls.append((query, texts))
-        values = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+        values = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
         for i, text in enumerate(texts):
             values[i, :2] = (1, 0) if query or "gamma" in text else (.6, .8)
         return values, 0
 
     monkeypatch.setattr(dense, "encode", fake)
-    monkeypatch.setattr(dense, "available", lambda: True)
-    monkeypatch.setattr(dense, "BATCH", 2)
+    monkeypatch.setattr(dense, "available", lambda *a: True)
+    monkeypatch.setitem(dense.MINILM, "batch_size", 2)
     first = add_dense(base, output)
     assert add_dense(base, output) == first
     assert [len(batch) for _, batch in calls] == [2, 1]
@@ -314,7 +314,7 @@ def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch
         assert not calls
         for mode in ("dense", "hybrid"):
             result = client.post("/search", json={**body, "mode": mode}).json()
-            assert result["encoder"] == dense.CONTRACT and result["config"]["dense_backend"] == "numpy"
+            assert result["encoder"] == dense.MINILM and result["config"]["dense_backend"] == "numpy"
             assert result["timings_ms"]["encoding"] >= 0
             assert result["context"]["decisions"][0]["passage_id"] == result["results"][0]["passage_id"]
             if mode == "hybrid":
@@ -360,7 +360,7 @@ def test_missing_model_stops_benchmark_before_query_loop(vector_index, tmp_path,
     from eval import ir
 
     _, output, calls = vector_index
-    monkeypatch.setattr(dense, "available", lambda: False)
+    monkeypatch.setattr(dense, "available", lambda *a: False)
     config = json.loads((ir.ROOT / "experiments/scifact-hybrid.json").read_bytes())
     config["bundle"] = str(output)
     path = tmp_path / "config.json"

@@ -31,7 +31,7 @@ def test_boundary_and_short_filter():
 def test_reject_bad_hits_without_a_server(fault):
     import numpy as np
 
-    rows = SimpleNamespace(ids=("a", "b"), parents=("p", "q"), vectors=np.eye(2))
+    rows = SimpleNamespace(ids=("a", "b"), document_ids=("p", "q"), vectors=np.eye(2))
     index = SimpleNamespace(dense=rows, manifest={"bundle_id": "test", "source": {"dataset_id": "toy"}})
     point = SimpleNamespace(id=0, payload=db.payload(index, 0), score=1.)
     vector = rows.vectors[:1]
@@ -93,12 +93,12 @@ def test_projection(monkeypatch):
                 patch.setattr(db, "client", lambda: stub)
                 assert api.get("/search/catalog").json()[0]["dense_backends"] == list(db.BACKENDS)
                 assert not calls
-                for docs in (None, list(rows.parents[1:6])):
+                for docs in (None, list(rows.document_ids[1:6])):
                     response = api.post("/search", json={**request, "mode": "hybrid", "document_ids": docs})
                     assert response.status_code == 200
                     result = response.json()
                     assert result["qdrant"] == {"collection": name, "exact": False, "ef": db.SEARCH_EF}
-                    assert all(hit["document_id"] in (docs or rows.parents) for hit in result["results"])
+                    assert all(hit["document_id"] in (docs or rows.document_ids) for hit in result["results"])
                 assert calls == [name, name]
 
                 def down(*args, **kwargs):
@@ -113,11 +113,13 @@ def test_projection(monkeypatch):
                 stub.query_points = search
                 assert api.post("/search", json={**request, "dense_backend": "qdrant-exact"}).status_code == 200
 
-            for docs in (None, list(rows.parents[:80])):
-                ref = rows.nearest(rows.vectors[:1], len(rows.ids), None if docs is None else rows.ids[:80])
+            for docs in (None, list(dict.fromkeys(rows.document_ids))[:80]):
+                eligible = None if docs is None else [key for key, doc in zip(rows.ids, rows.document_ids, strict=True)
+                                                       if doc in docs]
+                ref = rows.nearest(rows.vectors[:1], len(rows.ids), eligible)
                 hits = db.query(index, rows.vectors[:1], 10, docs)
                 assert benchmark.fidelity(ref, hits, 10, exact=True)["adjusted"] == 1
-            hits = db.query(index, rows.vectors[:1], 10, list(rows.parents[:80]), ef=db.SEARCH_EF)
+            hits = db.query(index, rows.vectors[:1], 10, list(dict.fromkeys(rows.document_ids))[:80], ef=db.SEARCH_EF)
             assert benchmark.fidelity(ref, hits, 10)["overlap"] == 1
 
             # Corruption outside the first scroll batch must disable a same-sized projection.

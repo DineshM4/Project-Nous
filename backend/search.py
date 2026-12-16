@@ -6,7 +6,9 @@ backend.app mounts this router with the UI. backend.retrieval.search owns rankin
 import json
 import logging
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from collections import Counter
+from threading import Lock
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -18,10 +20,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, StringConstraints
 
-from ingestion import ingest_papers, scifact
-from ingestion.contracts import ROOT, Contract, Digest, PaperLocation, RecordLocation, Text
+from ingestion import ingest_papers, scifact, library as catalog_db
+from ingestion.contracts import ROOT, Contract, Digest, PaperLocation, PrivateLocation, RecordLocation, Text
 
-from . import dense, qdrant_index, retrieval
+from . import collections, dense, qdrant_index, retrieval
 from .context import DEFAULT_CONTEXT_BYTES, EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, search_with_context
 from .indexing import SearchIndex, open_index, read_database
 
@@ -41,6 +43,7 @@ class HealthQuery(Contract):
 
 class SearchRequest(Contract):
     bundle_alias: BundleAlias
+    expected_bundle_id: Digest | None = None
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=retrieval.MAX_QUERY_LENGTH)]
     document_ids: list[Annotated[Text, Field(max_length=256)]] | None = Field(
         default=None, min_length=1, max_length=retrieval.MAX_DOCUMENTS)
@@ -60,7 +63,7 @@ class SearchHit(Contract):
     dataset_id: str
     text: str
     content_sha256: Digest
-    locator: Annotated[PaperLocation | RecordLocation, Field(discriminator="kind")]
+    locator: Annotated[PaperLocation | PrivateLocation | RecordLocation, Field(discriminator="kind")]
     attribution: str | dict
     license: str | dict
     reuse: str
@@ -96,12 +99,12 @@ class SearchResult(Contract):
     packing_ms: float
 
 
-def fingerprint(directory):
+def fingerprint(directory, originals=()):
     # Compare cheap file identities on requests. Full hashes and FTS checks run at startup.
     stamps = []
-    for name in sorted(directory.iterdir()):
+    for name in [*sorted(directory.iterdir()), *originals]:
         stat = name.lstat()
-        stamps.append((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        stamps.append((name, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
     return tuple(stamps)
 
 
@@ -114,10 +117,12 @@ class RegisteredBundle:
     vectors: dense.DenseRows | None
     modes: tuple[str, ...]
     qdrant_collection: str | None
+    originals: tuple[Path, ...]
+    approved_count: int | None
 
     def ready(self):
         try:
-            return self.stamps == fingerprint(self.directory)
+            return self.stamps == fingerprint(self.directory, self.originals)
         except OSError:
             return False
 
@@ -146,55 +151,175 @@ async def invalid_search(request: Request, exc: RequestValidationError):
     return error(request, "invalid_request", 422, "Invalid search configuration or JSON body.")
 
 
-def search_router(bundles=None):
+def register(directory, dataset=None, expect_dense=None, *, library=None, key=None):
+    """Check one named snapshot before exposing its alias, at startup or after activation."""
+    originals = tuple(library.original(key, m["sha256"]) for m in library.members(key)) if key else ()
+    stamps = fingerprint(directory, originals)
+    with open_index(directory) as index:
+        source = index.manifest["source"]
+        private = source.get("transform") == "private-pdf-v1"
+        if private != (key is not None):
+            raise ValueError("private snapshots require an active library entry")
+        if private:
+            collections.verify_active(library, key, index.manifest)
+        elif dataset is not None:
+            if source["dataset_id"] != dataset or expect_dense != (index.dense is not None):
+                raise ValueError("wrong dataset or index type for alias")
+            if dataset == scifact.DATASET and not scifact.matches_release(source):
+                raise ValueError("unexpected SciFact release")
+        papers = []
+        if private or source.get("transform") == "canonical-pdf-block-v1":
+            rows = index.db.execute("SELECT document_id, metadata FROM documents ORDER BY document_id")
+            papers = [{"id": doc, "title": json.loads(data)["title"] if private
+                       else json.loads(data)["attribution"]["title"]} for doc, data in rows]
+        modes = ("lexical",)
+        if index.dense and dense.available(index.manifest["dense"]["encoder"]):
+            modes = retrieval.MODES
+            try:
+                qdrant_index.verify(index)
+            except qdrant_index.Unavailable:
+                logging.info("Optional projection unavailable for %s", directory.name)
+        approved_count = None
+        if source["dataset_id"] == ingest_papers.PAPERS:
+            approved_count = index.db.execute("SELECT count(*) FROM elements").fetchone()[0]
+        entry = RegisteredBundle(directory, index.manifest, stamps, papers, index.dense,
+                                 modes, index.qdrant_collection, originals, approved_count)
+        if not entry.ready():
+            raise ValueError("snapshot changed during registration")
+        return entry
+
+
+class BuildRequest(Contract):
+    model: Literal["minilm", "bge-m3", "lexical"] | None = None
+    preset: Literal["fixed", "sliding", "structure", "semantic"] | None = None
+
+
+class ProjectRequest(Contract):
+    repair: bool = Field(default=False, strict=True)
+
+
+def search_router(bundles=None, library_root=None):
     paths = DEFAULT_BUNDLES if bundles is None else {alias: (None, path, None) for alias, path in bundles.items()}
     verified: dict[str, RegisteredBundle] = {}
+    readers = Counter()
+    guard = Lock()
+    writer = Lock()
+    library = None
+    failures = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, ImportError, dense.EncoderUnavailable)
+
+    def activate(key):
+        entry = register(collections.active_path(library, key), library=library, key=key)
+        with guard:
+            verified["u_" + key] = entry
 
     @asynccontextmanager
     async def lifespan(api):
+        nonlocal library
         verified.clear()
-        encoder_ready = None
-
-        def register(directory, dataset, expect_dense):
-            nonlocal encoder_ready
-            stamps = fingerprint(directory)
-            with open_index(directory) as index:
-                source = index.manifest["source"]
-                if dataset is not None:
-                    if source["dataset_id"] != dataset or expect_dense != (index.dense is not None):
-                        raise ValueError("wrong dataset or index type for alias")
-                    if dataset == scifact.DATASET and not scifact.matches_release(source):
-                        raise ValueError("unexpected SciFact release")
-                papers = []
-                if source.get("transform") == "canonical-pdf-block-v1":
-                    rows = index.db.execute("SELECT paper_version_id, metadata FROM papers ORDER BY paper_version_id")
-                    papers = [{"id": key, "title": json.loads(data)["attribution"]["title"]} for key, data in rows]
-                if index.dense is not None and encoder_ready is None:
-                    encoder_ready = dense.available()
-                modes = retrieval.MODES if index.dense is not None and encoder_ready else ("lexical",)
-                if "dense" in modes:
-                    try:
-                        qdrant_index.verify(index)
-                    except qdrant_index.Unavailable as exc:
-                        logging.info("Qdrant disabled for %s (%s)", directory.name, exc)
-                return RegisteredBundle(directory, index.manifest, stamps, papers, index.dense,
-                                        modes, index.qdrant_collection)
-
         for alias, (dataset, preferred, fallback) in paths.items():
             for directory in (preferred, fallback):
                 if directory is None or not directory.exists():
                     continue
                 try:
-                    entry = register(directory, dataset, directory == preferred)
-                    if entry.ready():
-                        verified[alias] = entry
-                        break
-                except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+                    verified[alias] = register(directory, dataset, directory == preferred)
+                    break
+                except failures as exc:
                     logging.warning("Skipping %s for %s (%s)", directory.name, alias, type(exc).__name__)
-        yield
-        verified.clear()
+        owner = catalog_db.catalog(library_root) if library_root else nullcontext()
+        with owner as library:
+            for state in library.collections() if library else ():
+                if state["status"] == "ready":
+                    try:
+                        activate(state["id"])
+                    except failures:
+                        collections.fail(library, state["id"])
+            try:
+                yield
+            finally:
+                verified.clear()
+                library = None
 
     api = APIRouter(lifespan=lifespan)
+
+    def mutate(request, key, action, options=None):
+        if request.url.hostname not in ("localhost", "127.0.0.1", "::1", "testserver") or (
+                request.headers.get("origin") not in (None, str(request.base_url).rstrip("/"))):
+            return error(request, "forbidden", 403, "Use the local application origin.")
+        if library is None:
+            return error(request, "not_found", 404, "Private collection unavailable.")
+        if not writer.acquire(blocking=False):
+            return error(request, "busy", 409, "Another library operation is in progress.")
+        alias = "u_" + key
+        try:
+            try:
+                state = library.collection(key)
+                if action == "remove" and options is not None:
+                    library.member(key, options)
+            except ValueError:
+                return error(request, "not_found", 404, "Unknown private resource.")
+            if action == "build" and state["status"] == "empty":
+                return error(request, "invalid_request", 422, "Import a document before building.")
+            with guard:
+                if readers[alias]:
+                    return error(request, "busy", 409, "Collection is in use.")
+                verified.pop(alias, None)
+            if action == "remove":
+                library.remove(key, options)
+                return {"removed": options or key, "cleanup_pending": collections.retire(library)}
+            if action == "build":
+                collections.build(library, key, **options.model_dump())
+            else:
+                try:
+                    collections.project(library, key, repair=options.repair)
+                except (qdrant_index.Unavailable, *failures):
+                    return error(request, "service_unavailable", 503, "Projection failed. Check Qdrant and retry.")
+                finally:
+                    if state["status"] == "ready":
+                        activate(key)
+            if action == "build":
+                activate(key)
+            return {"bundle_alias": alias, "bundle_id": verified[alias].manifest["bundle_id"],
+                    "cleanup_pending": collections.retire(library)}
+        except failures:
+            if action == "build":
+                collections.fail(library, key)
+            if action == "remove":
+                return error(request, "service_unavailable", 503, "Check membership and retry pending library cleanup.")
+            return error(request, "service_unavailable", 503, "Collection operation failed. Check local inputs and retry.")
+        finally:
+            writer.release()
+
+    @api.post("/collections/{key}/build")
+    def build(key: str, config: BuildRequest, request: Request):
+        return mutate(request, key, "build", config)
+
+    @api.post("/collections/{key}/projection")
+    def project(key: str, config: ProjectRequest, request: Request):
+        return mutate(request, key, "project", config)
+
+    @api.delete("/collections/{key}/documents/{document}")
+    def remove_member(key: str, document: str, request: Request):
+        return mutate(request, key, "remove", document)
+
+    @api.delete("/collections/{key}")
+    def remove_collection(key: str, request: Request):
+        return mutate(request, key, "remove")
+
+    @api.get("/collections/{key}/documents/{document}/source", response_class=Response)
+    def original(key: str, document: str, request: Request):
+        if library is None or "u_" + key not in verified:
+            return error(request, "not_found", 404, "Source unavailable.")
+        if not writer.acquire(blocking=False):
+            return error(request, "busy", 409, "Library is busy.")
+        try:
+            library.member(key, document)
+            data = library.read_original(key, document)
+            return Response(data, media_type="application/pdf", headers={"Cache-Control": "no-store",
+                            "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
+        except (OSError, ValueError):
+            return error(request, "not_found", 404, "Source unavailable.")
+        finally:
+            writer.release()
 
     def backends(entry):
         if "dense" not in entry.modes:
@@ -203,17 +328,21 @@ def search_router(bundles=None):
 
     @api.get("/search/catalog")
     def catalog():
-        return [{"bundle_alias": alias, "bundle_id": entry.manifest["bundle_id"],
+        return [{**({"name": entry.manifest["source"]["name"]} if "name" in entry.manifest["source"] else {}),
+                 **({"approved_count": entry.approved_count} if entry.approved_count else {}),
+                 "encoder": entry.manifest.get("dense", {}).get("encoder", {}).get("key"),
+                 "bundle_alias": alias, "bundle_id": entry.manifest["bundle_id"],
                  "document_count": entry.manifest["document_count"], "passage_count": entry.manifest["passage_count"],
                  "dataset_id": entry.manifest["source"]["dataset_id"], "papers": entry.papers, "modes": entry.modes,
                  "dense_backends": backends(entry)}
-                for alias, entry in verified.items() if entry.ready()]
+                for alias, entry in verified.copy().items() if entry.ready()]
 
     @api.get("/search/healthz")
     def health(response: Response, query: Annotated[HealthQuery, Query()]):
-        aliases = [query.bundle_alias] if query.bundle_alias is not None else paths
-        available = {alias: verified[alias].manifest["bundle_id"] for alias in aliases
-                     if alias in verified and verified[alias].ready()}
+        entries = verified.copy()
+        aliases = [query.bundle_alias] if query.bundle_alias is not None else entries
+        available = {alias: entries[alias].manifest["bundle_id"] for alias in aliases
+                     if alias in entries and entries[alias].ready()}
         if not available:
             response.status_code = 503
         return {"status": "ready" if available else "unavailable", "bundles": available}
@@ -224,12 +353,28 @@ def search_router(bundles=None):
             return error(request, "unsupported_backend", 422, "Lexical search does not use a dense backend.")
         # The request names a registered alias. The response also identifies the exact build.
         alias = config.bundle_alias
+        with guard:
+            entry = verified.get(alias)
+            if entry:
+                readers[alias] += 1
+        if entry:
+            try:
+                return execute(config, request, entry)
+            finally:
+                with guard:
+                    readers[alias] -= 1
+        if alias.startswith("u_") or config.expected_bundle_id is not None:
+            return error(request, "stale_bundle", 409, "Refresh the catalog and retry.")
         if alias not in paths:
             if config.mode != "lexical":
                 return error(request, "unsupported_backend", 422, "Select a registered dense bundle.")
             return error(request, "unknown_bundle", 422, "Choose a registered bundle.")
-        entry = verified.get(alias)
-        if entry is None or not entry.ready():
+        return error(request, "service_unavailable", 503, "The selected bundle is unavailable.")
+
+    def execute(config, request, entry):
+        if (config.expected_bundle_id is not None and config.expected_bundle_id != entry.manifest["bundle_id"]):
+            return error(request, "stale_bundle", 409, "Refresh the catalog and retry.")
+        if not entry.ready():
             return error(request, "service_unavailable", 503, "The selected bundle is unavailable.")
         if config.mode not in entry.modes:
             return error(request, "unsupported_backend", 422, "Mode unavailable for this bundle.")
@@ -249,6 +394,8 @@ def search_router(bundles=None):
                     dense_backend=config.dense_backend)
         except qdrant_index.Unavailable:
             return error(request, "service_unavailable", 503, "Qdrant unavailable. Select NumPy or verify the collection.")
+        except dense.InputTooLong as exc:
+            return error(request, "input_too_long", 422, str(exc))
         except dense.EncoderUnavailable:
             return error(request, "service_unavailable", 503, "The local encoder is unavailable.")
         except sqlite3.Error:

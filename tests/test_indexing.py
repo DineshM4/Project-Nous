@@ -24,8 +24,8 @@ def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, mo
     from backend import dense
     from backend.indexing import add_dense
 
-    def unit_vectors(texts, *, query):
-        vectors = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+    def unit_vectors(texts, *, query, contract=None):
+        vectors = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
         vectors[:, 0] = 1
         return vectors, 0
 
@@ -62,11 +62,11 @@ def test_dense_publication_rechecks_pdf_manifest(lexical_bundle, tmp_path, monke
     from backend import dense
     from ingestion import ingest_papers
 
-    def change_during_encoding(texts, *, query):
+    def change_during_encoding(texts, *, query, contract=None):
         manifest = ingest_papers.pdf_manifest(FIXTURE)
         manifest.papers[0].attribution.title = "Revised"
         monkeypatch.setattr(ingest_papers, "pdf_manifest", lambda dataset: manifest)
-        matrix = np.zeros((len(texts), dense.WIDTH), dtype=np.float32)
+        matrix = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
         matrix[:, 0] = 1
         return matrix, 0
 
@@ -81,7 +81,7 @@ def test_staged_lexical_build_checks_postings_before_publication(source, tmp_pat
 
     def omit_postings(db, *args):
         write(db, *args)
-        db.execute("INSERT INTO blocks_fts(blocks_fts) VALUES ('delete-all')")
+        db.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')")
 
     monkeypatch.setattr(indexing, "write_database_rows", omit_postings)
     output = tmp_path / "broken"
@@ -99,10 +99,11 @@ def test_pdf_lexical_snapshot_and_rebuild(source, tmp_path):
     # Frozen pre-consolidation digest covers the text, titles, links, pages and native spans.
     assert meta["records_sha256"] == "a91a738f0bf9b354e98733850c5c621a5dab3196f5cd35ed1428269c73f38e57"
     with open_index(first) as index:
-        rows = [json.loads(value) for value, in index.db.execute("SELECT canonical FROM blocks ORDER BY rowid")]
+        _, rows = indexing.snapshot.verify(indexing.snapshot.read_rows(index.db), meta["source"])
+        rows.sort(key=lambda r: r["passage_id"])
         assert rows == sorted(source[2], key=lambda p: p["passage_id"])
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
-            index.db.execute("DELETE FROM blocks")
+            index.db.execute("DELETE FROM chunks")
 
 
 @pytest.mark.parametrize("damage", ["sqlite", "row_map", "version", "missing"])
@@ -116,7 +117,7 @@ def test_lexical_bundle_rejects_damage(source, tmp_path, damage):
             f.write(b"stale")
     else:
         if damage == "version":
-            meta["version"] = 3
+            meta["version"] = 2
         else:
             meta["row_map_sha256"] = digest(["wrong row"])
         del meta["bundle_id"]
@@ -220,12 +221,12 @@ def test_bad_passage_never_publishes(tmp_path, damage):
 
 
 @pytest.mark.parametrize("damage", [
-    "UPDATE blocks SET canonical = (SELECT canonical FROM blocks WHERE rowid = 1) WHERE rowid = 2",
-    "UPDATE blocks SET paper_version_id = 'wrong-parent' WHERE rowid = 1",
-    "UPDATE blocks SET text = 'unrelated' WHERE rowid = 1",
-    "UPDATE papers SET metadata = '{}'",
-    "DROP TABLE blocks_fts",
-    "INSERT INTO blocks_fts(blocks_fts) VALUES ('delete-all')",
+    "UPDATE chunk_spans SET end = end - 1 WHERE rowid = 2",
+    "UPDATE chunks SET document_id = 'wrong-parent' WHERE rowid = 1",
+    "UPDATE chunks SET text = 'unrelated' WHERE rowid = 1",
+    "UPDATE documents SET metadata = '{}'",
+    "DROP TABLE chunks_fts",
+    "INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')",
 ])
 def test_lexical_verification_checks_database_contents(source, tmp_path, damage):
     from contextlib import closing

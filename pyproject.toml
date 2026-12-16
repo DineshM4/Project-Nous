@@ -7,12 +7,25 @@ dependencies = [
     "numpy==2.5.1",
     "pydantic",
     "uvicorn",
+    "tokenizers==0.22.2",
 ]
 
 [dependency-groups]
 local-model = ["sentence-transformers", "torch==2.13.0", "transformers==5.8.1"]
-ingestion = ["pymupdf==1.28.2", "certifi==2026.11.20"]
-test = [{ include-group = "ingestion" }, "httpx2", "pytest==9.1.1"]
+curated = ["pymupdf==1.28.2", "certifi==2026.11.20"]
+chunking = ["pysbd==0.3.4"]
+intake = ["httpx==0.29.0", "pypdfium2==5.15.2"]
+ingestion = [
+    { include-group = "chunking" },
+    { include-group = "curated" },
+    { include-group = "intake" },
+    "docling==2.118.0",
+    "docling-core==2.91.0",
+    "docling-parse==7.10.0",
+    "torchvision==0.28.0",
+    "psutil",
+]
+test = [{ include-group = "chunking" }, { include-group = "curated" }, { include-group = "intake" }, "httpx2", "pytest==9.1.1"]
 qdrant = [
     "httpx2",
     "qdrant-client==1.18.0",
@@ -33,3 +46,4 @@ explicit = true
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]

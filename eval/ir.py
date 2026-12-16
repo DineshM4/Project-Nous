@@ -23,7 +23,8 @@ from ingestion.contracts import ROOT, checksum, digest
 
 def run_identity(*extra_files):
     files = ("eval/ir.py", "ingestion/scifact.py", "ingestion/contracts.py", "backend/indexing.py", "backend/dense.py",
-             "backend/retrieval.py", *extra_files)
+             "backend/retrieval.py", "backend/snapshot.py", "backend/token_windows.py",
+             "backend/encoder_files.json", *extra_files)
     return {"code_sha256": digest({n: checksum(ROOT / n) for n in files}), "lock_sha256": checksum(ROOT / "uv.lock")}
 
 
@@ -99,9 +100,17 @@ def score(ranked, relevant):
             "recall@10": len(ranks) / len(relevant), "ndcg@10": dcg / ideal}
 
 
+def passage_pool(manifest, config):
+    if manifest is None or manifest["passage_count"] == manifest["document_count"]:
+        return config.k
+    return min(20, config.component_depth or 20)
+
+
 def measure(index, queries, labels, config, modes):
     """Interleave variants per query, rotating first position across the three passes."""
     ids = config.query_ids
+    # Freeze a deeper candidate pool before collapsing multiple windows of one record.
+    depth = passage_pool(index.manifest if index else None, config)
     rankings, errors, traces = {}, {}, {}
     samples = {mode: [] for mode in modes}
     warmup_errors = {mode: [] for mode in modes}
@@ -114,7 +123,7 @@ def measure(index, queries, labels, config, modes):
                 key = mode, qid
                 try:
                     start = perf_counter()
-                    result = search(index, queries[qid], top_k=config.k, mode=mode,
+                    result = search(index, queries[qid], top_k=depth, mode=mode,
                                     component_depth=config.component_depth if mode == "hybrid" else None,
                                     rrf_constant=config.rrf_constant if mode == "hybrid" else None)
                     elapsed = (perf_counter() - start) * 1000
@@ -207,8 +216,8 @@ def run(config_path, out, *, compare=False):
         with open_index(ROOT / config.bundle) as index:
             if config.mode != "lexical" and index.dense is None:
                 raise ValueError("dense and hybrid runs require a verified dense bundle")
-            if config.mode != "lexical" and not dense.available():
-                raise ValueError("dense runs require the local-model group and pinned MiniLM snapshot")
+            if config.mode != "lexical" and not dense.available(index.manifest["dense"]["encoder"]):
+                raise ValueError("dense runs require the local-model group and pinned encoder snapshot")
             manifest = index.manifest
             queries, labels, eligible = validate_inputs(config, manifest)
             setup_ms = (perf_counter() - start) * 1000
@@ -216,6 +225,7 @@ def run(config_path, out, *, compare=False):
                 **run_identity(), "bundle_id": manifest["bundle_id"],
                 "python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
                 "source": manifest["source"], "documents": manifest["document_count"],
+                "passage_pool": passage_pool(manifest, config),
                 "eligible_train": eligible, "zero_positive_ids": sorted(q for q, docs in labels.items() if not docs),
                 "setup_ms": setup_ms, "interleaved_modes": list(modes),
             }

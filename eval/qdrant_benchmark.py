@@ -15,6 +15,7 @@ from statistics import mean
 from urllib.request import ProxyHandler, build_opener
 
 from fastapi.testclient import TestClient
+from httpx import TimeoutException
 
 from backend import dense, qdrant_index as db
 from backend.app import create_app
@@ -67,37 +68,80 @@ def fidelity(reference, hits, k, *, exact=False):
     return {"overlap": len(top & ids) / n, "adjusted": adjusted / n, "ambiguous": len(boundary) > n - len(required)}
 
 
+def checked_sample(reference, hits, k, *, exact):
+    return {"underfilled": len(hits) < min(k, len(reference)), "hits": hits,
+            **fidelity(reference, hits, k, exact=exact)}
+
+
+def timed_sample(key, qid, request, check):
+    try:
+        start = perf_counter()
+        result = request(key, qid)
+        elapsed = (perf_counter() - start) * 1000
+    except (db.Unavailable, TimeoutError, TimeoutException) as exc:
+        # Qdrant wraps transport failures. Invalid hits have no transport cause and must abort.
+        if isinstance(exc, db.Unavailable) and exc.__cause__ is None:
+            raise
+        cause = exc.__cause__ or exc
+        timeout = isinstance(getattr(cause, "source", cause), (TimeoutError, TimeoutException))
+        return {"error": type(cause).__name__, "timeout": timeout}
+    if getattr(result, "status_code", None) in (503, 504):
+        return {"error": result.status_code, "timeout": result.status_code == 504}
+    details = check(key, qid, result)
+    if "retrieval" in details:
+        stages = [details[k] for k in ("encoding", "dense", "fetch")]
+        retrieval, packing = details["retrieval"], details["packing"]
+        if (not all(isfinite(t) and t >= 0 for t in (*stages, retrieval, packing))
+                or sum(stages) > retrieval or retrieval + packing > elapsed):
+            raise ValueError("inconsistent request timings")
+    return {**details, "ms": elapsed}
+
+
 def measure(ids, variants, request, check, collection):
     samples = {key: [] for key in variants}
+    first, changed = {}, {key: set() for key in variants}
     for n, order in enumerate([ids[:10], ids, ids, ids]):
         if n == 1:
             initial_op, before = telemetry(collection)
         for i, qid in enumerate(order):
             offset = (i + n) % len(variants)
             for key in variants[offset:] + variants[:offset]:
-                start = perf_counter()
-                result = request(key, qid)
-                elapsed = (perf_counter() - start) * 1000
-                details = check(key, qid, result)
-                if n:
-                    samples[key].append({"pass": n, "qid": qid, "ms": elapsed, **details})
+                details = timed_sample(key, qid, request, check)
+                if not n:
+                    if "error" in details:
+                        raise ValueError(f"warmup failed for {key}: {details['error']}")
+                    continue
+                if "hits" in details and first.setdefault((key, qid), details["hits"]) != details["hits"]:
+                    if key in ("numpy", "exact", "qdrant-exact"):
+                        raise ValueError("exact ranking changed between passes")
+                    changed[key].add(qid)
+                samples[key].append({"pass": n, "qid": qid, **details})
     final_op, after = telemetry(collection)
     if initial_op != final_op:
         raise ValueError("collection changed during measurement")
     counters = {k: v - before.get(k, 0) for k, v in after.items() if v != before.get(k, 0)}
+    if any(after.get(k, 0) < v for k, v in before.items()):
+        raise ValueError("search counters reset during measurement")
     summary = {}
-    for key, rows in samples.items():
+    for key, attempts in samples.items():
+        rows = [r for r in attempts if "error" not in r]
+        failed = len(attempts) - len(rows)
         summary[key] = {
             **latency(rows),
+            "failed": failed, "failure_rate": failed / len(attempts),
+            "timeouts": sum(r.get("timeout", False) for r in attempts),
+            "changed_queries": len(changed[key]),
             "passes": [latency([r for r in rows if r["pass"] == n]) for n in (1, 2, 3)],
-            "stages": {stage: latency(rows, stage) for stage in ("encoding", "dense", "fetch", "packing")
-                       if stage in rows[0]},
+            "stages": {stage: latency(rows, stage) for stage in ("encoding", "dense", "fetch", "retrieval", "packing")
+                       if rows and stage in rows[0]},
         }
-        if "overlap" in rows[0]:
+        if rows:
             summary[key].update(underfilled=sum(r["underfilled"] for r in rows),
                                 overlap=mean(r["overlap"] for r in rows),
                                 adjusted=mean(r["adjusted"] for r in rows),
                                 ambiguous_queries=len({r["qid"] for r in rows if r["ambiguous"]}))
+    if not counters and not any(v["failed"] for v in summary.values()):
+        raise ValueError("no search path telemetry")
     return {"counter_deltas": counters, "variants": summary}, samples
 
 
@@ -126,8 +170,11 @@ def compare(index, config, experiment, out):
     modes = {"numpy": None, "exact": None, **{f"ef{ef}": ef for ef in breadths}}
     workload = config.model_dump(mode="json")
     summary = {**run_identity("eval/qdrant_benchmark.py", "backend/qdrant_index.py", "backend/app.py", "backend/search.py",
-                              "backend/context.py"),
+                              "backend/context.py", "backend/collections.py", "backend/chunking.py",
+                              "ingestion/ingest_papers.py", "ingestion/normalize.py"),
                "experiment": experiment, "workload": workload, "workload_sha256": digest(workload),
+               "mode": "dense", "live_ef": db.SEARCH_EF, "warmups_per_variant": 10,
+               "chunks_sha256": index.manifest["chunks_sha256"], "cpu_count": os.cpu_count(),
                "source": index.manifest["source"], "encoder": index.manifest["dense"]["encoder"], "document_ids": docs,
                "k": k, "queries": len(ids), "seed": config.seed, "atol": db.TOL,
                "startup_through_first_encode_ms": cold, "platform": platform.platform(),
@@ -160,16 +207,17 @@ def compare(index, config, experiment, out):
             return db.query(index, vectors[qid], k, documents, ef=modes[key])
 
         def check(key, qid, hits):
-            ref = references[label, qid]
-            return {"underfilled": len(hits) < min(k, len(ref)), "hits": hits,
-                    **fidelity(ref, hits, k, exact=modes[key] is None)}
+            return checked_sample(references[label, qid], hits, k, exact=modes[key] is None)
 
         report, samples = measure(ids, list(modes), request, check, name)
         report["eligible"] = len(rows.ids) if allowed is None else len(allowed)
         summary[label] = report
         write_json(out / f"{label}.json", samples)
 
+    start = perf_counter()
     with TestClient(create_app({"scifact": Path(config.bundle)})) as api:
+        summary["api_startup_ms"] = (perf_counter() - start) * 1000
+
         def live(key, qid):
             return api.post("/search", json={"bundle_alias": "scifact", "mode": "dense", "k": k,
                                              "dense_backend": key, "query": queries[qid]})
@@ -177,14 +225,20 @@ def compare(index, config, experiment, out):
         def trace(key, qid, response):
             response.raise_for_status()
             data = response.json()
+            service = None if key == "numpy" else {
+                "collection": name, "exact": key == "qdrant-exact", "ef": db.SEARCH_EF if key == "qdrant" else None}
             if (data["bundle_id"] != index.manifest["bundle_id"] or data["config"]["bundle_alias"] != "scifact"
-                    or data["config"]["dense_backend"] != key
+                    or data["config"]["dense_backend"] != key or data["qdrant"] != service
+                    or data["config"]["mode"] != "dense" or data["config"]["document_ids"] is not None
                     or len(data["results"]) != k or data["config"]["query"] != queries[qid]):
                 raise ValueError("unexpected live result")
-            if key != "qdrant":
-                hits = [(h["passage_id"], h["score"]) for h in data["results"]]
-                fidelity(references["all", qid], hits, k, exact=True)
-            return {**data["timings_ms"], "packing": data["packing_ms"]}
+            hits = [(h["passage_id"], h["score"]) for h in data["results"]]
+            branch = [{"rank": i, "passage_id": pid, "score": score, "contribution": None}
+                      for i, (pid, score) in enumerate(hits, 1)]
+            if data["branches"] != {"dense": branch} or any(h["rank"] != i for i, h in enumerate(data["results"], 1)):
+                raise ValueError("dense branch and hydrated ranks differ")
+            return {**checked_sample(references["all", qid], hits, k, exact=key != "qdrant"),
+                    **data["timings_ms"], "retrieval": data["retrieval_ms"], "packing": data["packing_ms"]}
 
         summary["live"], samples = measure(ids, list(db.BACKENDS), live, trace, name)
         write_json(out / "live.json", samples)
@@ -192,7 +246,8 @@ def compare(index, config, experiment, out):
     if telemetry(name)[0] != initial_op or db.verify(index) != summary["projection"]:
         raise ValueError("collection changed during experiment")
     summary["artifact_sha256"] = {path.name: checksum(path) for path in sorted(out.iterdir())}
-    write_json(out / "summary.json", {**summary, "status": "complete"})
+    failed = any(v["failed"] for label in (*filters, "live") for v in summary[label]["variants"].values())
+    return {**summary, "status": "failed" if failed else "complete"}
 
 
 def main():
@@ -205,7 +260,10 @@ def main():
         experiment = json.loads(args.config.read_bytes())
         config = Config.model_validate_json(Path(experiment["workload"]).read_bytes())
         with open_index(Path(config.bundle)) as index:
-            compare(index, config, experiment, args.out)
+            summary = compare(index, config, experiment, args.out)
+        write_json(args.out / "summary.json", summary)
+        if summary["status"] == "failed":
+            raise SystemExit("Measurement failures recorded in summary.json")
     except (Exception, KeyboardInterrupt) as exc:
         write_json(args.out / "summary.json", {"status": "failed", "error": type(exc).__name__, "message": str(exc)})
         raise

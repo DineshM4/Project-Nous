@@ -158,7 +158,7 @@ class Library:
             WHERE c.id IS NULL
         """).fetchall()
 
-    def cleanup(self):
+    def cleanup(self, *, keep=None):
         for key, sha in self.db.execute("SELECT * FROM pending_cleanup").fetchall():
             try:
                 self.original(key, sha).unlink(missing_ok=True)
@@ -168,6 +168,8 @@ class Library:
                 self.db.execute("DELETE FROM pending_cleanup WHERE collection_id=? AND sha256=?", (key, sha))
 
         for key, bundle, model in self.retired():
+            if (key, bundle) == keep:
+                continue
             path = self.build_path(key, bundle)
             if path.is_symlink():
                 raise ValueError("unsafe retired build")

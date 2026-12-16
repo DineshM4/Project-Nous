@@ -16,7 +16,23 @@ from backend.app import create_app
 from ingestion import docling_parser
 from ingestion.contracts import Element, ElementLocation, Inspection, Section, checksum, digest
 from ingestion.ingest_papers import import_pdf
-from ingestion.library import catalog
+from ingestion.library import Library, catalog
+
+
+def _inspection(member, *texts):
+    doc = member["document_id"]
+    section = digest(doc)
+    elements = []
+    for i, text in enumerate(texts):
+        eid = digest([digest([doc]), doc, i, "text", digest(text)])
+        elements.append(Element(element_id=eid, ordinal=i, section_id=section, kind="text",
+                                text=text, parser_ref=f"item/{i+1}", eligible=True,
+                                page_range=(1, member["page_count"]),
+                                locations=[ElementLocation(page=1, precision="page")], warnings=[]))
+    return Inspection(document_id=doc, sha256=member["sha256"], page_count=member["page_count"],
+                      extraction_id=digest([doc]), title="Synthetic", elements=elements, warnings=[],
+                      sections=[Section(section_id=section, ordinal=0, heading_id=None, parent_id=None,
+                                        level=None)], excluded_count=0)
 
 
 @pytest.fixture
@@ -27,16 +43,7 @@ def private(tmp_path, monkeypatch):
         with Path("tests/fixtures/corpus/synthetic.pdf").open("rb") as stream:
             member = import_pdf(lib, key, "test.pdf", stream)["member"]
     doc = member["document_id"]
-    section = digest(doc)
-    text = "retrieval " * 230 + "timing"
-    eid = digest([digest([doc]), doc, 0, "text", digest(text)])
-    element = Element(element_id=eid, ordinal=0, section_id=section, kind="text",
-                      text=text, parser_ref="item/1", eligible=True,
-                      page_range=(1, 1), locations=[ElementLocation(page=1, precision="page")], warnings=[])
-    inspection = Inspection(document_id=doc, sha256=member["sha256"], page_count=member["page_count"],
-                            extraction_id=digest([doc]), title="Synthetic", elements=[element], warnings=[],
-                            sections=[Section(section_id=section, ordinal=0, heading_id=None, parent_id=None,
-                                              level=None)], excluded_count=0)
+    inspection = _inspection(member, "retrieval " * 230 + "timing")
     tok = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tok)
@@ -277,3 +284,147 @@ def test_invalid_source_graph_rejected_even_before_checksums(private, damage):
         rows["parents"][0] = (*family[:-1], 769)
     with pytest.raises(ValueError):
         indexing.snapshot.verify(rows, meta["source"])
+
+
+@pytest.mark.parametrize("failure", ["original", "parser", "cleanup", "encoder"])
+def test_failed_rebuild_persists_requested_settings_across_restart(private, monkeypatch, failure):
+    root, key, doc = private
+    endpoint = f"/collections/{key}/build"
+    desired = dict(preset="sliding", model="bge-m3")
+    fingerprint = digest(["sliding", "bge-m3", [doc]])
+
+    def fail(*args, **kwargs):
+        raise ValueError("private failure detail")
+
+    with TestClient(create_app({}, library_root=root)) as api:
+        old = api.post(endpoint, json={}).json()["bundle_id"]
+        with monkeypatch.context() as patch:
+            if failure == "original":
+                patch.setattr(Library, "read_original", fail)
+            elif failure == "cleanup":
+                patch.setattr(Library, "cleanup", fail)
+            elif failure == "parser":
+                patch.setattr(docling_parser, "parser_identity", fail)
+            else:
+                patch.setattr(dense, "encode", fail)
+            response = api.post(endpoint, json=desired)
+        assert response.status_code == 503 and "private failure detail" not in response.text
+        assert api.get("/search/catalog").json() == []
+        assert api.post("/search", json=query(key, expected_bundle_id=old)).status_code == 409
+
+    with catalog(root) as lib:
+        state = lib.collection(key)
+        assert state["status"] == "failed" and state["active_digest"] is None
+        assert state["fingerprint"] == fingerprint and "private failure detail" not in state["last_error"]
+        for invalid in (dict(preset="unknown"), dict(preset="fixed", model="unknown")):
+            with pytest.raises(ValueError):
+                collections.build(lib, key, **invalid)
+            assert lib.collection(key) == state
+
+    with TestClient(create_app({}, library_root=root)) as api:
+        ready = api.post(endpoint, json={}).json()
+        assert ready["bundle_id"] != old
+        assert api.get("/search/catalog").json()[0]["encoder"] == "bge-m3"
+        assert api.post("/search", json=query(key, expected_bundle_id=old)).status_code == 409
+    with catalog(root) as lib, indexing.open_index(collections.active_path(lib, key)) as index:
+        assert index.manifest["source"]["boundaries"]["preset"] == "sliding"
+        assert index.manifest["source"]["fingerprint"] == fingerprint
+        assert not lib.build_path(key, old).exists() and not lib.retired()
+
+
+def test_rebuild_commits_desired_state_before_preflight(private, monkeypatch):
+    root, key, doc = private
+    with catalog(root) as lib:
+        old = collections.build(lib, key)
+        path = collections.active_path(lib, key)
+        checksum_before = checksum(path / "index.sqlite")
+        with monkeypatch.context() as patch:
+            def stop():
+                assert not lib.db.in_transaction
+                state = lib.collection(key)
+                assert state["status"] == "building" and state["active_digest"] is None
+                assert state["fingerprint"] == digest(["structure", "lexical", [doc]])
+                raise KeyboardInterrupt
+
+            patch.setattr(docling_parser, "parser_identity", stop)
+            with pytest.raises(KeyboardInterrupt):
+                collections.build(lib, key, preset="structure")
+        assert checksum(path / "index.sqlite") == checksum_before
+        assert lib.collection(key)["status"] == "failed"
+        assert [r["bundle_id"] for r in lib.retired()] == [old["bundle_id"]]
+        assert collections.build(lib, key)["source"]["boundaries"]["preset"] == "structure"
+
+
+def test_identical_rebuild_verifies_and_reuses_owned_files(private, monkeypatch):
+    root, key, _ = private
+    with catalog(root) as lib:
+        first = collections.build(lib, key)
+        path = collections.active_path(lib, key)
+        stamps = search.fingerprint(path)
+        monkeypatch.setattr(docling_parser, "inspect_document", lambda *a: pytest.fail("unnecessary reparse"))
+        assert collections.build(lib, key) == first
+        assert search.fingerprint(path) == stamps
+        assert not lib.retired()
+
+
+def test_rebuild_suspends_only_its_alias_and_rejects_competing_writes(private, lexical_bundle, monkeypatch):
+    root, key, _ = private
+    endpoint = f"/collections/{key}/build"
+    started, finish = Event(), Event()
+
+    def hold():
+        started.set()
+        assert finish.wait(10)
+        return "pinned"
+
+    with TestClient(create_app({"fixture": lexical_bundle}, library_root=root)) as api, ThreadPoolExecutor(1) as pool:
+        old = api.post(endpoint, json={}).json()["bundle_id"]
+        monkeypatch.setattr(docling_parser, "parser_identity", hold)
+        pending = pool.submit(api.post, endpoint, json={"preset": "sliding"})
+        try:
+            assert started.wait(5)
+            assert [item["bundle_alias"] for item in api.get("/search/catalog").json()] == ["fixture"]
+            assert api.post("/search", json={"bundle_alias": "fixture", "query": "training"}).status_code == 200
+            assert api.post("/search", json=query(key, expected_bundle_id=old)).status_code == 409
+            assert api.post(endpoint, json={"model": "minilm"}).status_code == 409
+        finally:
+            finish.set()
+        new = pending.result().json()["bundle_id"]
+        assert new != old
+        assert api.get("/search/healthz").json()["bundles"]["u_" + key] == new
+        assert api.post("/search", json=query(key, expected_bundle_id=new)).status_code == 200
+
+
+def test_private_filtered_hybrid_cli_and_api_preserve_ordered_sources(private, monkeypatch):
+    root, key, doc = private
+    with catalog(root) as lib:
+        with Path("tests/fixtures/search/synthetic-alpha-v1.pdf").open("rb") as stream:
+            other = import_pdf(lib, key, "other.pdf", stream)["member"]
+        selected = _inspection(lib.member(key, doc), "Café retrieval", "β across pages")
+        selected.elements[1].locations.append(ElementLocation(page=2, precision="page"))
+        docs = {doc: selected, other["document_id"]: _inspection(other, "retrieval retrieval")}
+        monkeypatch.setattr(docling_parser, "inspect_document", lambda _lib, _key, document_id: docs[document_id])
+        meta = collections.build(lib, key, model="bge-m3")
+
+    args = cli.parse_args(["library", "--root", str(root), "search", key, "--query", "retrieval",
+                           "--document-id", doc, "--mode", "hybrid", "--top-k", "1",
+                           "--component-depth", "2", "--rrf-constant", "3"])
+    run = cli.run(args)
+    assert run["document_ids"] == [doc] and run["component_depth"] == 2 and run["rrf_constant"] == 3
+    hit, = run["results"]
+    assert hit["document_id"] == doc and hit["text"] == "Café retrieval\nβ across pages"
+    assert hit["score"] == 1/4 + 1/4
+    assert all([h["passage_id"] for h in branch] == [hit["passage_id"]] for branch in run["branches"].values())
+    assert hit["locator"] == dict(kind="pdf_slices", revision=selected.sha256, spans=[
+        dict(element_id=e.element_id, start=0, end=len(e.text),
+             locations=[loc.model_dump(mode="json") for loc in e.locations]) for e in selected.elements
+    ])
+    with TestClient(create_app({}, library_root=root)) as api:
+        body = query(key, mode="hybrid", document_ids=[doc], k=1, component_depth=2,
+                     rrf_constant=3, expected_bundle_id=meta["bundle_id"])
+        response = api.post("/search", json=body)
+        assert response.status_code == 200
+        trace = response.json()
+        assert trace["results"] == run["results"] and trace["branches"] == run["branches"]
+        assert set(trace["timings_ms"]) == {"lexical", "encoding", "dense", "fusion", "fetch"}
+        assert 0 <= sum(trace["timings_ms"].values()) <= trace["retrieval_ms"]

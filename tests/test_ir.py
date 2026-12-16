@@ -228,3 +228,20 @@ def test_failed_warmup_invalidates_run_without_changing_measured_scores(experime
     assert report["metrics"]["failed"] == 0
     assert report["metrics"]["recall@10"] == pytest.approx(2 / 3)
     assert report["latency"]["count"] == 9
+
+
+def test_rerank_comparison_rejects_changed_pool(experiment, monkeypatch):
+    config = ir.Config.model_validate_json(experiment.read_bytes())
+    config.query_ids = ["0"]
+
+    def search(index, query, **settings):
+        assert settings["top_k"] == 20 and settings["mode"] == "hybrid"
+        return {"results": [{"passage_id": "a", "score": 1., "document_id": "a"}],
+                "reranker": {"movements": [{"before_rank": 1, "passage_id": "b", "retrieval_score": 1.}]},
+                "branches": {}, "timings_ms": {}, "query_truncated": False}
+
+    monkeypatch.setattr(ir, "search", search)
+    baseline, reranked = ir.measure(None, {"0": "red"}, {"0": {"a"}}, config, ("hybrid", "reranked"))
+    assert baseline[1][0]["metrics"]["recall@10"] == 1
+    assert reranked[1][0]["metrics"]["recall@10"] == 0
+    assert "identical candidates" in reranked[1][0]["errors"][0]["message"]

@@ -9,12 +9,16 @@ from ingestion.contracts import digest
 from . import chunking, dense, indexing, qdrant_index, snapshot
 
 
-def inputs(library, key):
-    state = library.collection(key)
-    members = library.members(key)
+def _check_fingerprint(state, members):
     fingerprint = digest([state["preset"], state["model"], [m["document_id"] for m in members]])
     if state["fingerprint"] != fingerprint:
         raise ValueError("collection fingerprint mismatch")
+
+
+def inputs(library, key):
+    state = library.collection(key)
+    members = library.members(key)
+    _check_fingerprint(state, members)
     for member in members:
         library.read_original(key, member["document_id"])
     return state, {m["document_id"]: m["sha256"] for m in members}
@@ -22,6 +26,10 @@ def inputs(library, key):
 
 def verify_active(library, key, meta):
     state, members = inputs(library, key)
+    _check_snapshot(key, state, members, meta)
+
+
+def _check_snapshot(key, state, members, meta):
     source = meta["source"]
     model = meta.get("dense", {}).get("encoder", {}).get("key", "lexical")
     if (state["status"] != "ready" or state["active_digest"] != meta["bundle_id"]
@@ -44,7 +52,8 @@ def _reuse(library, key, state, members, parser):
     directory = library.build_path(key, state["active_digest"])
     try:
         with indexing.open_index(directory) as old:
-            verify_active(library, key, old.manifest)
+            # Only the previously active, verified snapshot may supply cached elements.
+            _check_snapshot(key, state, members, old.manifest)
             if old.manifest["source"]["parser"] == parser:
                 return {doc: snapshot.inspection(old.db, doc) for doc in members}
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
@@ -67,20 +76,21 @@ def build(library, key, *, preset=None, model=None):
     config = chunking.ChunkConfig(preset=preset)
     if model not in (*dense.PROFILES, "lexical"):
         raise ValueError("unsupported encoder")
-    if not library.members(key):
+    previous_members = library.members(key)
+    if not previous_members:
         raise ValueError("cannot build an empty collection")
+    # A retry must see the requested settings even if checking the originals or parser fails.
     try:
-        library.cleanup()
-        _, members = inputs(library, key)
-        parser = digest(docling_parser.parser_identity())
-        cached = _reuse(library, key, previous, members, parser)
         with library.db:
             library.db.execute("UPDATE collections SET preset=?,model=? WHERE id=?", (preset, model, key))
             library._invalidate(key)
             library.db.execute("UPDATE collections SET status='building' WHERE id=?", (key,))
-        if previous["active_digest"] and not cached:
-            library.cleanup()
-        state = library.collection(key)
+        _check_fingerprint(previous, previous_members)
+        state, members = inputs(library, key)
+        parser = digest(docling_parser.parser_identity())
+        cached = _reuse(library, key, previous, members, parser)
+        # Keep a reusable snapshot until publication so identical rebuilds can verify it in place.
+        library.cleanup(keep=(key, previous["active_digest"]) if cached else None)
         records = []
         budget = chunking.TokenBudget.minilm(config.limit)
         for member in library.members(key):

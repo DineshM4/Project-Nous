@@ -233,6 +233,24 @@ test('mode controls follow the catalog and reject a missing fusion contribution'
   await expect(page.getByLabel('Depth')).toHaveCount(0)
 })
 
+test('local reranking exports the full pool and rejects inconsistent rank changes', async ({ page }) => {
+  test.skip(process.env.NOUS_RERANK_TEST !== '1', 'requires the pinned MiniLM cross-encoder')
+  await page.getByRole('combobox', { name: 'Collection', exact: true }).selectOption('fixture')
+  await page.getByLabel('Top k').fill('3')
+  await page.getByRole('combobox', { name: 'Reranking' }).selectOption('on')
+  const run = await submit(page, walkthrough.query)
+  expect(run.reranker!.movements.length).toBeGreaterThan(3)
+  expect(run.reranker!.movements.some(m => m.before_rank > 3 && m.after_rank <= 3)).toBeTruthy()
+  await expect(page.locator('.hit').first()).toContainText('Logit')
+  await verifyExport(page, run)
+  await page.route('**/search', async route => {
+    run.reranker!.movements[0].displacement++
+    await route.fulfill({ json: run })
+  })
+  await page.getByRole('button', { name: 'Run again' }).click()
+  await expect(page.getByRole('alert')).toContainText('did not match')
+})
+
 test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
   test.skip(process.env.NOUS_QDRANT_TEST !== '1', 'requires the verified local service')
   test.setTimeout(90000)
@@ -342,4 +360,57 @@ test('open a private synthetic source and clear stale results after a rebuild', 
   await page.getByRole('searchbox').press('Enter')
   await refreshed
   await expect(page.locator('.hit')).toHaveCount(0)
+})
+
+test('refresh the visible catalog and discard only the affected build', async ({ page }) => {
+  const select = page.getByRole('combobox', { name: 'Collection', exact: true })
+  await select.selectOption('fixture')
+  const first = await submit(page, 'inference')
+  const fixture = (await (await page.request.get('/search/catalog')).json())
+    .find((item: { bundle_alias: string }) => item.bundle_alias === 'fixture')
+  const other = { ...fixture, bundle_alias: 'second', name: 'Second collection' }
+  let entries = [other, fixture]
+  await page.route('**/search/catalog', route => route.fulfill({ json: entries }))
+  await expect(select.locator('option[value=second]')).toHaveCount(1)
+  await expect(select).toHaveValue('fixture')
+  await expect(page.locator('.run-query')).toHaveText('“inference”')
+
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/search', async route => {
+    const response = await route.fetch()
+    await held
+    await route.fulfill({ response })
+  }, { times: 1 })
+  const submitted = page.waitForRequest('**/search')
+  await page.getByRole('button', { name: 'Run again' }).click()
+  await submitted
+  try {
+    entries = [other, { ...fixture, bundle_id: 'b'.repeat(64), name: 'Updated fixture', modes: ['lexical'], dense_backends: [] }]
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(select.locator('option:checked')).toHaveText('Updated fixture')
+    await expect(page.getByRole('combobox', { name: 'Retrieval mode' })).toBeDisabled()
+  } finally {
+    release()
+    await page.unroute('**/search', undefined)
+  }
+  await expect(page.locator('.hit, .run-query, .previous')).toHaveCount(0)
+  const next = page.waitForRequest('**/search')
+  await page.getByRole('searchbox').fill('timing')
+  await page.getByRole('searchbox').press('Enter')
+  expect((await next).postDataJSON().expected_bundle_id).toBe('b'.repeat(64))
+  expect(first.bundle_id).not.toBe('b'.repeat(64))
+})
+
+test('removing the selected collection clears results without a new search', async ({ page }) => {
+  const select = page.getByRole('combobox', { name: 'Collection', exact: true })
+  await select.selectOption('fixture')
+  await submit(page, 'inference')
+  await submit(page, 'training')
+  const entries = await (await page.request.get('/search/catalog')).json()
+  const other = { ...entries[0], bundle_alias: 'other', name: 'Remaining collection' }
+  await page.route('**/search/catalog', route => route.fulfill({ json: [other] }))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(select).toHaveValue('other')
+  await expect(page.locator('.hit, .run-query, .previous, .save-run')).toHaveCount(0)
 })

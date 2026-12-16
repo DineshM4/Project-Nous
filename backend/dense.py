@@ -13,11 +13,11 @@ import numpy as np
 from ingestion.contracts import checksum, digest
 
 
-_FILES = json.loads(Path(__file__).with_name("encoder_files.json").read_text())
+MODEL_FILES = json.loads(Path(__file__).with_name("encoder_files.json").read_text())
 
 
 def _profile(key, model, revision, width, limit, pooling, batch, weights):
-    files = _FILES[key]
+    files = MODEL_FILES[key]
     return dict(key=key, model=model, revision=revision, tokenizer_revision=revision,
                 files=files, snapshot_sha256=digest(files), pooling=pooling, max_wordpieces=limit,
                 document_prompt="", query_prompt="", width=width, dtype="float32", normalization="l2",
@@ -49,9 +49,12 @@ def profile(contract):
 
 
 def snapshot(contract=MINILM):
+    return checked_snapshot(profile(contract))
+
+
+def checked_snapshot(spec):
     from huggingface_hub import snapshot_download
 
-    spec = profile(contract)
     directory = Path(snapshot_download(spec["model"], revision=spec["revision"],
                                        allow_patterns=list(spec["files"]), local_files_only=True))
     for name, expected in spec["files"].items():

@@ -35,9 +35,9 @@ const bundle = z.object({
 export type Bundle = z.infer<typeof bundle>
 
 export async function loadCatalog(signal: AbortSignal) {
-  const result = z.array(bundle).safeParse(await json('/search/catalog', { signal }))
+  const result = z.array(bundle).safeParse(await json('/search/catalog', { signal, cache: 'no-store' }))
   if (!result.success) throw new Error('The search catalog could not be read.')
-  if (!result.data.length) throw new Error('No search indexes are ready. Build a lexical index and restart the service.')
+  if (!result.data.length) throw new Error('No search indexes are ready. Waiting for an available collection.')
   return result.data
 }
 
@@ -84,7 +84,7 @@ const decision = z.object({
 })
 const config = z.object({
   bundle_alias: id, expected_bundle_id: digest.nullish(), query: id, document_ids: z.array(id).nullable(), mode,
-  dense_backend: backend.nullable(),
+  dense_backend: backend.nullable(), rerank: z.boolean(),
   component_depth: positive.max(100).nullable(), rrf_constant: positive.max(1000).nullable(),
   k: positive.max(50), context_bytes: z.int().min(13).max(32768),
 })
@@ -92,6 +92,14 @@ const branch = z.array(z.object({
   passage_id: id, rank: positive, score: z.number(), contribution: z.number().positive().nullable(),
 })).max(100)
 const result = z.object({
+  reranker: z.object({
+    key: id, model: id, revision: id, snapshot_sha256: digest, activation: z.literal('identity'),
+    device: id, batch_size: positive, max_wordpieces: positive, pool_size: positive.max(50),
+    movements: z.array(z.object({
+      passage_id: id, before_rank: positive, after_rank: positive, displacement: z.int(),
+      retrieval_score: z.number(), score: z.number(),
+    })).max(50),
+  }).nullable(),
   qdrant: z.object({ collection: z.string().regex(/^nous_[a-f0-9]{64}_[a-f0-9]{64}$/), exact: z.boolean(), ef: positive.nullable() }).nullable(),
   branches: z.strictObject({ lexical: branch.optional(), dense: branch.optional() }),
   timings_ms: z.record(id, z.number().nonnegative()),
@@ -136,17 +144,31 @@ function validBranches(run: Run) {
   if (!!branches.dense !== (c.mode !== 'lexical') || !!branches.lexical !== (c.mode !== 'dense') ||
       !!encoder !== !!branches.dense || (!encoder && run.query_truncated)) return false
   // Validate trace links. The ranker owns scoring, fusion and tie breaking.
+  const pool = c.rerank ? Math.max(20, c.k) : c.k
+  if (c.rerank !== !!run.reranker || c.rerank !== ('rerank' in run.timings_ms) ||
+      (hybrid && (c.component_depth ?? 0) < pool)) return false
   const candidates = new Set<string>()
   for (const list of Object.values(branches)) {
-    if (!list || list.length > (c.component_depth ?? c.k)) return false
+    if (!list || list.length > (c.component_depth ?? pool)) return false
     if (new Set(list.map(h => h.passage_id)).size !== list.length) return false
     for (const [i, hit] of list.entries()) {
       if (hit.rank !== i + 1 || (hit.contribution !== null) !== hybrid) return false
       candidates.add(hit.passage_id)
     }
   }
-  return run.results.length === Math.min(c.k, candidates.size) &&
-    run.results.every(h => candidates.delete(h.passage_id))
+  if (run.results.length !== Math.min(c.k, candidates.size)) return false
+  if (!run.reranker) return run.results.every(h => candidates.delete(h.passage_id))
+  const { movements, pool_size } = run.reranker
+  if (pool_size !== pool || movements.length !== Math.min(pool, candidates.size) ||
+      new Set(movements.map(m => m.before_rank)).size !== movements.length) return false
+  return movements.every((m, i) => {
+    const prev = movements[i - 1]
+    const hit = run.results[i]
+    return candidates.delete(m.passage_id) && m.after_rank === i + 1 && m.before_rank <= movements.length &&
+      m.displacement === m.before_rank - m.after_rank &&
+      (!prev || prev.score > m.score || (prev.score === m.score && prev.before_rank < m.before_rank)) &&
+      (!hit || (hit.passage_id === m.passage_id && hit.score === m.score))
+  })
 }
 
 function matches(run: Run, request: Run['config'], corpus: Bundle) {
@@ -158,7 +180,7 @@ function matches(run: Run, request: Run['config'], corpus: Bundle) {
   if (config.query !== request.query || config.k !== request.k || config.context_bytes !== request.context_bytes ||
       JSON.stringify(config.document_ids) !== JSON.stringify(request.document_ids)) return false
   if (config.dense_backend && !corpus.dense_backends.includes(config.dense_backend)) return false
-  if (config.mode !== request.mode || config.dense_backend !== request.dense_backend ||
+  if (config.mode !== request.mode || config.dense_backend !== request.dense_backend || config.rerank !== request.rerank ||
       config.rrf_constant !== request.rrf_constant || config.component_depth !== request.component_depth) return false
   return validBranches(run) && validContext(run, corpus)
 }
@@ -212,6 +234,8 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
       : 'Search is unavailable. Check the index and retry.',
     stale_bundle: 'Collection changed. Refresh the catalog before searching.',
     input_too_long: 'The query exceeds the encoder token limit. Shorten it and retry.',
+    pair_too_long: 'A query and passage exceed 512 tokens together. Shorten the query or disable reranking.',
+    reranker_unavailable: 'Check the local MiniLM cross-encoder files or disable reranking.',
     unsupported_backend: 'Mode unavailable. Refresh the catalog and try again.',
     unknown_bundle: 'This corpus is unavailable. Reload to refresh the catalog.',
     invalid_request: 'Check the query, limits and component depth. Depth must be at least k.',

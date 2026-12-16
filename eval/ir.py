@@ -5,8 +5,10 @@ import csv
 import hashlib
 import json
 import math
+import os
 import platform
 import sqlite3
+from importlib.metadata import version
 from pathlib import Path
 from statistics import fmean, median
 from time import perf_counter
@@ -14,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend import dense
+from backend import dense, reranker
 from backend.indexing import open_index
 from backend.retrieval import MODES, search
 from ingestion import scifact
@@ -24,7 +26,7 @@ from ingestion.contracts import ROOT, checksum, digest
 def run_identity(*extra_files):
     files = ("eval/ir.py", "ingestion/scifact.py", "ingestion/contracts.py", "backend/indexing.py", "backend/dense.py",
              "backend/retrieval.py", "backend/snapshot.py", "backend/token_windows.py",
-             "backend/encoder_files.json", *extra_files)
+             "backend/encoder_files.json", "backend/reranker.py", *extra_files)
     return {"code_sha256": digest({n: checksum(ROOT / n) for n in files}), "lock_sha256": checksum(ROOT / "uv.lock")}
 
 
@@ -110,7 +112,9 @@ def measure(index, queries, labels, config, modes):
     """Interleave variants per query, rotating first position across the three passes."""
     ids = config.query_ids
     # Freeze a deeper candidate pool before collapsing multiple windows of one record.
-    depth = passage_pool(index.manifest if index else None, config)
+    paired = "reranked" in modes
+    depth = 20 if paired else passage_pool(index.manifest if index else None, config)
+    pools = {}
     rankings, errors, traces = {}, {}, {}
     samples = {mode: [] for mode in modes}
     warmup_errors = {mode: [] for mode in modes}
@@ -121,11 +125,12 @@ def measure(index, queries, labels, config, modes):
         for qid in order:
             for mode in mode_order:
                 key = mode, qid
+                method = "hybrid" if mode == "reranked" else mode
                 try:
                     start = perf_counter()
-                    result = search(index, queries[qid], top_k=depth, mode=mode,
-                                    component_depth=config.component_depth if mode == "hybrid" else None,
-                                    rrf_constant=config.rrf_constant if mode == "hybrid" else None)
+                    result = search(index, queries[qid], top_k=depth, mode=method, rerank=mode == "reranked",
+                                    component_depth=config.component_depth if method == "hybrid" else None,
+                                    rrf_constant=config.rrf_constant if method == "hybrid" else None)
                     elapsed = (perf_counter() - start) * 1000
                     if pass_number == 0:
                         continue
@@ -134,6 +139,16 @@ def measure(index, queries, labels, config, modes):
                         raise ValueError("ranking changed between passes")
                     if mode != "lexical":
                         trace = {"branches": result["branches"], "query_truncated": result["query_truncated"]}
+                        if paired:
+                            pool = [(h["passage_id"], h["score"]) for h in result["results"]]
+                            if mode == "reranked":
+                                moves = result["reranker"]["movements"]
+                                trace["movements"] = moves
+                                pool = [(m["passage_id"], m["retrieval_score"])
+                                        for m in sorted(moves, key=lambda m: m["before_rank"])]
+                            if pools.setdefault(qid, (pool, result["branches"])) != (pool, result["branches"]):
+                                raise ValueError("rerank comparison requires identical candidates and branches")
+                            trace["pool"] = pool
                         if traces.setdefault(key, trace) != trace:
                             raise ValueError("branch results changed between passes")
                     samples[mode].append({"pass": pass_number, "qid": qid, "ms": elapsed, **result["timings_ms"]})
@@ -183,6 +198,8 @@ def write_json(path, value):
 
 def export(out, rows, samples, queries, summary):
     tag = {"lexical": "lex", "dense": "dense", "hybrid": "rrf"}[summary["config"]["mode"]]
+    if summary["config"].get("rerank"):
+        tag = "rrf-reranked"
     with (out / "metrics.tsv").open("w", newline="", encoding="utf-8") as table, \
             (out / "run.trec").open("w", encoding="utf-8") as trec, \
             (out / "queries.jsonl").open("w", encoding="utf-8") as details:
@@ -201,14 +218,17 @@ def export(out, rows, samples, queries, summary):
     write_json(out / "manifest.json", summary)
 
 
-def run(config_path, out, *, compare=False):
+def run(config_path, out, *, compare=False, compare_rerank=False):
     config = Config.model_validate_json(config_path.read_bytes())
     if config.mode == "hybrid":
         if config.component_depth is None or config.rrf_constant is None:
             raise ValueError("freeze component_depth and rrf_constant before running hybrid")
     elif compare or config.component_depth is not None or config.rrf_constant is not None:
         raise ValueError("comparison and fusion parameters require a hybrid config")
-    modes = MODES if compare else (config.mode,)
+    if compare_rerank and (compare or config.mode != "hybrid" or config.component_depth < 20):
+        raise ValueError("rerank comparison requires a hybrid config with depth of at least 20")
+    modes = ("hybrid", "reranked") if compare_rerank else MODES if compare else (config.mode,)
+    compare = len(modes) > 1
     out.mkdir(parents=True, exist_ok=False)
     reports = {}
     try:
@@ -229,10 +249,21 @@ def run(config_path, out, *, compare=False):
                 "eligible_train": eligible, "zero_positive_ids": sorted(q for q, docs in labels.items() if not docs),
                 "setup_ms": setup_ms, "interleaved_modes": list(modes),
             }
+            if compare_rerank:
+                start = perf_counter()
+                reranker.load()
+                shared.update(passage_pool=20, reranker_load_ms=(perf_counter() - start) * 1000,
+                              platform=platform.platform(), cpu_count=os.cpu_count(),
+                              versions={k: version(k) for k in ("numpy", "torch", "sentence-transformers")},
+                              threads={k: os.getenv(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                                                                  "VECLIB_MAXIMUM_THREADS")})
             for mode, rows, samples, warmup_errors in measure(index, queries, labels, config, modes):
                 resolved = config.model_dump(exclude_none=True)
-                resolved["mode"] = mode
-                if mode != "hybrid":
+                if compare_rerank:
+                    resolved["rerank"] = mode == "reranked"
+                else:
+                    resolved["mode"] = mode
+                if resolved["mode"] != "hybrid":
                     resolved.pop("component_depth", None)
                     resolved.pop("rrf_constant", None)
                 metrics = aggregate(rows, config.k)
@@ -247,6 +278,12 @@ def run(config_path, out, *, compare=False):
                     report.update(dense=manifest["dense"], dense_backend="numpy", query_cache=False,
                                   truncated_queries=sum(r.get("query_truncated", False) for r in rows),
                                   encoding=latency(samples, "encoding"))
+                if mode == "reranked":
+                    report.update(reranker=reranker.SPEC, rerank=latency(samples, "rerank"))
+                if compare_rerank:
+                    failures = [error for r in rows for error in r["errors"]]
+                    report.update(failure_rate=len(failures) / (3 * len(rows)),
+                                  timeouts=sum(e["error"] == "TimeoutError" for e in failures))
                 dest = out / mode if compare else out
                 if compare:
                     dest.mkdir()
@@ -268,11 +305,13 @@ def main():
     command = parser.add_subparsers(dest="command", required=True).add_parser("run")
     command.add_argument("--config", type=Path, required=True)
     command.add_argument("--out", type=Path, required=True)
-    command.add_argument("--compare", action="store_true", help="interleave all three modes on this hybrid config")
+    comparison = command.add_mutually_exclusive_group()
+    comparison.add_argument("--compare", action="store_true", help="interleave all three modes on this hybrid config")
+    comparison.add_argument("--compare-rerank", action="store_true", help="compare hybrid with and without reranking")
     args = parser.parse_args()
     try:
-        result = run(args.config, args.out, compare=args.compare)
-    except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
+        result = run(args.config, args.out, compare=args.compare, compare_rerank=args.compare_rerank)
+    except (ValueError, OSError, KeyError, sqlite3.Error, reranker.Unavailable) as exc:
         parser.exit(1, f"Experiment failed: {exc}\n")
     print(json.dumps(result["metrics"], indent=2))
     if result["status"] != "complete":

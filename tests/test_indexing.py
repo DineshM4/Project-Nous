@@ -123,7 +123,8 @@ def test_lexical_bundle_rejects_damage(source, tmp_path, damage):
         del meta["bundle_id"]
         meta["bundle_id"] = digest(meta)
         (target / "bundle.json").write_text(json.dumps(meta))
-    with pytest.raises(ValueError):
+    message = "rebuild.*schema v3" if damage == "version" else None
+    with pytest.raises(ValueError, match=message):
         with open_index(target):
             pass
 

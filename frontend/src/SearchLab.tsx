@@ -65,8 +65,9 @@ const engines = { numpy: 'NumPy exact', 'qdrant-exact': 'Qdrant exact', qdrant: 
 type Engine = keyof typeof engines
 const modeNames = { lexical: 'Lexical · BM25', dense: 'Dense · Cosine', hybrid: 'Hybrid RRF' }
 
-function Passage({ hit, trace, previous, comparing, branches }: {
+function Passage({ hit, trace, previous, comparing, branches, before }: {
   branches: Run['branches']
+  before?: number
   hit: Hit; trace: Decision; previous?: Decision; comparing: boolean
 }) {
   const title = typeof hit.attribution === 'string' ? hit.title : hit.attribution.title
@@ -74,7 +75,7 @@ function Passage({ hit, trace, previous, comparing, branches }: {
   return <li className="hit" data-passage-id={hit.passage_id}>
     <div className="hit-head">
       <strong>#{hit.rank}</strong>
-      <code title={'Score ' + hit.score}>Score {Number(hit.score.toPrecision(6))}</code>
+      <code title={'Score ' + hit.score}>{before ? 'From #' + before + ' · Logit' : 'Score'} {Number(hit.score.toPrecision(6))}</code>
       <span className={selected ? 'selected' : 'omitted'}>{membership(trace)}</span>
     </div>
     {branches.lexical && branches.dense && <div className="components">
@@ -115,6 +116,7 @@ function Summary({ run }: { run: Run }) {
     <p className="run-query">“{c.query}”</p>
     <p className="run-meta">{modeNames[c.mode]}{c.dense_backend && ' · ' + engines[c.dense_backend]}
       {c.mode === 'hybrid' && ' · depth ' + c.component_depth + ' · constant ' + c.rrf_constant}
+      {run.reranker && ' · MiniLM reranked ' + run.reranker.movements.length + ' candidates'}
       {' · '}{names[run.dataset_id] ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
       {' · k = '}{c.k} · {run.results.length} ranked · {run.context.supplied_ids.length} selected</p>
     <div className="usage">
@@ -126,6 +128,13 @@ function Summary({ run }: { run: Run }) {
       <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
       <p>{Object.entries(run.timings_ms).map(([stage, ms]) => stage + ' ' + ms.toFixed(2) + ' ms').join(' · ')}</p>
       {run.encoder && <small>{run.encoder.model} · {run.encoder.revision}</small>}
+      {run.reranker && <>
+        <small>{run.reranker.model} · {run.reranker.revision}</small>
+        <p>Original rank → final rank · raw MiniLM logit</p>
+        {run.reranker.movements.map(m => <small key={m.passage_id}>
+          #{m.before_rank} → #{m.after_rank} · {m.score.toFixed(4)} · {m.passage_id}
+        </small>)}
+      </>}
       {run.qdrant && <small>Collection {run.qdrant.collection} · {run.qdrant.exact ? 'Exact' : 'ef ' + run.qdrant.ef}</small>}
       <p>UTF-8 bytes include the JSON envelope.</p>
       <p>Export includes your query and the full retrieved text.</p>
@@ -158,6 +167,7 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
       !run.context.supplied_ids.length && <p className="notice">No passages selected. Increase the byte budget to fit a passage.</p>}
     <ol className="hits">{run.results.map((hit, i) =>
       <Passage key={hit.rank} branches={run.branches} hit={hit} trace={run.context.decisions[i]}
+        before={run.reranker?.movements[i].before_rank}
         previous={old.get(hit.passage_id)} comparing={!!previous} />)}</ol>
   </>
 }
@@ -209,8 +219,9 @@ function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) 
   </section>
 }
 
-function Inspector({ catalog, refresh }: { catalog: Bundle[]; refresh: () => void }) {
-  const [corpus, setCorpus] = useState(catalog[0])
+function Inspector({ catalog, corpus, select, refresh }: {
+  catalog: Bundle[]; corpus: Bundle; select: (alias: string) => void; refresh: () => void
+}) {
   const [mode, setMode] = useState<Run['config']['mode']>('lexical')
   const [runs, setRuns] = useState<Run[]>([])
   const [pending, setPending] = useState(false)
@@ -254,8 +265,11 @@ function Inspector({ catalog, refresh }: { catalog: Bundle[]; refresh: () => voi
       input.current?.focus()
       return
     }
-    if (mode === 'hybrid' && Number(form.get('depth')) < Number(form.get('k'))) {
-      setError('Depth must be at least Top k. Increase depth or reduce Top k.')
+    const rerank = form.get('rerank') === 'on'
+    const k = Number(form.get('k'))
+    if (mode === 'hybrid' && Number(form.get('depth')) < (rerank ? Math.max(k, 20) : k)) {
+      setError(rerank ? 'Reranking requires depth of at least ' + Math.max(k, 20) + '.' :
+        'Depth must be at least Top k. Increase depth or reduce Top k.')
       event.currentTarget.querySelector<HTMLInputElement>('[name=depth]')?.focus()
       return
     }
@@ -268,7 +282,7 @@ function Inspector({ catalog, refresh }: { catalog: Bundle[]; refresh: () => voi
         dense_backend: mode === 'lexical' ? null : form.get('engine') as Engine,
         component_depth: mode === 'hybrid' ? Number(form.get('depth')) : null,
         rrf_constant: mode === 'hybrid' ? Number(form.get('constant')) : null, document_ids: paper ? [String(paper)] : null,
-        k: Number(form.get('k')), context_bytes: Number(form.get('budget')),
+        k, rerank, context_bytes: Number(form.get('budget')),
       }, request.signal)
       if (!request.signal.aborted) {
         setRuns(last => [run, ...last.slice(0, 1)])
@@ -276,6 +290,7 @@ function Inspector({ catalog, refresh }: { catalog: Bundle[]; refresh: () => voi
       }
     } catch (err) {
       if (!request.signal.aborted && err instanceof StaleBundle) {
+        setRuns([])
         refresh()
         return
       }
@@ -302,11 +317,7 @@ function Inspector({ catalog, refresh }: { catalog: Bundle[]; refresh: () => voi
           </svg>Search settings
         </h2>
         <div>
-          <label>Collection<select value={corpus.bundle_alias} onChange={e => {
-            setCorpus(catalog.find(b => b.bundle_alias === e.target.value)!)
-            setMode('lexical')
-            setRuns([])
-          }}>
+          <label>Collection<select value={corpus.bundle_alias} onChange={e => select(e.target.value)}>
             {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{b.name ?? names[b.dataset_id] ?? b.bundle_alias}</option>)}
           </select></label>
           <p className="hint">{coverage(corpus)}</p>
@@ -331,6 +342,10 @@ function Inspector({ catalog, refresh }: { catalog: Bundle[]; refresh: () => voi
           <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
           <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
         </div>}
+        <label>Reranking<select name="rerank" defaultValue="off">
+          <option value="off">Off</option>
+          <option value="on">MiniLM cross-encoder</option>
+        </select></label>
         <div>
           <div className="limits">
             <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
@@ -352,26 +367,53 @@ function Inspector({ catalog, refresh }: { catalog: Bundle[]; refresh: () => voi
 
 export function SearchLab() {
   const [catalog, setCatalog] = useState<Bundle[]>([])
+  const [alias, select] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState('')
+  const refresh = () => setAttempt(n => n + 1)
+  const corpus = catalog.find(item => item.bundle_alias === alias) ?? catalog[0]
+
   useEffect(() => {
-    const request = new AbortController()
-    loadCatalog(request.signal).then(items => {
-      if (!request.signal.aborted) setCatalog(items)
-    }).catch(err => {
-      if (!request.signal.aborted) setError(err instanceof TypeError ? 'Check the local service.' : err.message)
-    })
-    return () => request.abort()
+    // The local API can rebuild or remove a collection while this tab stays open.
+    // Keep at most one read in flight and pause entirely when the tab is hidden.
+    let request: AbortController
+    let timer: number
+    async function check() {
+      window.clearTimeout(timer)
+      request?.abort()
+      if (document.hidden) return
+      request = new AbortController()
+      const { signal } = request
+      try {
+        const items = await loadCatalog(signal)
+        if (signal.aborted) return
+        setCatalog(items)
+        select(previous => items.some(b => b.bundle_alias === previous) ? previous : items[0].bundle_alias)
+        setError('')
+      } catch (err) {
+        if (!signal.aborted) setError(err instanceof Error && !(err instanceof TypeError)
+          ? err.message : 'Check the local service.')
+      } finally {
+        if (!signal.aborted) timer = window.setTimeout(check, 2000)
+      }
+    }
+    check()
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+      window.clearTimeout(timer)
+      request?.abort()
+    }
   }, [attempt])
 
   return <main className="lab">
     <h1>Retrieval Lab</h1>
     <p className="intro">Compare rankings, inspect sources and see which passages fit your context budget.</p>
-    {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={() => {
-      setError(''); setAttempt(n => n + 1)
-    }}>Retry</button></div> : catalog.length ? <Inspector catalog={catalog} refresh={() => {
-      setCatalog([])
-      setAttempt(n => n + 1)
-    }} /> : <p role="status">Loading collections…</p>}
+    {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={refresh}>Retry</button></div>
+      : corpus ? <Inspector key={[corpus.bundle_alias, corpus.bundle_id, ...corpus.modes, ...corpus.dense_backends].join('/')}
+          catalog={catalog} corpus={corpus} select={select} refresh={refresh} />
+        : <p role="status">Loading collections…</p>}
   </main>
 }

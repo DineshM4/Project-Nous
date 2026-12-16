@@ -23,7 +23,7 @@ from pydantic import Field, StringConstraints
 from ingestion import ingest_papers, scifact, library as catalog_db
 from ingestion.contracts import ROOT, Contract, Digest, PaperLocation, PrivateLocation, RecordLocation, Text
 
-from . import collections, dense, qdrant_index, retrieval
+from . import collections, dense, qdrant_index, reranker, retrieval
 from .context import DEFAULT_CONTEXT_BYTES, EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, search_with_context
 from .indexing import SearchIndex, open_index, read_database
 
@@ -51,6 +51,7 @@ class SearchRequest(Contract):
     dense_backend: Literal["numpy", "qdrant", "qdrant-exact"] | None = None
     component_depth: int | None = Field(default=None, strict=True, ge=1, le=retrieval.MAX_DEPTH)
     rrf_constant: int | None = Field(default=None, strict=True, ge=1, le=retrieval.MAX_RRF_CONSTANT)
+    rerank: bool = Field(default=False, strict=True)
     k: int = Field(default=retrieval.DEFAULT_TOP_K, strict=True, ge=1, le=retrieval.MAX_TOP_K)
     context_bytes: int = Field(default=DEFAULT_CONTEXT_BYTES, strict=True, ge=EMPTY_CONTEXT_BYTES, le=MAX_CONTEXT_BYTES)
 
@@ -83,7 +84,30 @@ class QdrantTrace(Contract):
     ef: int | None
 
 
+class RankMovement(Contract):
+    passage_id: str
+    before_rank: int
+    after_rank: int
+    displacement: int
+    retrieval_score: float
+    score: float
+
+
+class RerankTrace(Contract):
+    key: str
+    model: str
+    revision: str
+    snapshot_sha256: Digest
+    max_wordpieces: int
+    activation: Literal["identity"]
+    device: str
+    batch_size: int
+    pool_size: int
+    movements: list[RankMovement]
+
+
 class SearchResult(Contract):
+    reranker: RerankTrace | None
     qdrant: QdrantTrace | None
     branches: dict[str, list[BranchHit]]
     timings_ms: dict[str, float]
@@ -391,7 +415,12 @@ def search_router(bundles=None, library_root=None):
                     context_bytes=config.context_bytes,
                     mode=config.mode, top_k=config.k, document_ids=config.document_ids,
                     component_depth=config.component_depth, rrf_constant=config.rrf_constant,
-                    dense_backend=config.dense_backend)
+                    dense_backend=config.dense_backend, rerank=config.rerank)
+        except reranker.PairTooLong as exc:
+            return error(request, "pair_too_long", 422, str(exc))
+        except reranker.Unavailable:
+            return error(request, "reranker_unavailable", 503,
+                         "Check the local MiniLM cross-encoder or turn off reranking.")
         except qdrant_index.Unavailable:
             return error(request, "service_unavailable", 503, "Qdrant unavailable. Select NumPy or verify the collection.")
         except dense.InputTooLong as exc:
@@ -403,7 +432,8 @@ def search_router(bundles=None, library_root=None):
         except ValueError:
             return error(request, "invalid_request", 422, "Check document IDs, component depth and RRF settings.")
         settings = {name: ranked[name] for name in ("document_ids", "dense_backend", "component_depth", "rrf_constant")}
-        return SearchResult(qdrant=ranked["qdrant"], branches=ranked["branches"], timings_ms=ranked["timings_ms"],
+        return SearchResult(qdrant=ranked["qdrant"], reranker=ranked["reranker"],
+                            branches=ranked["branches"], timings_ms=ranked["timings_ms"],
                             encoder=ranked["encoder"], query_truncated=ranked["query_truncated"],
                             request_id=request.state.request_id, bundle_id=ranked["bundle_id"],
                             dataset_id=ranked["dataset_id"], results=ranked["results"],

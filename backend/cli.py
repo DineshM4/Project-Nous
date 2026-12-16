@@ -10,8 +10,19 @@ from ingestion import scifact
 from ingestion.contracts import ROOT
 from ingestion.ingest_papers import FIXTURE, PAPERS, AcquisitionError, acquire_papers, pdf_manifest
 
-from . import dense, indexing, qdrant_index, retrieval
+from . import dense, indexing, qdrant_index, reranker, retrieval
 from .context import DEFAULT_CONTEXT_BYTES, search_with_context
+
+
+def _ranking_options(search, default_k):
+    search.add_argument("--query", required=True)
+    search.add_argument("--mode", choices=retrieval.MODES, default="lexical")
+    search.add_argument("--component-depth", type=int)
+    search.add_argument("--rrf-constant", type=int)
+    search.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
+    search.add_argument("--top-k", type=int, default=default_k)
+    search.add_argument("--rerank", action="store_true", help="rescore the top max(k, 20) with local MiniLM")
+    search.add_argument("--document-id", action="append", dest="document_ids", help="repeat for more documents")
 
 
 def parse_args(argv):
@@ -35,10 +46,7 @@ def parse_args(argv):
         if action == "project":
             sub.add_argument("--repair", action="store_true")
         if action == "search":
-            sub.add_argument("--mode", choices=retrieval.MODES, default="lexical")
-            sub.add_argument("--query", required=True)
-            sub.add_argument("--top-k", type=int, default=5)
-            sub.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
+            _ranking_options(sub, 5)
         if action == "import":
             source = sub.add_mutually_exclusive_group(required=True)
             source.add_argument("--pdf", type=Path)
@@ -75,14 +83,8 @@ def parse_args(argv):
     search = commands.add_parser("search", help="rank passages and pack a context")
     for command in (verify, project, search):
         command.add_argument("--bundle", type=Path, required=True)
-    search.add_argument("--query", required=True)
-    search.add_argument("--mode", choices=retrieval.MODES, default="lexical")
-    search.add_argument("--component-depth", type=int)
-    search.add_argument("--rrf-constant", type=int)
-    search.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
-    search.add_argument("--top-k", type=int, default=retrieval.DEFAULT_TOP_K)
+    _ranking_options(search, retrieval.DEFAULT_TOP_K)
     search.add_argument("--context-bytes", type=int, default=DEFAULT_CONTEXT_BYTES)
-    search.add_argument("--document-id", action="append", dest="document_ids", help="repeat for more documents")
     args = parser.parse_args(argv)
     if args.command == "build" and (args.collection == "scifact") != (args.input is not None):
         parser.error("--input is required for SciFact and unavailable for pinned PDF collections")
@@ -108,7 +110,8 @@ def run_library(args):
                 if args.dense_backend in ("qdrant", "qdrant-exact"):
                     qdrant_index.verify(index)
                 return retrieval.search(index, args.query, mode=args.mode, top_k=args.top_k,
-                                        dense_backend=args.dense_backend)
+                                        document_ids=args.document_ids, dense_backend=args.dense_backend, rerank=args.rerank,
+                                        component_depth=args.component_depth, rrf_constant=args.rrf_constant)
         if args.action == "list":
             return library.collections()
         if args.action == "create":
@@ -188,7 +191,7 @@ def run(args):
         trace = search_with_context(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
                                     mode=args.mode, component_depth=args.component_depth,
                                     rrf_constant=args.rrf_constant, dense_backend=args.dense_backend,
-                                    context_bytes=args.context_bytes)
+                                    context_bytes=args.context_bytes, rerank=args.rerank)
         return {**trace, "request_id": uuid4().hex, "context": trace["context"].model_dump()}
 
 
@@ -197,7 +200,7 @@ def main(argv=None):
     try:
         print(json.dumps(run(args), indent=2, ensure_ascii=False))
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, ImportError, AcquisitionError,
-            dense.EncoderUnavailable, qdrant_index.Unavailable) as error:
+            dense.EncoderUnavailable, qdrant_index.Unavailable, reranker.Unavailable) as error:
         raise SystemExit(f"{args.command} failed: {error}") from error
 
 

@@ -4,7 +4,7 @@ import json
 import sqlite3
 from time import perf_counter
 
-from . import dense, qdrant_index
+from . import dense, qdrant_index, reranker
 from .indexing import SearchIndex, lexical_query
 
 
@@ -45,8 +45,13 @@ def _fuse(lexical, dense, constant=RRF_CONSTANT):
     dense_ranks = {key: rank for rank, (key, _) in enumerate(dense, 1)}
     candidates = []
     for key in lexical_ranks.keys() | dense_ranks.keys():
-        ranks = lexical_ranks.get(key), dense_ranks.get(key)
-        score = sum(contributions[rank] for rank in ranks if rank is not None)
+        left, right = lexical_ranks.get(key), dense_ranks.get(key)
+        if left is not None and right is not None:
+            # Combine 1/a + 1/b before rounding so equal fractions tie by passage ID.
+            a, b = constant + left, constant + right
+            score = (a + b) / (a * b)
+        else:
+            score = contributions[left if left is not None else right]
         candidates.append((key, score))
     candidates.sort(key=lambda hit: (-hit[1], hit[0]))
     return candidates, contributions
@@ -133,12 +138,15 @@ def _fetch_passages(db: sqlite3.Connection, hits: list[tuple[str, float]], datas
 def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
            document_ids: list[str] | tuple[str, ...] | None = None, mode: str = "lexical",
            component_depth: int | None = None, rrf_constant: int | None = None,
-           dense_backend: str | None = None) -> dict:
-    """Rank a v3 snapshot once and hydrate only the final unique hits."""
+           dense_backend: str | None = None, rerank: bool = False) -> dict:
+    """Rank a v3 snapshot once and hydrate one ordered pool before the final cutoff."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= MAX_QUERY_LENGTH:
         raise ValueError(f"query must contain 1 to {MAX_QUERY_LENGTH} characters")
     if type(top_k) is not int or not 1 <= top_k <= MAX_TOP_K:
         raise ValueError(f"top_k must be an integer between 1 and {MAX_TOP_K}")
+    if type(rerank) is not bool:
+        raise ValueError("rerank must be a boolean")
+    pool = max(top_k, 20) if rerank else top_k
     if mode not in MODES or (mode != "lexical" and index.dense is None):
         raise ValueError("mode unavailable for this index")
     if not supports_backend(mode, dense_backend):
@@ -148,8 +156,8 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     if mode == "hybrid":
         component_depth = max(top_k, 20) if component_depth is None else component_depth
         rrf_constant = RRF_CONSTANT if rrf_constant is None else rrf_constant
-        if type(component_depth) is not int or not top_k <= component_depth <= MAX_DEPTH:
-            raise ValueError(f"component depth must be between k and {MAX_DEPTH}")
+        if type(component_depth) is not int or not pool <= component_depth <= MAX_DEPTH:
+            raise ValueError(f"component depth must be between {pool} and {MAX_DEPTH}")
         if type(rrf_constant) is not int or not 1 <= rrf_constant <= MAX_RRF_CONSTANT:
             raise ValueError(f"RRF constant must be between 1 and {MAX_RRF_CONSTANT}")
     elif component_depth is not None or rrf_constant is not None:
@@ -157,7 +165,7 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     document_ids = _document_filter(index.db, document_ids)
     dataset_id = index.manifest["source"]["dataset_id"]
     query = query.strip()
-    depth = component_depth or top_k
+    depth = component_depth or pool
     timings, branches = {}, {}
     qdrant_trace = None
     truncated = False
@@ -178,7 +186,7 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     if mode == "hybrid":
         start = perf_counter()
         fused, contributions = _fuse(branches["lexical"], branches["dense"], rrf_constant)
-        hits = fused[:top_k]
+        hits = fused[:pool]
         timings["fusion"] = (perf_counter() - start) * 1000
     else:
         hits = branches[mode]
@@ -192,9 +200,15 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     start = perf_counter()
     results = _fetch_passages(index.db, hits, dataset_id)
     timings["fetch"] = (perf_counter() - start) * 1000
+    rerank_trace = None
+    if rerank:
+        start = perf_counter()
+        results, rerank_trace = reranker.reorder(query, results, pool)
+        timings["rerank"] = (perf_counter() - start) * 1000
     return {"bundle_id": index.manifest["bundle_id"], "dataset_id": dataset_id,
             "component_depth": component_depth, "rrf_constant": rrf_constant,
             "dense_backend": dense_backend, "qdrant": qdrant_trace,
             "encoder": index.manifest["dense"]["encoder"] if mode != "lexical" else None,
             "branches": trace, "timings_ms": timings, "query_truncated": truncated,
-            "query": query, "mode": mode, "top_k": top_k, "document_ids": document_ids, "results": results}
+            "query": query, "mode": mode, "top_k": top_k, "document_ids": document_ids,
+            "reranker": rerank_trace, "results": results[:top_k]}

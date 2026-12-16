@@ -249,7 +249,7 @@ def test_exact_filtered_and_hybrid_search(vector_index):
         assert tied["results"][0]["passage_id"] == "a"
         assert tied["results"][0]["score"] == 1 / 61
         deep = retrieval.search(index, "pebble", mode="hybrid", top_k=1, component_depth=2)
-        assert deep["results"][0]["score"] == 1 / 61 + 1 / 62
+        assert deep["results"][0]["score"] == 123 / (61 * 62)
         assert len(deep["branches"]["dense"]) == 2
         for branch in deep["branches"].values():
             assert [hit["contribution"] for hit in branch] == [1 / 61, 1 / 62]
@@ -370,3 +370,184 @@ def test_missing_model_stops_benchmark_before_query_loop(vector_index, tmp_path,
         ir.run(path, run, compare=True)
     assert json.loads((run / "manifest.json").read_bytes())["status"] == "failed"
     assert not calls
+
+
+def test_rrf_equal_fractions_break_ties_by_passage_id():
+    # At depth 39 both pairs score exactly 5/198. Adding rounded reciprocals favors z.
+    def branch(prefix, positions):
+        return [(positions.get(i, f"{prefix}{i}"), 1 / i) for i in range(1, 40)]
+
+    hits, weights = retrieval._fuse(branch("l", {6: "z", 12: "a"}), branch("d", {39: "z", 28: "a"}))
+    assert hits[:2] == [("a", 5 / 198), ("z", 5 / 198)]
+    assert weights[6] == 1 / 66 and weights[39] == 1 / 99
+
+    # A genuine lead of less than 2e-9 must still beat ID order.
+    near, _ = retrieval._fuse(branch("l", {1: "z", 2: "a"}), branch("d", {3: "z", 2: "a"}), constant=1000)
+    assert [key for key, _ in near[:2]] == ["z", "a"]
+    assert 0 < near[0][1] - near[1][1] < 2e-9
+
+
+@pytest.mark.parametrize("model", ["minilm", "bge-m3"])
+def test_filtered_rank_change_and_final_hydration(tmp_path, monkeypatch, model):
+    from hashlib import sha256
+    from unittest.mock import Mock
+
+    from backend import dense, indexing
+
+    # Six equal-length children. x wins both branches before filtering, and e
+    # should stay outside both depth-3 lists. Each document has its own passage IDs.
+    examples = [
+        ("x", "outside", "café café café café", 1.0),
+        ("d", "right", "café tea milk water", -1.0),
+        ("b", "right", "café café milk water", 0.8),
+        ("a", "left", "café café café water", -0.5),
+        ("c", "left", "tea soda milk water", 0.6),
+        ("e", "right", "tea tea soda water", -0.8),
+    ]
+    docs = {key: dict(attribution=key, license="synthetic", reuse="test") for key in ("left", "right", "outside")}
+    passages = [dict(passage_id=key, document_id=doc, text=text, content_sha256=sha256(text.encode()).hexdigest(),
+                     locator=dict(kind="dataset_record", record_id=doc)) for key, doc, text, _ in examples]
+    scores = {text: score for _, _, text, score in examples}
+    calls = []
+
+    def encode(texts, *, query, contract):
+        assert contract == dense.PROFILES[model]
+        if query:
+            calls.append(texts)
+        rows = np.zeros((len(texts), contract["width"]), dtype=np.float32)
+        rows[:, 0] = 1 if query else [scores[t] for t in texts]
+        rows[:, 1] = np.sqrt(1 - rows[:, 0] ** 2)
+        return rows, 0
+
+    monkeypatch.setattr(dense, "encode", encode)
+    indexing.build_lexical(tmp_path / "lex", {"dataset_id": "toy"}, docs, passages)
+    indexing.add_dense(tmp_path / "lex", tmp_path / "dense", model)
+    query = '"cafe\u0301" + *?!'
+    with indexing.open_index(tmp_path / "dense") as index:
+        unfiltered = retrieval.search(index, query, top_k=1, mode="hybrid", component_depth=1)
+        assert all(branch[0]["passage_id"] == "x" for branch in unfiltered["branches"].values())
+        calls.clear()
+        fetch = Mock(wraps=retrieval._fetch_passages)
+        monkeypatch.setattr(retrieval, "_fetch_passages", fetch)
+        result = retrieval.search(index, query, top_k=2, mode="hybrid", component_depth=3,
+                                  document_ids=["right", "left", "right"])
+        assert calls == [[query]] and result["document_ids"] == ["left", "right"]
+        lexical, cosine = (result["branches"][branch] for branch in ("lexical", "dense"))
+        assert [h["passage_id"] for h in lexical] == ["a", "b", "d"]
+        # FTS5 floors IDF at 1e-6 for this common term. Every length equals the average.
+        assert [h["score"] for h in lexical] == pytest.approx([1e-6 * 2.2 * n / (1.2 + n) for n in (3, 2, 1)])
+        assert [h["passage_id"] for h in cosine] == ["b", "c", "a"]
+        assert [h["score"] for h in cosine] == pytest.approx([0.8, 0.6, -0.5])
+        for branch in (lexical, cosine):
+            assert [h["rank"] for h in branch] == [1, 2, 3]
+            assert [h["contribution"] for h in branch] == [1/61, 1/62, 1/63]
+        # b (2, 1) passes a (1, 3). The single-branch candidates stay in the trace.
+        expected = [("b", 1/62 + 1/61), ("a", 1/61 + 1/63)]
+        fetch.assert_called_once()
+        assert [key for key, _ in fetch.call_args.args[1]] == ["b", "a"]
+        assert [h["passage_id"] for h in result["results"]] == ["b", "a"]
+        for rank, (hit, (key, score)) in enumerate(zip(result["results"], expected, strict=True), 1):
+            source = next(p for p in passages if p["passage_id"] == key)
+            assert hit == {**source, **docs[source["document_id"]], "rank": rank,
+                           "dataset_id": "toy", "score": pytest.approx(score, abs=1e-16)}
+
+
+def test_dense_one_float32_step_beats_id_order():
+    from backend.dense import DenseRows
+
+    higher = np.nextafter(np.float32(0.5), np.float32(1))
+    values = np.array([0.5, higher, 0.5, -1], dtype=np.float32)
+    rows = np.stack([values, np.sqrt(1 - values ** 2)], axis=1)
+    ids = ("a", "z", "b", "x")
+    dense = DenseRows(rows, ids, {key: i for i, key in enumerate(ids)}, ("paper",) * len(ids))
+    assert dense.nearest(np.array([[1, 0]], dtype=np.float32), 4, reversed(ids)) == [
+        ("z", float(higher)), ("a", 0.5), ("b", 0.5), ("x", -1.0)]
+
+
+@pytest.mark.parametrize(("mode", "stages"), [
+    ("lexical", {"lexical": 1, "fetch": 16}),
+    ("dense", {"encoding": 2, "dense": 4, "fetch": 16}),
+    ("hybrid", {"lexical": 1, "encoding": 2, "dense": 4, "fusion": 8, "fetch": 16}),
+])
+def test_search_stage_trace_isolated_from_packing(vector_index, monkeypatch, mode, stages):
+    from backend import context, dense, indexing
+
+    # Advance only inside real stage calls. No wall-clock thresholds or sleeps.
+    elapsed = 0
+
+    def timed(module, name, ms):
+        operation = getattr(module, name)
+
+        def run(*args, **kwargs):
+            nonlocal elapsed
+            elapsed += ms
+            return operation(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, run)
+
+    for module in (retrieval, context):
+        monkeypatch.setattr(module, "perf_counter", lambda: elapsed / 1000)
+    timed(retrieval, "lexical_hits", 1)
+    timed(dense, "encode", 2)
+    timed(retrieval, "_dense_hits", 4)
+    timed(retrieval, "_fuse", 8)
+    timed(retrieval, "_fetch_passages", 16)
+    timed(context, "pack_ranked", 32)
+    _, output, calls = vector_index
+    with indexing.open_index(output) as index:
+        result = context.search_with_context(index, "pebble", mode=mode, context_bytes=13)
+    assert result["timings_ms"] == pytest.approx(stages)
+    assert result["retrieval_ms"] == pytest.approx(sum(stages.values()))
+    assert result["packing_ms"] == pytest.approx(32)
+    assert calls == ([] if mode == "lexical" else [(True, ["pebble"])])
+    assert result["results"] and not result["context"].supplied_ids
+
+
+def test_split_record_hydrates_child_range_and_original_fields(tmp_path):
+    from hashlib import sha256
+
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    from backend import indexing, snapshot
+    from backend.token_windows import TokenBudget
+    from ingestion.scifact import corpus_records
+
+    docs, passages = corpus_records('{"_id":"0042","title":"Café ☕","text":"first pair last pair"}'.encode())
+    original, = passages
+    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    rows = snapshot.native(docs, passages, TokenBudget(tokenizer, 2))
+    indexing.build_rows(tmp_path / "split", {"dataset_id": "toy"}, rows, digest([docs, passages]))
+    with indexing.open_index(tmp_path / "split") as index:
+        hit, = retrieval.search(index, "last", document_ids=["0042"])["results"]
+    assert hit["passage_id"] != original["passage_id"]
+    assert hit["text"] == "last pair" == original["text"][18:27]
+    assert hit["content_sha256"] == sha256(b"last pair").hexdigest()
+    assert hit["locator"] == {**original["locator"], "element_id": original["passage_id"], "element_range": [18, 27]}
+
+
+@pytest.mark.parametrize("mode", ["dense", "hybrid"])
+def test_rerank_after_filtered_retrieval_and_before_packing(vector_index, monkeypatch, mode):
+    from unittest.mock import Mock
+
+    from backend import indexing, reranker
+    from backend.context import search_with_context
+
+    _, path, calls = vector_index
+    score = Mock(return_value=[-2., 0.])
+    monkeypatch.setattr(reranker, "score", score)
+    with indexing.open_index(path) as index:
+        if mode == "hybrid":
+            with pytest.raises(ValueError, match="between 20 and 100"):
+                retrieval.search(index, "pebble", mode=mode, rerank=True, top_k=1, component_depth=19)
+        with pytest.raises(ValueError, match="boolean"):
+            retrieval.search(index, "pebble", mode=mode, rerank=1)
+        run = search_with_context(index, "pebble", mode=mode, document_ids=["a", "b"], top_k=1,
+                                  rerank=True, context_bytes=3200)
+    assert calls == [(True, ["pebble"])]
+    score.assert_called_once_with("pebble", ["pebble\nalpha", "pebble\nbeta"])
+    assert run["context"].supplied_ids == ["b"]
+    assert run["results"][0]["score"] == 0
+    assert run["reranker"]["movements"][0]["retrieval_score"] == pytest.approx(2 / 62 if mode == "hybrid" else .6)
+    assert all([h["passage_id"] for h in branch] == ["a", "b"] for branch in run["branches"].values())
+    assert sum(run["timings_ms"].values()) <= run["retrieval_ms"]

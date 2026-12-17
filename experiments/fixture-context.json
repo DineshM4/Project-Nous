@@ -3,5 +3,6 @@
   "query": "training inference plain text passages",
   "mode": "lexical",
   "k": 5,
-  "context_bytes": 3200
+  "context_tokens": 1024,
+  "expansion": "flat"
 }

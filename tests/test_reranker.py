@@ -58,7 +58,7 @@ def test_pair_tokenizer_includes_specials_and_checks_all_before_predict(monkeypa
             reranker.score("q", ["fits"])
 
 
-def test_lexical_cli_api_packing_and_failures(lexical_bundle, monkeypatch):
+def test_lexical_cli_api_packing_and_failures(toy_counter, lexical_bundle, monkeypatch):
     model = Mock()
     monkeypatch.setattr(reranker, "load", model)
     config = {"bundle_alias": "fixture", "query": "inference training", "k": 1}

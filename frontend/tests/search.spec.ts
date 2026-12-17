@@ -15,7 +15,7 @@ async function submit(page: Page, query: string): Promise<Run> {
 }
 
 async function verifyExport(page: Page, run: Run) {
-  const details = page.locator('.results > details:not(.previous, .dropped)')
+  const details = page.locator('.results > details.run-details')
   await details.locator('summary').click()
   const saved = page.waitForEvent('download')
   await details.getByRole('button', { name: 'Save run JSON' }).click()
@@ -63,6 +63,9 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   const first = await submit(page, query)
   await expect(hits).toHaveCount(5)
   expect(first.context.supplied_ids).toHaveLength(5)
+  await page.getByText('Supplied evidence · 5 blocks').click()
+  await expect(page.locator('.evidence article')).toHaveCount(5)
+  await expect(page.locator('.evidence article').first()).toContainText(first.results[0].text)
   const source = hits.first().getByRole('link', { name: /Open PDF at page 2/ })
   await source.focus()
   const opened = page.waitForEvent('popup')
@@ -73,13 +76,13 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
 
   await verifyExport(page, first)
   expect(first.config).toMatchObject(walkthrough)
-  expect(first.context.used_bytes).toBe(749)
-  const cap = first.context.decisions[0].trial_bytes!
-  expect(cap).toBe(165)
-  await page.getByLabel('Byte budget').fill(String(cap))
+  expect(first.context.used_tokens).toBe(372)
+  const cap = first.context.decisions[0].attempts[0].trial_tokens!
+  expect(cap).toBe(83)
+  await page.getByLabel('Token budget').fill(String(cap))
   await expect(page.locator('.results .previous')).toHaveCount(0)
   const next = await submit(page, query)
-  await expect(page.getByText(/Previous run · 3200 bytes/)).toBeVisible()
+  await expect(page.getByText(/Previous run · 1024 tokens/)).toBeVisible()
   await verifyExport(page, next)
   expect(next.bundle_id).toBe(first.bundle_id)
   expect(next.results).toEqual(first.results)
@@ -89,7 +92,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
     await expect(row).toHaveAttribute('data-passage-id', decision.passage_id)
     await expect(row.locator('.hit-head span')).toHaveText(decision.decision === 'supplied' ? 'Selected' : 'Omitted')
     await expect(row.locator('.hit-head code')).toHaveAttribute('title', 'Score ' + next.results[i].score)
-    await expect(row).toContainText(decision.trial_bytes + ' bytes if added')
+    await expect(row).toContainText(decision.attempts[0].trial_tokens + ' tokens if added')
     if (i) await expect(row).toContainText('Rank unchanged · Selected → Omitted')
   }
 
@@ -122,7 +125,7 @@ test('distinguish no hits, empty context, and a failed rerun', async ({ page }) 
   await page.setViewportSize({ width: 375, height: 812 })
   await submit(page, 'zzzeroxtest')
   await expect(page.getByText(/No matching passages/)).toBeVisible()
-  await page.getByLabel('Byte budget').fill('13')
+  await page.getByLabel('Token budget').fill('13')
   await submit(page, 'inference')
   await expect(page.getByText(/No passages selected/)).toBeVisible()
   await page.route('**/search', route => route.fulfill({
@@ -172,10 +175,10 @@ test('late responses cannot replace the most recent successful run', async ({ pa
 
 for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle', 'alias', 'candidate', 'omitted trial size']) {
   test('reject a mismatched ' + fault, async ({ page }) => {
-    if (fault === 'omitted trial size') await page.getByLabel('Byte budget').fill('13')
+    if (fault === 'omitted trial size') await page.getByLabel('Token budget').fill('13')
     await page.route('**/search', async route => {
       const data = await (await route.fetch()).json()
-      if (fault === 'omitted trial size') data.context.decisions[0].trial_bytes += 1
+      if (fault === 'omitted trial size') data.context.decisions[0].attempts[0].trial_tokens = 1
       if (fault === 'source') data.results[0].locator.source_link = 'https://example.org/wrong.pdf#page=1'
       if (fault === 'decision') data.context.decisions[0].passage_id = 'other'
       if (fault === 'membership') data.context.supplied_ids = []
@@ -204,7 +207,7 @@ test('mode controls follow the catalog and reject a missing fusion contribution'
   await page.route('**/search', async route => {
     const body = route.request().postDataJSON()
     const response = await route.fetch({ postData: {
-      bundle_alias: 'fixture', query: body.query, k: body.k, context_bytes: body.context_bytes,
+      bundle_alias: 'fixture', query: body.query, k: body.k, context_tokens: body.context_tokens,
     } })
     const run = await response.json()
     run.config = body
@@ -340,6 +343,45 @@ test('explore approved excerpts and SciFact records separately', async ({ page }
   await expect(first.locator('blockquote')).toHaveText(records.results[0].text)
   await expect(first.getByRole('link')).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('MMR reorders packing without changing matches', async ({ page }) => {
+  await page.getByRole('combobox', { name: 'Collection' }).selectOption('fixture')
+  test.skip(!await page.getByLabel('MMR weight').count(), 'requires fixture vectors')
+  await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('hybrid')
+  await page.getByLabel('Token budget').fill('230')
+  const baseline = await submit(page, walkthrough.query)
+  await page.getByLabel('MMR weight').fill('0.7')
+  const diverse = await submit(page, walkthrough.query)
+  expect(diverse.results).toEqual(baseline.results)
+  expect(diverse.mmr).toHaveLength(5)
+  expect(diverse.context.supplied_ids).toEqual(diverse.mmr!.slice(0, 3))
+  await verifyExport(page, diverse)
+})
+
+test('an approved neighbor fits at the exact cap and disappears one token below', async ({ page }) => {
+  const entries = await (await page.request.get('/search/catalog')).json()
+  test.skip(!entries.some((b: { bundle_alias: string; passage_count: number }) =>
+    b.bundle_alias === 'papers' && b.passage_count > 57), 'requires the split approved-paper index')
+  await page.getByRole('combobox', { name: 'Collection' }).selectOption('papers')
+  await page.getByRole('combobox', { name: 'Paper', exact: true }).selectOption('2403.14403v2')
+  await page.getByLabel('Top k').fill('1')
+  await page.getByRole('combobox', { name: 'Evidence expansion' }).selectOption('neighbors')
+  await page.getByLabel('Token budget').fill('302')
+  const wide = await submit(page, 'architecture parameters adaption')
+  const [block] = wide.context.evidence
+  expect(block.text).toContain('tailored strategies')
+  expect(block.text.endsWith(wide.results[0].text)).toBeTruthy()
+  expect(block.context_only).toHaveLength(1)
+  await page.locator('.evidence summary').click()
+  await expect(page.locator('.evidence blockquote')).toHaveText(block.text)
+  await page.getByLabel('Token budget').fill('301')
+  const tight = await submit(page, wide.config.query)
+  expect(tight.results).toEqual(wide.results)
+  expect(tight.context.evidence[0].text).toBe(tight.results[0].text)
+  expect(tight.context.decisions[0].attempts).toContainEqual(expect.objectContaining({
+    proposal: 'previous', reason: 'over_budget', trial_tokens: 302,
+  }))
 })
 
 test('open a private synthetic source and clear stale results after a rebuild', async ({ page }) => {

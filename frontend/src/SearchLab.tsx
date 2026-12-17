@@ -58,7 +58,7 @@ function Source({ hit }: { hit: Hit }) {
 
 type Decision = Run['context']['decisions'][number]
 function membership(d: Decision) {
-  return d.decision === 'supplied' ? 'Selected' : 'Omitted'
+  return d.evidence_id ? 'Selected' : d.decision === 'counter_unavailable' ? 'Unpacked' : 'Omitted'
 }
 
 const engines = { numpy: 'NumPy exact', 'qdrant-exact': 'Qdrant exact', qdrant: 'Qdrant' }
@@ -71,7 +71,7 @@ function Passage({ hit, trace, previous, comparing, branches, before }: {
   hit: Hit; trace: Decision; previous?: Decision; comparing: boolean
 }) {
   const title = typeof hit.attribution === 'string' ? hit.title : hit.attribution.title
-  const selected = trace.decision === 'supplied'
+  const selected = !!trace.evidence_id
   return <li className="hit" data-passage-id={hit.passage_id}>
     <div className="hit-head">
       <strong>#{hit.rank}</strong>
@@ -94,10 +94,13 @@ function Passage({ hit, trace, previous, comparing, branches, before }: {
     <h3>{title ?? hit.document_id}</h3>
     <p className="excerpt">{hit.locator.kind === 'dataset_record' && hit.title && hit.text.startsWith(hit.title + '\n')
       ? hit.text.slice(hit.title.length).trimStart() : hit.text}</p>
-    <p className="reason">{trace.decision === 'duplicate' ? 'Duplicate passage' :
-      selected ? 'Fits the budget' : 'Over budget'} · {trace.bytes_before} bytes before
-      {trace.trial_bytes !== null && ' · ' + trace.trial_bytes + ' bytes if added'}
-      {trace.span && ' · Span [' + trace.span.join(', ') + ')'}</p>
+    {trace.attempts.map(a => <p className="reason" key={a.proposal}>
+      {a.proposal} · {a.reason.replaceAll('_', ' ')}
+      {a.tokens_before !== null && ' · ' + a.tokens_before + ' tokens before'}
+      {a.trial_tokens !== null && ' · ' + a.trial_tokens + ' tokens if added'}
+    </p>)}
+    {trace.duplicate_of && <small>Same text as {trace.duplicate_of}</small>}
+    {trace.evidence_id && <small>Evidence {trace.evidence_id}</small>}
     <Source hit={hit} />
   </li>
 }
@@ -119,10 +122,12 @@ function Summary({ run }: { run: Run }) {
       {run.reranker && ' · MiniLM reranked ' + run.reranker.movements.length + ' candidates'}
       {' · '}{names[run.dataset_id] ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
       {' · k = '}{c.k} · {run.results.length} ranked · {run.context.supplied_ids.length} selected</p>
-    <div className="usage">
-      <progress aria-label="Context bytes used" max={c.context_bytes} value={run.context.used_bytes} />
-      <strong>{run.context.used_bytes} / {c.context_bytes} bytes</strong>
-    </div>
+    {run.context.used_tokens === null
+      ? <p className="notice">Ranking only. Install the pinned MiniLM tokenizer to assemble evidence.</p>
+      : <div className="usage">
+        <progress aria-label="Context tokens used" max={c.context_tokens} value={run.context.used_tokens} />
+        <strong>{run.context.used_tokens} / {c.context_tokens} tokens</strong>
+      </div>}
     <details className="run-details">
       <summary>Run details</summary>
       <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
@@ -136,7 +141,10 @@ function Summary({ run }: { run: Run }) {
         </small>)}
       </>}
       {run.qdrant && <small>Collection {run.qdrant.collection} · {run.qdrant.exact ? 'Exact' : 'ef ' + run.qdrant.ef}</small>}
-      <p>UTF-8 bytes include the JSON envelope.</p>
+      <p>Expansion · {c.expansion} · MiniLM counts the full JSON and special tokens.</p>
+      <small>Counter revision {run.context.counter_revision}</small>
+      {run.mmr && <p>MMR λ {c.mmr_lambda} · Packing order {run.mmr.map(id =>
+        '#' + run.results.find(h => h.passage_id === id)!.rank).join(', ')}</p>}
       <p>Export includes your query and the full retrieved text.</p>
       <small>Request {run.request_id}</small>
       <small>Dataset {run.dataset_id} · {c.bundle_alias}</small>
@@ -153,7 +161,7 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
   return <>
     <div className="results-title"><h2>Ranked passages</h2><span>{run.retrieval_ms.toFixed(2)} ms retrieval</span></div>
     {previous && <details className="previous">
-      <summary>Previous run · {previous.context.cap_bytes} bytes · {previous.context.supplied_ids.length} selected</summary>
+      <summary>Previous run · {previous.context.cap_tokens} tokens · {previous.context.supplied_ids.length} selected</summary>
       <Summary run={previous} />
       <ol>{previous.results.map((h, i) =>
         <li key={i}>{membership(previous.context.decisions[i])} · {h.document_id}<small>{h.passage_id}</small></li>)}</ol>
@@ -164,7 +172,18 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
       {dropped.map(d => <small key={d.rank}>Previously #{d.rank} · {membership(d)} · {d.passage_id}</small>)}
     </details>}
     {!run.results.length ? <p className="notice">No matching passages. Try different terms or a wider scope.</p> :
-      !run.context.supplied_ids.length && <p className="notice">No passages selected. Increase the byte budget to fit a passage.</p>}
+      run.context.used_tokens !== null && !run.context.supplied_ids.length && <p className="notice">No passages selected. Increase the token budget to fit a passage.</p>}
+    {run.context.evidence.length > 0 && <details className="evidence">
+      <summary>Supplied evidence · {run.context.evidence.length} blocks · {run.config.expansion}</summary>
+      {run.context.evidence.map(e => <article key={e.id}>
+        <strong>{e.match_ids.map(id => '#' + run.results.find(h => h.passage_id === id)!.rank).join(', ')}
+          {' · '}{e.document_id}</strong>
+        <small>Evidence {e.id}</small>
+        <blockquote>{e.text}</blockquote>
+        {e.spans.map(s => <small key={s.element_id}>{s.element_id} [{s.start}, {s.end})</small>)}
+        {e.context_only.map(s => <small key={s.element_id + s.start}>Added context · {s.element_id} [{s.start}, {s.end})</small>)}
+      </article>)}
+    </details>}
     <ol className="hits">{run.results.map((hit, i) =>
       <Passage key={hit.rank} branches={run.branches} hit={hit} trace={run.context.decisions[i]}
         before={run.reranker?.movements[i].before_rank}
@@ -282,7 +301,9 @@ function Inspector({ catalog, corpus, select, refresh }: {
         dense_backend: mode === 'lexical' ? null : form.get('engine') as Engine,
         component_depth: mode === 'hybrid' ? Number(form.get('depth')) : null,
         rrf_constant: mode === 'hybrid' ? Number(form.get('constant')) : null, document_ids: paper ? [String(paper)] : null,
-        k, rerank, context_bytes: Number(form.get('budget')),
+        expansion: form.get('expansion') as Run['config']['expansion'],
+        mmr_lambda: form.get('mmr') ? Number(form.get('mmr')) : null,
+        k, rerank, context_tokens: Number(form.get('budget')),
       }, request.signal)
       if (!request.signal.aborted) {
         setRuns(last => [run, ...last.slice(0, 1)])
@@ -342,6 +363,14 @@ function Inspector({ catalog, corpus, select, refresh }: {
           <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
           <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
         </div>}
+        <label>Evidence expansion<select name="expansion" defaultValue="flat">
+          <option value="flat">Matches only</option>
+          <option value="neighbors">Adjacent passages</option>
+          <option value="parent">Parent with fallback</option>
+        </select></label>
+        {corpus.modes.includes('dense') && <label>MMR weight (optional)
+          <input name="mmr" type="number" min="0" max="1" step="any" placeholder="Off · 0 to 1" />
+        </label>}
         <label>Reranking<select name="rerank" defaultValue="off">
           <option value="off">Off</option>
           <option value="on">MiniLM cross-encoder</option>
@@ -349,7 +378,7 @@ function Inspector({ catalog, corpus, select, refresh }: {
         <div>
           <div className="limits">
             <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
-            <label>Byte budget<input name="budget" type="number" min="13" max="32768" required defaultValue="3200" /></label>
+            <label>Token budget<input name="budget" type="number" min="10" max="32768" required defaultValue="1024" /></label>
           </div>
           <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
         </div>

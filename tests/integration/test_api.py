@@ -27,7 +27,7 @@ def test_source_links_serve_only_pinned_fixture_pdfs(tmp_path, monkeypatch):
         assert client.get("/" + path).status_code == 503
 
 
-def test_search_same_ranking_two_budgets(lexical_bundle, monkeypatch):
+def test_search_same_ranking_two_budgets(toy_counter, lexical_bundle, monkeypatch):
     from backend.indexing import open_index
     from backend.retrieval import search as rank
 
@@ -38,7 +38,7 @@ def test_search_same_ranking_two_budgets(lexical_bundle, monkeypatch):
         monkeypatch.setattr(search, "open_index", lambda *_: pytest.fail("reverified on request"))
         health = client.get("/search/healthz?bundle_alias=demo")
         assert health.json()["bundles"] == {"demo": expected["bundle_id"]}
-        wide = client.post("/search", json={**body, "context_bytes": 32768})
+        wide = client.post("/search", json={**body, "context_tokens": 32768})
         assert wide.status_code == 200
         full = wide.json()
         assert wide.headers["X-Request-ID"] == full["request_id"]
@@ -50,16 +50,20 @@ def test_search_same_ranking_two_budgets(lexical_bundle, monkeypatch):
         assert [(h["passage_id"], h["score"]) for h in full["results"]] == [
             (h["passage_id"], h["score"]) for h in expected["results"]]
         assert len(full["results"]) >= 2
-        assert full["context"]["supplied_ids"] == [h["passage_id"] for h in full["results"]]
-        cap = full["context"]["decisions"][0]["trial_bytes"]
-        tight = client.post("/search", json={**body, "context_bytes": cap}).json()
+        hits = full["results"]
+        assert hits[2]["text"] == hits[3]["text"] and hits[2]["locator"] != hits[3]["locator"]
+        duplicate = full["context"]["decisions"][3]
+        assert duplicate["duplicate_of"] == hits[2]["passage_id"] and duplicate["evidence_id"] is None
+        assert full["context"]["supplied_ids"] == [hits[i]["passage_id"] for i in (0, 1, 2, 4)]
+        cap = full["context"]["decisions"][0]["attempts"][0]["trial_tokens"]
+        tight = client.post("/search", json={**body, "context_tokens": cap}).json()
         assert tight["request_id"] != full["request_id"]
         assert tight["results"] == full["results"]
         trace = tight["context"]
         assert trace["supplied_ids"] == [full["results"][0]["passage_id"]]
-        assert trace["used_bytes"] == len(trace["serialized"].encode()) == cap
+        assert trace["used_tokens"] == cap
         assert trace["decisions"][1]["decision"] == "over_budget"
-        assert trace["decisions"][1]["trial_bytes"] > cap
+        assert trace["decisions"][1]["attempts"][0]["trial_tokens"] > cap
         assert json.loads(trace["serialized"])["blocks"][0]["text"] == full["results"][0]["text"]
 
 
@@ -74,12 +78,12 @@ def test_search_worker_connections_filters_and_empty_results(lexical_bundle):
         assert len({r.headers["X-Request-ID"] for r in responses}) == 8
         for r in responses:
             data = r.json()
-            assert data["config"]["context_bytes"] == 3200 and data["config"]["k"] == 10
+            assert data["config"]["context_tokens"] == 1024 and data["config"]["k"] == 10
             assert {h["document_id"] for h in data["results"]} == {"synthetic-alpha-v1"}
         assert client.post("/search", json={**body, "document_ids": ["missing"]}).status_code == 422
         empty = client.post("/search", json={**body, "query": "zzzxnohits"}).json()
         assert empty["results"] == empty["context"]["decisions"] == []
-        small = client.post("/search", json={**body, "context_bytes": 13}).json()
+        small = client.post("/search", json={**body, "context_tokens": 13}).json()
         assert small["results"] and small["context"]["supplied_ids"] == []
 
 

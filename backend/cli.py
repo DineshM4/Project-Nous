@@ -11,11 +11,14 @@ from ingestion.contracts import ROOT
 from ingestion.ingest_papers import FIXTURE, PAPERS, AcquisitionError, acquire_papers, pdf_manifest
 
 from . import dense, indexing, qdrant_index, reranker, retrieval
-from .context import DEFAULT_CONTEXT_BYTES, search_with_context
+from .context import DEFAULT_CONTEXT_TOKENS, search_with_context
 
 
 def _ranking_options(search, default_k):
     search.add_argument("--query", required=True)
+    search.add_argument("--context-tokens", type=int, default=DEFAULT_CONTEXT_TOKENS)
+    search.add_argument("--expansion", choices=("flat", "neighbors", "parent"), default="flat")
+    search.add_argument("--mmr-lambda", type=float)
     search.add_argument("--mode", choices=retrieval.MODES, default="lexical")
     search.add_argument("--component-depth", type=int)
     search.add_argument("--rrf-constant", type=int)
@@ -84,7 +87,6 @@ def parse_args(argv):
     for command in (verify, project, search):
         command.add_argument("--bundle", type=Path, required=True)
     _ranking_options(search, retrieval.DEFAULT_TOP_K)
-    search.add_argument("--context-bytes", type=int, default=DEFAULT_CONTEXT_BYTES)
     args = parser.parse_args(argv)
     if args.command == "build" and (args.collection == "scifact") != (args.input is not None):
         parser.error("--input is required for SciFact and unavailable for pinned PDF collections")
@@ -107,11 +109,7 @@ def run_library(args):
         if args.action == "search":
             with indexing.open_index(collections.active_path(library, args.collection)) as index:
                 collections.verify_active(library, args.collection, index.manifest)
-                if args.dense_backend in ("qdrant", "qdrant-exact"):
-                    qdrant_index.verify(index)
-                return retrieval.search(index, args.query, mode=args.mode, top_k=args.top_k,
-                                        document_ids=args.document_ids, dense_backend=args.dense_backend, rerank=args.rerank,
-                                        component_depth=args.component_depth, rrf_constant=args.rrf_constant)
+                return run_search(index, args)
         if args.action == "list":
             return library.collections()
         if args.action == "create":
@@ -186,13 +184,17 @@ def run(args):
                 return qdrant_index.build(index, rebuild=args.rebuild)
             except ApiException as exc:
                 raise qdrant_index.Unavailable("check the local service and retry the offline build") from exc
-        if args.dense_backend in ("qdrant", "qdrant-exact"):
-            qdrant_index.verify(index)
-        trace = search_with_context(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
-                                    mode=args.mode, component_depth=args.component_depth,
-                                    rrf_constant=args.rrf_constant, dense_backend=args.dense_backend,
-                                    context_bytes=args.context_bytes, rerank=args.rerank)
-        return {**trace, "request_id": uuid4().hex, "context": trace["context"].model_dump()}
+        return run_search(index, args)
+
+
+def run_search(index, args):
+    if args.dense_backend in ("qdrant", "qdrant-exact"):
+        qdrant_index.verify(index)
+    trace = search_with_context(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
+                                mode=args.mode, component_depth=args.component_depth, rerank=args.rerank,
+                                rrf_constant=args.rrf_constant, dense_backend=args.dense_backend,
+                                context_tokens=args.context_tokens, expansion=args.expansion, mmr_lambda=args.mmr_lambda)
+    return {**trace, "request_id": uuid4().hex, "context": trace["context"].model_dump()}
 
 
 def main(argv=None):

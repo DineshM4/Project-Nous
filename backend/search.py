@@ -24,7 +24,8 @@ from ingestion import ingest_papers, scifact, library as catalog_db
 from ingestion.contracts import ROOT, Contract, Digest, PaperLocation, PrivateLocation, RecordLocation, Text
 
 from . import collections, dense, qdrant_index, reranker, retrieval
-from .context import DEFAULT_CONTEXT_BYTES, EMPTY_CONTEXT_BYTES, MAX_CONTEXT_BYTES, SearchContext, search_with_context
+from .context import (DEFAULT_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS, Expansion,
+                      SearchContext, search_with_context)
 from .indexing import SearchIndex, open_index, read_database
 
 
@@ -53,7 +54,9 @@ class SearchRequest(Contract):
     rrf_constant: int | None = Field(default=None, strict=True, ge=1, le=retrieval.MAX_RRF_CONSTANT)
     rerank: bool = Field(default=False, strict=True)
     k: int = Field(default=retrieval.DEFAULT_TOP_K, strict=True, ge=1, le=retrieval.MAX_TOP_K)
-    context_bytes: int = Field(default=DEFAULT_CONTEXT_BYTES, strict=True, ge=EMPTY_CONTEXT_BYTES, le=MAX_CONTEXT_BYTES)
+    expansion: Expansion = "flat"
+    mmr_lambda: float | None = Field(default=None, strict=True, ge=0, le=1)
+    context_tokens: int = Field(default=DEFAULT_CONTEXT_TOKENS, strict=True, ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS)
 
 
 class SearchHit(Contract):
@@ -107,6 +110,7 @@ class RerankTrace(Contract):
 
 
 class SearchResult(Contract):
+    mmr: list[str] | None
     reranker: RerankTrace | None
     qdrant: QdrantTrace | None
     branches: dict[str, list[BranchHit]]
@@ -163,7 +167,7 @@ async def invalid_search(request: Request, exc: RequestValidationError):
     messages = {
         "query": f"Enter a query of 1 to {retrieval.MAX_QUERY_LENGTH} characters.",
         "k": f"Choose an integer k from 1 to {retrieval.MAX_TOP_K}.",
-        "context_bytes": f"Choose a byte budget from {EMPTY_CONTEXT_BYTES} to {MAX_CONTEXT_BYTES}.",
+        "context_tokens": f"Choose a token budget from {MIN_CONTEXT_TOKENS} to {MAX_CONTEXT_TOKENS}.",
         "document_ids": f"Select 1 to {retrieval.MAX_DOCUMENTS} document IDs or omit the filter.",
         "component_depth": f"Choose an integer component depth from k to {retrieval.MAX_DEPTH}.",
         "rrf_constant": f"Choose an integer RRF constant from 1 to {retrieval.MAX_RRF_CONSTANT}.",
@@ -402,6 +406,8 @@ def search_router(bundles=None, library_root=None):
             return error(request, "service_unavailable", 503, "The selected bundle is unavailable.")
         if config.mode not in entry.modes:
             return error(request, "unsupported_backend", 422, "Mode unavailable for this bundle.")
+        if config.mmr_lambda is not None and "dense" not in entry.modes:
+            return error(request, "unsupported_backend", 422, "MMR requires compatible local vectors.")
         if config.dense_backend in ("qdrant", "qdrant-exact") and not entry.qdrant_collection:
             return error(request, "service_unavailable", 503, "Qdrant was not verified at startup. Restart after setup.")
         try:
@@ -412,7 +418,7 @@ def search_router(bundles=None, library_root=None):
                     return error(request, "service_unavailable", 503, "The selected bundle changed.")
                 ranked = search_with_context(
                     SearchIndex(db, entry.manifest, entry.vectors, entry.qdrant_collection), config.query,
-                    context_bytes=config.context_bytes,
+                    context_tokens=config.context_tokens, expansion=config.expansion, mmr_lambda=config.mmr_lambda,
                     mode=config.mode, top_k=config.k, document_ids=config.document_ids,
                     component_depth=config.component_depth, rrf_constant=config.rrf_constant,
                     dense_backend=config.dense_backend, rerank=config.rerank)
@@ -432,7 +438,7 @@ def search_router(bundles=None, library_root=None):
         except ValueError:
             return error(request, "invalid_request", 422, "Check document IDs, component depth and RRF settings.")
         settings = {name: ranked[name] for name in ("document_ids", "dense_backend", "component_depth", "rrf_constant")}
-        return SearchResult(qdrant=ranked["qdrant"], reranker=ranked["reranker"],
+        return SearchResult(mmr=ranked["mmr"], qdrant=ranked["qdrant"], reranker=ranked["reranker"],
                             branches=ranked["branches"], timings_ms=ranked["timings_ms"],
                             encoder=ranked["encoder"], query_truncated=ranked["query_truncated"],
                             request_id=request.state.request_id, bundle_id=ranked["bundle_id"],

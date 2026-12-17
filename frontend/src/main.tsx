@@ -27,7 +27,7 @@ function Header() {
       <h3>1. Rank passages</h3>
       <p>Try an example query. Lexical search uses BM25 to rank matching terms. Dense search uses cosine similarity to find related meanings. Hybrid RRF combines the two lists by rank.</p>
       <h3>2. Change one setting</h3>
-      <p>Lower the byte budget and run again. The ranking stays the same, but fewer whole passages may fit. A paper filter changes which passages can compete in the first place.</p>
+      <p>Lower the token budget and run again. Ranks stay fixed while the supplied evidence can change. A paper filter changes which passages can compete in the first place.</p>
       <h3>3. Check the evidence</h3>
       <p>Review movement since the previous run, then inspect a source page or record. Run details include timings and a JSON export with your query and passage text. Keep exports private.</p>
     </dialog>

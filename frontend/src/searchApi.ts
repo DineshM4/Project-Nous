@@ -42,13 +42,13 @@ export async function loadCatalog(signal: AbortSignal) {
 }
 
 const positive = z.int().positive()
-const bytes = z.int().nonnegative()
-const range = z.tuple([bytes, bytes])
+const offset = z.int().nonnegative()
+const range = z.tuple([offset, offset])
 const locator = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('pdf_slices'), revision: digest,
     spans: z.array(z.object({
-      element_id: digest, start: bytes, end: positive,
+      element_id: digest, start: offset, end: positive,
       locations: z.array(z.object({
         page: positive.nullable(), precision: z.enum(['span', 'element', 'page', 'document']),
         origin: z.enum(['TOPLEFT', 'BOTTOMLEFT']).nullable(), bbox: z.array(z.number()).length(4).nullable(),
@@ -61,7 +61,7 @@ const locator = z.discriminatedUnion('kind', [
     kind: z.literal('pdf_page'), value: positive, revision: id, source_link: id,
     element_id: id.optional(), element_range: range.optional(),
     source_spans: z.array(z.object({
-      native_block: bytes, start: bytes, end: positive, bbox: z.array(z.number()).length(4),
+      native_block: offset, start: offset, end: positive, bbox: z.array(z.number()).length(4),
     })).min(1),
   }),
   z.object({
@@ -78,20 +78,34 @@ const hit = z.object({
   })]),
   license: z.union([id, z.record(id, z.string().nullable())]), reuse: id,
 })
+const slice = z.object({ element_id: id, start: offset, end: positive }).refine(s => s.start < s.end)
+const attempt = z.object({
+  proposal: z.enum(['core', 'parent', 'neighbors', 'previous', 'next']),
+  reason: z.enum(['supplied', 'duplicate', 'overlap', 'expanded', 'reduced', 'over_budget',
+    'missing_parent', 'missing_neighbor', 'counter_unavailable']),
+  tokens_before: positive.nullable(), trial_tokens: positive.nullable(), added: z.array(slice),
+})
 const decision = z.object({
-  rank: positive, passage_id: id, decision: z.enum(['supplied', 'over_budget', 'duplicate']),
-  bytes_before: bytes, trial_bytes: bytes.nullable(), span: range.nullable(),
+  rank: positive, passage_id: id, spans: z.array(slice).min(1),
+  decision: z.enum(['supplied', 'over_budget', 'duplicate', 'overlap', 'counter_unavailable']),
+  evidence_id: digest.nullable(), duplicate_of: id.nullable(), attempts: z.array(attempt).min(1).max(5),
+})
+const evidence = z.object({
+  id: digest, document_id: id, revision: id, extraction_id: digest, text: id, locator,
+  spans: z.array(slice).min(1), match_ids: z.array(id).min(1), context_only: z.array(slice),
 })
 const config = z.object({
   bundle_alias: id, expected_bundle_id: digest.nullish(), query: id, document_ids: z.array(id).nullable(), mode,
   dense_backend: backend.nullable(), rerank: z.boolean(),
   component_depth: positive.max(100).nullable(), rrf_constant: positive.max(1000).nullable(),
-  k: positive.max(50), context_bytes: z.int().min(13).max(32768),
+  k: positive.max(50), context_tokens: z.int().min(10).max(32768),
+  expansion: z.enum(['flat', 'neighbors', 'parent']), mmr_lambda: z.number().min(0).max(1).nullable(),
 })
 const branch = z.array(z.object({
   passage_id: id, rank: positive, score: z.number(), contribution: z.number().positive().nullable(),
 })).max(100)
 const result = z.object({
+  mmr: z.array(id).nullable(),
   reranker: z.object({
     key: id, model: id, revision: id, snapshot_sha256: digest, activation: z.literal('identity'),
     device: id, batch_size: positive, max_wordpieces: positive, pool_size: positive.max(50),
@@ -107,15 +121,16 @@ const result = z.object({
   encoder: z.looseObject({ model: id, revision: id, snapshot_sha256: digest, max_wordpieces: positive }).nullable(),
   config, request_id: id, bundle_id: digest, dataset_id: id, results: z.array(hit).max(50),
   context: z.object({
-    count_rule: z.literal('utf8-bytes-v1'), cap_bytes: positive, used_bytes: positive,
-    serialized: id, supplied_ids: z.array(id), decisions: z.array(decision),
+    status: z.enum(['packed', 'counter_unavailable']), count_rule: z.literal('minilm-json-specials-v1'),
+    counter_revision: id, counter_sha256: digest, cap_tokens: positive, used_tokens: positive.nullable(),
+    serialized: id.nullable(), supplied_ids: z.array(id), decisions: z.array(decision), evidence: z.array(evidence),
   }),
   retrieval_ms: z.number().nonnegative(), packing_ms: z.number().nonnegative(),
 })
 export type Run = z.infer<typeof result>
 export type Hit = z.infer<typeof hit>
 
-function validSource(h: Hit, corpus: Bundle) {
+function validSource(h: Pick<Hit, 'document_id' | 'locator' | 'text'>, corpus: Bundle) {
   const loc = h.locator
   if (loc.kind === 'pdf_slices') {
     return /^u_[0-9a-f]{32}$/.test(corpus.bundle_alias) && corpus.dataset_id === corpus.bundle_alias &&
@@ -142,7 +157,7 @@ function validBranches(run: Run) {
     (!run.qdrant.collection.startsWith('nous_' + run.bundle_id + '_') ||
       run.qdrant.exact !== (c.dense_backend === 'qdrant-exact') || run.qdrant.exact !== (run.qdrant.ef === null)))) return false
   if (!!branches.dense !== (c.mode !== 'lexical') || !!branches.lexical !== (c.mode !== 'dense') ||
-      !!encoder !== !!branches.dense || (!encoder && run.query_truncated)) return false
+      !!encoder !== (!!branches.dense || c.mmr_lambda !== null) || (!encoder && run.query_truncated)) return false
   // Validate trace links. The ranker owns scoring, fusion and tie breaking.
   const pool = c.rerank ? Math.max(20, c.k) : c.k
   if (c.rerank !== !!run.reranker || c.rerank !== ('rerank' in run.timings_ms) ||
@@ -177,7 +192,8 @@ function matches(run: Run, request: Run['config'], corpus: Bundle) {
   if ((config.expected_bundle_id != null && config.expected_bundle_id !== corpus.bundle_id) || config.bundle_alias !== request.bundle_alias || config.bundle_alias !== corpus.bundle_alias ||
       run.bundle_id !== corpus.bundle_id ||
       run.dataset_id !== corpus.dataset_id || !corpus.modes.includes(config.mode)) return false
-  if (config.query !== request.query || config.k !== request.k || config.context_bytes !== request.context_bytes ||
+  if (config.query !== request.query || config.k !== request.k || config.context_tokens !== request.context_tokens ||
+      config.expansion !== request.expansion || config.mmr_lambda !== request.mmr_lambda ||
       JSON.stringify(config.document_ids) !== JSON.stringify(request.document_ids)) return false
   if (config.dense_backend && !corpus.dense_backends.includes(config.dense_backend)) return false
   if (config.mode !== request.mode || config.dense_backend !== request.dense_backend || config.rerank !== request.rerank ||
@@ -187,40 +203,53 @@ function matches(run: Run, request: Run['config'], corpus: Bundle) {
 
 function validContext(run: Run, corpus: Bundle) {
   const { config, context, results } = run
-  const encoder = new TextEncoder()
-  if (results.length > config.k || context.decisions.length !== results.length ||
-      context.cap_bytes !== config.context_bytes || context.used_bytes > context.cap_bytes ||
-      encoder.encode(context.serialized).length !== context.used_bytes) return false
-
-  // Replay the compact JSON envelope, including the trial sizes of omitted passages.
-  let used = '{"blocks":[]}'.length
-  const blocks: { id: string; span: [number, number]; text: string }[] = []
-  const seen = new Set<string>()
-  for (const [i, hit] of results.entries()) {
-    const step = context.decisions[i]
-    if (hit.rank !== i + 1 || step.rank !== hit.rank || step.passage_id !== hit.passage_id ||
-        hit.dataset_id !== run.dataset_id || (config.document_ids && !config.document_ids.includes(hit.document_id)) ||
-        !validSource(hit, corpus) || step.bytes_before !== used ||
-        (step.decision === 'duplicate') !== seen.has(hit.passage_id)) return false
-    if (step.decision === 'duplicate') {
-      if (step.span || step.trial_bytes !== null) return false
-      continue
-    }
-    seen.add(hit.passage_id)
-    // Server spans count Unicode code points. The byte budget counts the serialized UTF-8 text.
-    const span: [number, number] = [0, Array.from(hit.text).length]
-    const block = { id: hit.passage_id, span, text: hit.text }
-    const trial = used + encoder.encode(JSON.stringify(block)).length + (blocks.length ? 1 : 0)
-    if (step.trial_bytes !== trial) return false
-    if (trial <= context.cap_bytes) {
-      if (step.decision !== 'supplied' || step.span?.[0] !== 0 || step.span[1] !== span[1] ||
-          context.supplied_ids[blocks.length] !== hit.passage_id) return false
-      blocks.push(block)
-      used = trial
-    } else if (step.decision !== 'over_budget' || step.span) return false
+  const { decisions, evidence, supplied_ids, used_tokens, cap_tokens } = context
+  const order = run.mmr ?? results.map(h => h.passage_id)
+  const steps = new Map(decisions.map(d => [d.passage_id, d]))
+  if (results.length > config.k || decisions.length !== results.length || cap_tokens !== config.context_tokens ||
+      (config.mmr_lambda !== null) !== !!run.mmr || !!run.mmr !== ('mmr' in run.timings_ms) ||
+      order.length !== results.length || new Set(order).size !== results.length || order.some(k => !steps.has(k))) return false
+  for (const [i, h] of results.entries()) {
+    const d = decisions[i]
+    if (h.rank !== i + 1 || d.rank !== h.rank || d.passage_id !== h.passage_id ||
+        h.dataset_id !== run.dataset_id || (config.document_ids && !config.document_ids.includes(h.document_id)) ||
+        !validSource(h, corpus) || d.attempts[0].proposal !== 'core' || d.attempts[0].reason !== d.decision ||
+        (!!d.evidence_id !== ['supplied', 'overlap'].includes(d.decision)) ||
+        (d.decision === 'duplicate' ? !steps.has(d.duplicate_of ?? '') : d.duplicate_of !== null)) return false
   }
-  return used === context.used_bytes && blocks.length === context.supplied_ids.length &&
-    JSON.stringify({ blocks }) === context.serialized
+  if (context.status === 'counter_unavailable') {
+    return used_tokens === null && context.serialized === null && !supplied_ids.length && !evidence.length &&
+      decisions.every(d => d.decision === 'counter_unavailable')
+  }
+  const selected = order.filter(k => steps.get(k)!.evidence_id)
+  if (JSON.stringify(selected) !== JSON.stringify(supplied_ids) ||
+      new Set(evidence.map(e => e.id)).size !== evidence.length) return false
+  const linked = new Set(selected)
+  for (const e of evidence) {
+    if (!validSource(e, corpus)) return false
+    for (const key of e.match_ids) {
+      const d = steps.get(key)
+      if (!linked.delete(key) || d?.evidence_id !== e.id || results[d.rank - 1].document_id !== e.document_id ||
+          !d.spans.every(s => e.spans.some(t => t.element_id === s.element_id && t.start <= s.start && s.end <= t.end))) return false
+    }
+  }
+  // Verify the server's committed counts and links without reproducing tokenization or packing.
+  const cores = order.map(k => steps.get(k)!.attempts[0])
+  const expansions = selected.flatMap(k => steps.get(k)!.attempts.slice(1))
+  let used = 10
+  for (const a of [...cores, ...expansions]) {
+    if (a.tokens_before !== used) return false
+    if (a.reason === 'over_budget') {
+      if (a.trial_tokens === null || a.trial_tokens <= cap_tokens) return false
+    } else if (['duplicate', 'missing_parent', 'missing_neighbor'].includes(a.reason)) {
+      if (a.trial_tokens !== null) return false
+    } else {
+      if (a.trial_tokens === null || a.trial_tokens > cap_tokens) return false
+      used = a.trial_tokens
+    }
+  }
+  const blocks = evidence.map(({ id, text }) => ({ id, text }))
+  return !linked.size && used === used_tokens && JSON.stringify({ blocks }) === context.serialized
 }
 
 export async function search(corpus: Bundle, request: Run['config'], signal: AbortSignal) {

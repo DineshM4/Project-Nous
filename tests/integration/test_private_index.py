@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import collections, dense, indexing, qdrant_index, retrieval
+from backend import collections, context, dense, indexing, qdrant_index, retrieval
 from eval.qdrant_benchmark import fidelity
 from ingestion.ingest_papers import import_pdf
 from ingestion.library import catalog
@@ -32,6 +32,16 @@ def test_private_round_trip(tmp_path):
             for mode in retrieval.MODES:
                 result = retrieval.search(index, "retrieval timing", mode=mode, document_ids=[doc])
                 assert result["results"] and not result["query_truncated"]
+            packed = context.search_with_context(index, "retrieval timing", mode="hybrid",
+                                                 expansion="parent", mmr_lambda=.7)["context"]
+            assert packed.evidence and packed.counter_revision == dense.MINILM["revision"]
+            for block in packed.evidence:
+                assert block.document_id == doc and block.locator.revision == meta["source"]["members"][doc]
+                parts = []
+                for span in block.spans:
+                    raw, = index.db.execute("SELECT text FROM elements WHERE element_id=?", (span.element_id,)).fetchone()
+                    parts.append(raw[span.start:span.end])
+                assert block.text == "\n".join(parts)
             if os.getenv("NOUS_QDRANT_TEST") == "1":
                 name = qdrant_index.collection(meta)
                 assert not qdrant_index.client().collection_exists(name)

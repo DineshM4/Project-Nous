@@ -135,10 +135,31 @@ def _fetch_passages(db: sqlite3.Connection, hits: list[tuple[str, float]], datas
     return results
 
 
+def mmr_order(rows, vector, hits, weight):
+    """Greedy selection on final hits only. Ties retain the original rank."""
+    keys = [h["passage_id"] for h in hits]
+    if not keys:
+        return []
+    matrix = rows.vectors[[rows.positions[k] for k in keys]]
+    relevance = matrix @ vector[0]
+    similarity = matrix @ matrix.T
+    remaining = list(range(len(keys)))
+    selected = []
+    while remaining:
+        def gain(i):
+            penalty = max((float(similarity[i, j]) for j in selected), default=0.)
+            return weight * float(relevance[i]) - (1 - weight) * penalty
+
+        best = max(remaining, key=gain)
+        selected.append(best)
+        remaining.remove(best)
+    return [keys[i] for i in selected]
+
+
 def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
            document_ids: list[str] | tuple[str, ...] | None = None, mode: str = "lexical",
            component_depth: int | None = None, rrf_constant: int | None = None,
-           dense_backend: str | None = None, rerank: bool = False) -> dict:
+           dense_backend: str | None = None, rerank: bool = False, mmr_lambda: float | None = None) -> dict:
     """Rank a v3 snapshot once and hydrate one ordered pool before the final cutoff."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= MAX_QUERY_LENGTH:
         raise ValueError(f"query must contain 1 to {MAX_QUERY_LENGTH} characters")
@@ -146,6 +167,9 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
         raise ValueError(f"top_k must be an integer between 1 and {MAX_TOP_K}")
     if type(rerank) is not bool:
         raise ValueError("rerank must be a boolean")
+    if mmr_lambda is not None and (index.dense is None or type(mmr_lambda) not in (int, float)
+                                   or not 0 <= mmr_lambda <= 1):
+        raise ValueError("MMR requires compatible vectors and a weight between 0 and 1")
     pool = max(top_k, 20) if rerank else top_k
     if mode not in MODES or (mode != "lexical" and index.dense is None):
         raise ValueError("mode unavailable for this index")
@@ -173,12 +197,13 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
         start = perf_counter()
         branches["lexical"] = lexical_hits(index.db, query, depth, document_ids)
         timings["lexical"] = (perf_counter() - start) * 1000
-    if mode != "lexical":
+    if mode != "lexical" or mmr_lambda is not None:
         start = perf_counter()
         vector, count = dense.encode([query], query=True, contract=index.manifest["dense"]["encoder"])
         if count:
             raise dense.InputTooLong("Query exceeds the encoder token limit")
         timings["encoding"] = (perf_counter() - start) * 1000
+    if mode != "lexical":
         start = perf_counter()
         branches["dense"], qdrant_trace = _dense_hits(index, vector, depth, document_ids, dense_backend)
         timings["dense"] = (perf_counter() - start) * 1000
@@ -205,10 +230,16 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
         start = perf_counter()
         results, rerank_trace = reranker.reorder(query, results, pool)
         timings["rerank"] = (perf_counter() - start) * 1000
+    mmr = None
+    if mmr_lambda is not None:
+        start = perf_counter()
+        mmr = mmr_order(index.dense, vector, results[:top_k], mmr_lambda)
+        timings["mmr"] = (perf_counter() - start) * 1000
     return {"bundle_id": index.manifest["bundle_id"], "dataset_id": dataset_id,
+            "mmr": mmr, "mmr_lambda": mmr_lambda,
             "component_depth": component_depth, "rrf_constant": rrf_constant,
             "dense_backend": dense_backend, "qdrant": qdrant_trace,
-            "encoder": index.manifest["dense"]["encoder"] if mode != "lexical" else None,
+            "encoder": index.manifest["dense"]["encoder"] if "encoding" in timings else None,
             "branches": trace, "timings_ms": timings, "query_truncated": truncated,
             "query": query, "mode": mode, "top_k": top_k, "document_ids": document_ids,
             "reranker": rerank_trace, "results": results[:top_k]}

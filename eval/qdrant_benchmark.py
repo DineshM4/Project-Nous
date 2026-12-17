@@ -170,7 +170,7 @@ def compare(index, config, experiment, out):
     modes = {"numpy": None, "exact": None, **{f"ef{ef}": ef for ef in breadths}}
     workload = config.model_dump(mode="json")
     summary = {**run_identity("eval/qdrant_benchmark.py", "backend/qdrant_index.py", "backend/app.py", "backend/search.py",
-                              "backend/context.py", "backend/collections.py", "backend/chunking.py",
+                              "backend/context.py", "backend/evidence.py", "backend/collections.py", "backend/chunking.py",
                               "ingestion/ingest_papers.py", "ingestion/normalize.py"),
                "experiment": experiment, "workload": workload, "workload_sha256": digest(workload),
                "mode": "dense", "live_ef": db.SEARCH_EF, "warmups_per_variant": 10,
@@ -230,6 +230,7 @@ def compare(index, config, experiment, out):
             if (data["bundle_id"] != index.manifest["bundle_id"] or data["config"]["bundle_alias"] != "scifact"
                     or data["config"]["dense_backend"] != key or data["qdrant"] != service
                     or data["config"]["mode"] != "dense" or data["config"]["document_ids"] is not None
+                    or data["context"]["status"] != "packed"
                     or len(data["results"]) != k or data["config"]["query"] != queries[qid]):
                 raise ValueError("unexpected live result")
             hits = [(h["passage_id"], h["score"]) for h in data["results"]]

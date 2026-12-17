@@ -67,7 +67,7 @@ def test_arbitrary_lexical_search_and_stale_output(tmp_path):
                 search(index, **options)
 
 
-def test_search_cli_returns_versioned_hits(lexical_bundle, monkeypatch, capsys):
+def test_search_cli_returns_versioned_hits(toy_counter, lexical_bundle, monkeypatch, capsys):
     import json
     import socket
 
@@ -77,7 +77,7 @@ def test_search_cli_returns_versioned_hits(lexical_bundle, monkeypatch, capsys):
     monkeypatch.setattr(socket.socket, "connect", unexpected_connection)
     meta = json.loads((lexical_bundle / "bundle.json").read_bytes())
     cli.main(["search", "--bundle", str(lexical_bundle), "--query", "inference time",
-              "--document-id", "synthetic-alpha-v1", "--context-bytes", "13"])
+              "--document-id", "synthetic-alpha-v1", "--context-tokens", "13"])
     report = json.loads(capsys.readouterr().out)
     assert report["bundle_id"] == meta["bundle_id"]
     assert report["request_id"] and {"generation", "citation_validation"}.isdisjoint(report)
@@ -495,7 +495,7 @@ def test_search_stage_trace_isolated_from_packing(vector_index, monkeypatch, mod
     timed(context, "pack_ranked", 32)
     _, output, calls = vector_index
     with indexing.open_index(output) as index:
-        result = context.search_with_context(index, "pebble", mode=mode, context_bytes=13)
+        result = context.search_with_context(index, "pebble", mode=mode, context_tokens=13)
     assert result["timings_ms"] == pytest.approx(stages)
     assert result["retrieval_ms"] == pytest.approx(sum(stages.values()))
     assert result["packing_ms"] == pytest.approx(32)
@@ -527,7 +527,7 @@ def test_split_record_hydrates_child_range_and_original_fields(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["dense", "hybrid"])
-def test_rerank_after_filtered_retrieval_and_before_packing(vector_index, monkeypatch, mode):
+def test_rerank_after_filtered_retrieval_and_before_packing(toy_counter, vector_index, monkeypatch, mode):
     from unittest.mock import Mock
 
     from backend import indexing, reranker
@@ -543,7 +543,7 @@ def test_rerank_after_filtered_retrieval_and_before_packing(vector_index, monkey
         with pytest.raises(ValueError, match="boolean"):
             retrieval.search(index, "pebble", mode=mode, rerank=1)
         run = search_with_context(index, "pebble", mode=mode, document_ids=["a", "b"], top_k=1,
-                                  rerank=True, context_bytes=3200)
+                                  rerank=True, context_tokens=3200)
     assert calls == [(True, ["pebble"])]
     score.assert_called_once_with("pebble", ["pebble\nalpha", "pebble\nbeta"])
     assert run["context"].supplied_ids == ["b"]
@@ -551,3 +551,16 @@ def test_rerank_after_filtered_retrieval_and_before_packing(vector_index, monkey
     assert run["reranker"]["movements"][0]["retrieval_score"] == pytest.approx(2 / 62 if mode == "hybrid" else .6)
     assert all([h["passage_id"] for h in branch] == ["a", "b"] for branch in run["branches"].values())
     assert sum(run["timings_ms"].values()) <= run["retrieval_ms"]
+
+
+def test_mmr_reuses_one_encoding_and_only_reorders_final_candidates(toy_counter, vector_index):
+    from backend import indexing, context
+
+    _, path, calls = vector_index
+    with indexing.open_index(path) as index:
+        original = context.search_with_context(index, "pebble", top_k=3, mode="hybrid")
+        calls.clear()
+        run = context.search_with_context(index, "pebble", top_k=3, mode="hybrid", mmr_lambda=1.)
+        assert run["results"] == original["results"] and run["branches"] == original["branches"]
+        assert run["context"].supplied_ids == run["mmr"] == ["c", "a", "b"]
+        assert calls == [(True, ["pebble"])] and run["timings_ms"]["mmr"] >= 0

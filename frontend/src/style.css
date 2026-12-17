@@ -79,6 +79,9 @@ select:disabled { opacity: 1; background: #f4f5ef; }
 .lab summary { width: fit-content; }
 .lab details { font-size: 14px; line-height: 1.55; }
 .run-details, .dropped { margin-bottom: 12px; }
+.evidence { background: #ebefe6; border-radius: 8px; padding: 2px 14px; margin-bottom: 14px; }
+.evidence article { padding: 14px 0; border-top: 1px solid var(--line); }
+.evidence blockquote { white-space: pre-wrap; margin: 10px 0; padding-left: 12px; border-left: 3px solid var(--green); }
 .run-details p, .previous li { margin-block: 6px; }
 .save-run { display: block; color: var(--green); text-decoration: underline; }
 .previous, .dropped { margin-top: 12px; background: #ebefe6; padding: 0 14px; border-radius: 8px; }

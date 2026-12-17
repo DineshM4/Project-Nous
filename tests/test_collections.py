@@ -36,7 +36,7 @@ def _inspection(member, *texts):
 
 
 @pytest.fixture
-def private(tmp_path, monkeypatch):
+def private(tmp_path, monkeypatch, toy_counter):
     root = tmp_path / "library"
     with catalog(root) as lib:
         key = lib.create("Reading", model="lexical", preset="fixed")["id"]
@@ -428,3 +428,18 @@ def test_private_filtered_hybrid_cli_and_api_preserve_ordered_sources(private, m
         assert trace["results"] == run["results"] and trace["branches"] == run["branches"]
         assert set(trace["timings_ms"]) == {"lexical", "encoding", "dense", "fusion", "fetch"}
         assert 0 <= sum(trace["timings_ms"].values()) <= trace["retrieval_ms"]
+
+
+def test_private_parent_reconstructs_verified_ranges(private, toy_counter):
+    root, key, doc = private
+    with catalog(root) as lib:
+        collections.build(lib, key, model="lexical")
+    with TestClient(create_app({}, library_root=root)) as api:
+        body = {**query(key, k=1, expansion="parent"), "query": "timing"}
+        result = api.post("/search", json=body).json()
+        item, = result["context"]["evidence"]
+        assert item["document_id"] == doc and item["text"] == "retrieval " * 230 + "timing"
+        assert item["locator"]["kind"] == "pdf_slices"
+        assert item["context_only"] and item["text"].endswith(result["results"][0]["text"])
+        assert item["match_ids"] == [result["results"][0]["passage_id"]]
+        assert result["context"]["decisions"][0]["attempts"][1]["reason"] == "expanded"

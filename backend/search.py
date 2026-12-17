@@ -11,19 +11,22 @@ from collections import Counter
 from threading import Lock
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
+from urllib.parse import unquote
 from time import perf_counter
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import Field, StringConstraints
 
-from ingestion import ingest_papers, scifact, library as catalog_db
+from ingestion import docling_parser, ingest_papers, scifact, library as catalog_db
 from ingestion.contracts import ROOT, Contract, Digest, PaperLocation, PrivateLocation, RecordLocation, Text
 
-from . import collections, dense, qdrant_index, reranker, retrieval
+from . import answers, collections, dense, qdrant_index, reranker, retrieval, snapshot
 from .context import (DEFAULT_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS, Expansion,
                       SearchContext, search_with_context)
 from .indexing import SearchIndex, open_index, read_database
@@ -43,6 +46,7 @@ class HealthQuery(Contract):
 
 
 class SearchRequest(Contract):
+    generate: bool = Field(default=False, strict=True)
     bundle_alias: BundleAlias
     expected_bundle_id: Digest | None = None
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=retrieval.MAX_QUERY_LENGTH)]
@@ -110,6 +114,7 @@ class RerankTrace(Contract):
 
 
 class SearchResult(Contract):
+    answer: answers.Answer | None
     mmr: list[str] | None
     reranker: RerankTrace | None
     qdrant: QdrantTrace | None
@@ -161,6 +166,8 @@ def error(request, code, status, message):
 
 
 async def invalid_search(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/collections"):
+        return error(request, "invalid_request", 422, "Check the collection name, settings and identifiers.")
     fields = {item["loc"][:2] for item in exc.errors()}
     if fields.intersection({("body", "mode"), ("body", "dense_backend"), ("body", "backend")}):
         return error(request, "unsupported_backend", 422, "Choose an available mode and backend.")
@@ -217,13 +224,36 @@ def register(directory, dataset=None, expect_dense=None, *, library=None, key=No
         return entry
 
 
+Model = Literal["minilm", "bge-m3", "lexical"]
+Preset = Literal["fixed", "sliding", "structure", "semantic"]
+
+
+class CreateRequest(Contract):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    model: Model = "minilm"
+    preset: Preset = "structure"
+
+
+class ArxivRequest(Contract):
+    arxiv: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+
+
 class BuildRequest(Contract):
-    model: Literal["minilm", "bge-m3", "lexical"] | None = None
-    preset: Literal["fixed", "sliding", "structure", "semantic"] | None = None
+    model: Model | None = None
+    preset: Preset | None = None
+    project: bool = Field(default=False, strict=True)
 
 
 class ProjectRequest(Contract):
     repair: bool = Field(default=False, strict=True)
+
+
+def pdf_response(data):
+    # Never reopen the path after verification, even if membership changes while streaming.
+    return StreamingResponse((data[i:i + 65536] for i in range(0, len(data), 65536)),
+                             media_type="application/pdf", headers={"Cache-Control": "no-store",
+                             "Content-Length": str(len(data)), "X-Content-Type-Options": "nosniff",
+                             "Content-Security-Policy": "sandbox"})
 
 
 def search_router(bundles=None, library_root=None):
@@ -269,47 +299,131 @@ def search_router(bundles=None, library_root=None):
 
     api = APIRouter(lifespan=lifespan)
 
-    def mutate(request, key, action, options=None):
-        if request.url.hostname not in ("localhost", "127.0.0.1", "::1", "testserver") or (
-                request.headers.get("origin") not in (None, str(request.base_url).rstrip("/"))):
-            return error(request, "forbidden", 403, "Use the local application origin.")
-        if library is None:
-            return error(request, "not_found", 404, "Private collection unavailable.")
+    def summary(state, *, details=False):
+        key = state["id"]
+        alias = "u_" + key
+        entry = verified.get(alias)
+        if state["status"] == "ready" and (not entry or not entry.ready()):
+            state = dict(state, status="failed", active_digest=None, last_error="Build changed. Rebuild to verify.")
+            entry = None
+        result = dict(state, read_only=False, bundle_alias=alias, modes=entry.modes if entry else [],
+                      dense_backends=backends(entry) if entry else [],
+                      passage_count=entry.manifest["passage_count"] if entry else 0)
+        if details:
+            members = library.members(key)
+            if entry:
+                with read_database(entry.directory) as db:
+                    headers = {doc: json.loads(info) for doc, info in db.execute(
+                        "SELECT document_id,inspection FROM documents")}
+                for member in members:
+                    header = headers[member["document_id"]]
+                    member.update(title=header["title"], warnings=header["warnings"])
+            result.update(members=members, member_count=len(members))
+        return result
+
+    def benchmark(key):
+        entry = verified.get(key)
+        ready = entry and entry.ready()
+        return dict(id=key, bundle_alias=key, read_only=True, name=key, status="ready" if ready else "unavailable",
+                    preset="native", model=entry.manifest.get("dense", {}).get("encoder", {}).get("key", "lexical")
+                    if ready else None, member_count=entry.manifest["document_count"] if ready else 0,
+                    passage_count=entry.manifest["passage_count"] if ready else 0,
+                    active_digest=entry.manifest["bundle_id"] if ready else None,
+                    modes=entry.modes if ready else [], dense_backends=backends(entry) if ready else [],
+                    members=entry.papers if ready else [])
+
+    def inspect_member(request, state, document):
+        key = state["id"]
+        if state["status"] != "ready":
+            inspection = docling_parser.inspect_document(library, key, document)
+            return dict(inspection=inspection, bundle_id=None, children=[])
+        entry = verified.get("u_" + key)
+        if not entry or not entry.ready():
+            return error(request, "stale_bundle", 409, "Rebuild before inspecting this document.")
+        with read_database(entry.directory) as db:
+            inspection = snapshot.inspection(db, document)
+            rows = db.execute("""SELECT c.passage_id,c.ordinal,c.parent_id,s.element_id,s.start,s.end
+                FROM chunks c JOIN chunk_spans s USING(passage_id) WHERE c.document_id=?
+                ORDER BY c.ordinal,s.position""", (document,))
+            children = {}
+            for pid, ordinal, parent, eid, start, end in rows:
+                child = children.setdefault(pid, dict(passage_id=pid, ordinal=ordinal, parent_id=parent, spans=[]))
+                child["spans"].append(dict(element_id=eid, start=start, end=end))
+            return dict(inspection=inspection, bundle_id=state["active_digest"], children=list(children.values()))
+
+    def manage(request, key, action, options=None):
         if not writer.acquire(blocking=False):
             return error(request, "busy", 409, "Another library operation is in progress.")
         alias = "u_" + key
         try:
+            if action == "list":
+                return ([summary(row) for row in library.collections()] if library else []) + [
+                    benchmark(name) for name in paths]
+            if action == "detail" and key in paths:
+                return benchmark(key)
+            if library is None or key in paths:
+                return error(request, "not_found", 404, "Private collection unavailable.")
+            if action == "create":
+                if not options.name.isprintable():
+                    return error(request, "invalid_request", 422, "Use a printable collection name.")
+                return summary(library.create(**options.model_dump()), details=True)
             try:
                 state = library.collection(key)
-                if action == "remove" and options is not None:
+                if action in ("inspect", "source", "remove") and options is not None:
                     library.member(key, options)
             except ValueError:
                 return error(request, "not_found", 404, "Unknown private resource.")
+            if action == "detail":
+                return summary(state, details=True)
+            if action == "source":
+                return pdf_response(library.read_original(key, options))
+            if action == "inspect":
+                return inspect_member(request, state, options)
             if action == "build" and state["status"] == "empty":
                 return error(request, "invalid_request", 422, "Import a document before building.")
+            if (action == "project" and (state["status"] != "ready" or state["model"] == "lexical")
+                    or action == "build" and options.project and (options.model or state["model"]) == "lexical"):
+                return error(request, "invalid_request", 422, "Projection requires a dense build.")
             with guard:
                 if readers[alias]:
                     return error(request, "busy", 409, "Collection is in use.")
-                verified.pop(alias, None)
+                old = verified.pop(alias, None)
+            if action == "import":
+                try:
+                    if isinstance(options, ArxivRequest):
+                        result = ingest_papers.import_arxiv(library, key, options.arxiv)
+                    else:
+                        result = ingest_papers.import_pdf(library, key, *options)
+                finally:
+                    if old and library.collection(key) == state:
+                        with guard:
+                            verified[alias] = old
+                return dict(result, cleanup_pending=collections.retire(library))
             if action == "remove":
                 library.remove(key, options)
                 return {"removed": options or key, "cleanup_pending": collections.retire(library)}
             if action == "build":
-                collections.build(library, key, **options.model_dump())
-            else:
+                collections.build(library, key, model=options.model, preset=options.preset)
+            if action == "project" or options.project:
                 try:
-                    collections.project(library, key, repair=options.repair)
+                    collections.project(library, key, repair=action == "project" and options.repair)
                 except (qdrant_index.Unavailable, *failures):
+                    activate(key)
+                    collections.retire(library)
                     return error(request, "service_unavailable", 503, "Projection failed. Check Qdrant and retry.")
-                finally:
-                    if state["status"] == "ready":
-                        activate(key)
-            if action == "build":
-                activate(key)
-            return {"bundle_alias": alias, "bundle_id": verified[alias].manifest["bundle_id"],
-                    "cleanup_pending": collections.retire(library)}
+            activate(key)
+            return dict(summary(library.collection(key), details=True), bundle_id=verified[alias].manifest["bundle_id"],
+                        cleanup_pending=collections.retire(library))
+        except ingest_papers.AcquisitionError as exc:
+            if "exceeds size" in str(exc) or "excessive declared" in str(exc):
+                return error(request, "too_large", 413, "Document exceeds size limit.")
+            return error(request, "invalid_document", 422, "Check the PDF or arXiv link and retry.")
         except failures:
-            if action == "build":
+            if action == "source":
+                return error(request, "not_found", 404, "Source unavailable.")
+            if action in ("build", "project"):
+                with guard:
+                    verified.pop(alias, None)
                 collections.fail(library, key)
             if action == "remove":
                 return error(request, "service_unavailable", 503, "Check membership and retry pending library cleanup.")
@@ -319,35 +433,68 @@ def search_router(bundles=None, library_root=None):
 
     @api.post("/collections/{key}/build")
     def build(key: str, config: BuildRequest, request: Request):
-        return mutate(request, key, "build", config)
+        return manage(request, key, "build", config)
 
     @api.post("/collections/{key}/projection")
     def project(key: str, config: ProjectRequest, request: Request):
-        return mutate(request, key, "project", config)
+        return manage(request, key, "project", config)
 
     @api.delete("/collections/{key}/documents/{document}")
     def remove_member(key: str, document: str, request: Request):
-        return mutate(request, key, "remove", document)
+        return manage(request, key, "remove", document)
 
     @api.delete("/collections/{key}")
     def remove_collection(key: str, request: Request):
-        return mutate(request, key, "remove")
+        return manage(request, key, "remove")
 
     @api.get("/collections/{key}/documents/{document}/source", response_class=Response)
     def original(key: str, document: str, request: Request):
-        if library is None or "u_" + key not in verified:
-            return error(request, "not_found", 404, "Source unavailable.")
-        if not writer.acquire(blocking=False):
-            return error(request, "busy", 409, "Library is busy.")
-        try:
-            library.member(key, document)
-            data = library.read_original(key, document)
-            return Response(data, media_type="application/pdf", headers={"Cache-Control": "no-store",
-                            "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
-        except (OSError, ValueError):
-            return error(request, "not_found", 404, "Source unavailable.")
-        finally:
-            writer.release()
+        return manage(request, key, "source", document)
+
+    @api.get("/collections")
+    def list_collections(request: Request):
+        return manage(request, "", "list")
+
+    @api.post("/collections", status_code=201)
+    def create(config: CreateRequest, request: Request):
+        return manage(request, "", "create", config)
+
+    @api.get("/collections/{key}")
+    def detail(key: str, request: Request):
+        return manage(request, key, "detail")
+
+    @api.get("/collections/{key}/documents/{document}")
+    def inspect(key: str, document: str, request: Request):
+        return manage(request, key, "inspect", document)
+
+    @api.post("/collections/{key}/documents", openapi_extra={"requestBody": {"required": True, "content": {
+        "application/pdf": {"schema": {"type": "string", "format": "binary"}},
+        "application/json": {"schema": ArxivRequest.model_json_schema()},
+    }}})
+    async def add_document(key: str, request: Request):
+        media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if media not in ("application/pdf", "application/json"):
+            return error(request, "invalid_type", 415, "Send a PDF or an arXiv link.")
+        limit = ingest_papers.MAX_PDF_BYTES if media == "application/pdf" else 2048
+        declared = request.headers.get("content-length")
+        if declared and (not declared.isdecimal() or len(declared) > 12 or int(declared) > limit):
+            return error(request, "too_large", 413, "Document exceeds size limit.")
+        with SpooledTemporaryFile(max_size=1024 * 1024) as body:
+            async for chunk in request.stream():
+                if body.tell() + len(chunk) > limit:
+                    return error(request, "too_large", 413, "Document exceeds size limit.")
+                body.write(chunk)
+            if not body.tell() or declared and body.tell() != int(declared):
+                return error(request, "invalid_document", 422, "Empty or incomplete document.")
+            body.seek(0)
+            if media == "application/json":
+                try:
+                    options = ArxivRequest.model_validate_json(body.read())
+                except ValueError:
+                    return error(request, "invalid_request", 422, "Provide one HTTPS arXiv link.")
+            else:
+                options = (unquote(request.headers.get("x-filename", "paper.pdf")), body)
+            return await run_in_threadpool(manage, request, key, "import", options)
 
     def backends(entry):
         if "dense" not in entry.modes:
@@ -438,7 +585,8 @@ def search_router(bundles=None, library_root=None):
         except ValueError:
             return error(request, "invalid_request", 422, "Check document IDs, component depth and RRF settings.")
         settings = {name: ranked[name] for name in ("document_ids", "dense_backend", "component_depth", "rrf_constant")}
-        return SearchResult(mmr=ranked["mmr"], qdrant=ranked["qdrant"], reranker=ranked["reranker"],
+        answer = answers.generate(config.query, ranked["context"]) if config.generate else None
+        return SearchResult(answer=answer, mmr=ranked["mmr"], qdrant=ranked["qdrant"], reranker=ranked["reranker"],
                             branches=ranked["branches"], timings_ms=ranked["timings_ms"],
                             encoder=ranked["encoder"], query_truncated=ranked["query_truncated"],
                             request_id=request.state.request_id, bundle_id=ranked["bundle_id"],
@@ -452,7 +600,14 @@ def search_router(bundles=None, library_root=None):
 async def identify(request: Request, call_next):
     request.state.request_id = uuid4().hex
     start = perf_counter()
-    response = await call_next(request)
+    if request.url.hostname not in ("localhost", "127.0.0.1", "::1", "testserver") or (
+            request.method not in ("GET", "HEAD") and request.headers.get("origin") not in (
+                None, str(request.base_url).rstrip("/"))):
+        response = error(request, "forbidden", 403, "Use the local application origin.")
+    else:
+        response = await call_next(request)
+    if request.url.path.startswith(("/collections", "/search")):
+        response.headers["Cache-Control"] = "no-store"
     response.headers["X-Request-ID"] = request.state.request_id
     if request.url.path == "/search":
         logging.getLogger(__name__).info("search request_id=%s status=%d elapsed_ms=%.2f",

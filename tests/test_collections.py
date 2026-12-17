@@ -443,3 +443,77 @@ def test_private_parent_reconstructs_verified_ranges(private, toy_counter):
         assert item["context_only"] and item["text"].endswith(result["results"][0]["text"])
         assert item["match_ids"] == [result["results"][0]["passage_id"]]
         assert result["context"]["decisions"][0]["attempts"][1]["reason"] == "expanded"
+
+
+def test_browser_intake_and_inspection(private, lexical_bundle):
+    root, key, doc = private
+    pdf = Path("tests/fixtures/corpus/synthetic.pdf").read_bytes()
+    headers = {"Content-Type": "application/pdf", "X-Filename": "My%20paper.pdf"}
+    with TestClient(create_app({"fixture": lexical_bundle}, library_root=root)) as api:
+        cards = api.get("/collections").json()
+        assert [card["read_only"] for card in cards] == [False, True]
+        assert api.get("/collections/fixture").json()["member_count"] == 3
+        for target in ("fixture", "papers", "scifact", "u_" + key):
+            path = "/collections/" + target
+            assert api.delete(path).status_code == 404
+            assert api.post(path + "/build", json={}).status_code == 404
+            assert api.post(path + "/documents", content=pdf, headers=headers).status_code == 404
+        assert api.post("/collections", json={"name": " "}).status_code == 422
+        assert api.post("/collections", json={"name": "A"}, headers={"host": "bad.example"}).status_code == 403
+        card = api.post("/collections", json=dict(name=" B ", model="lexical")).json()
+        assert card["name"] == "B" and card["status"] == "empty"
+        path = "/collections/" + card["id"]
+        upload = path + "/documents"
+        assert api.get(upload + "/" + doc + "/source").status_code == 404
+        member = api.post(upload, content=pdf, headers=headers).json()
+        assert not member["duplicate"] and member["member"]["reference"] == "My paper.pdf"
+        assert api.get(path).json()["status"] == "dirty"
+        detail = upload + "/" + doc
+        assert api.get(detail + "/source").content == pdf
+        assert api.get(detail).json()["children"] == []
+        built = api.post(path + "/build", json={}).json()
+        assert built["member_count"] == 1 and built["passage_count"] and built["modes"] == ["lexical"]
+        assert api.post(upload, content=pdf, headers=headers).json()["duplicate"]
+        assert api.post(upload, content=b"fake", headers=headers).status_code == 422
+        assert api.get(path).json()["active_digest"] == built["bundle_id"]
+        inspected = api.get(detail).json()
+        hit = api.post("/search", json=query(card["id"])).json()["results"][0]
+        assert inspected["bundle_id"] == built["bundle_id"]
+        assert inspected["children"][0]["passage_id"] == hit["passage_id"]
+        assert inspected["children"][0]["spans"][0]["element_id"] == inspected["inspection"]["elements"][0]["element_id"]
+        second = Path("tests/fixtures/search/synthetic-alpha-v1.pdf").read_bytes()
+        assert not api.post(upload, content=second, headers=headers).json()["duplicate"]
+        assert api.get(path).json()["status"] == "dirty"
+        assert api.post("/search", json=query(card["id"], expected_bundle_id=built["bundle_id"])).status_code == 409
+        assert api.delete(path).is_success
+        assert api.get(detail + "/source").status_code == 404
+        assert api.get("/search/catalog").json()[0]["bundle_alias"] == "fixture"
+
+
+def test_empty_library_stream_limits_and_arxiv(tmp_path, monkeypatch):
+    from ingestion import ingest_papers
+
+    with TestClient(create_app({}, library_root=tmp_path)) as api:
+        assert api.get("/collections").json() == []
+        assert api.get("/search/healthz").status_code == 503
+        key = api.post("/collections", json={"name": "New"}).json()["id"]
+        path = "/collections/" + key + "/documents"
+        headers = {"Content-Type": "application/pdf"}
+        with monkeypatch.context() as patch:
+            patch.setattr(ingest_papers, "MAX_PDF_BYTES", 6)
+            for body in (b"x" * 7, iter([b"x" * 5, b"xx"])):
+                assert api.post(path, content=body, headers=headers).status_code == 413
+        assert api.post(path, content=b"html").status_code == 415
+        assert api.post(path, content=b"pdf", headers={**headers, "X-Filename": "..%2Fx"}).status_code == 422
+        bad = api.post(path, json={"arxiv": "https://localhost/secret"})
+        assert bad.status_code == 422 and "secret" not in bad.text
+        assert bad.json()["error"]["request_id"] == bad.headers["X-Request-ID"]
+        assert api.post(path, json={"arxiv": "a", "url": "b"}).status_code == 422
+        import httpx
+        original = ingest_papers.import_arxiv
+        pdf = Path("tests/fixtures/corpus/synthetic.pdf").read_bytes()
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, content=pdf, headers=headers))
+        monkeypatch.setattr(ingest_papers, "import_arxiv", lambda *a: original(*a, transport=transport))
+        imported = api.post(path, json={"arxiv": "https://arxiv.org/abs/2401.01234v1"}).json()
+        assert imported["member"]["resolved_url"] == "https://arxiv.org/pdf/2401.01234v1"
+        assert not list((tmp_path / ".staging").iterdir())

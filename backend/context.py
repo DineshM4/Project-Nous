@@ -58,6 +58,7 @@ class Evidence(Contract):
     locator: PrivateLocation | PaperLocation | RecordLocation
     match_ids: list[str]
     context_only: list[Slice]
+    section_paths: list[list[str]]
 
 
 class SearchContext(Contract):
@@ -184,6 +185,7 @@ def pack_ranked(sources, hits, cap, expansion="flat", order=None):
             cores.extend(decisions[key].spans)
         evidence.append(Evidence(**item, document_id=doc, revision=revision, extraction_id=extraction,
                                  spans=block.spans, locator=sources.locator(block.spans), match_ids=matches,
+                                 section_paths=sources.section_paths(block.spans),
                                  context_only=list(difference(block.spans, cores))))
     trace.sort(key=lambda d: d.rank)
     return SearchContext(status="packed", cap_tokens=cap, used_tokens=used, serialized=envelope,

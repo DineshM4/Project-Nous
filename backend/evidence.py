@@ -85,6 +85,23 @@ class Sources:
                       [(s.element_id, s.start, s.end) for s in spans], digest(text)])
         return {"id": key, "text": text}
 
+    def section_paths(self, spans):
+        """Resolve private headings without copying them into the model input."""
+        headings = dict.fromkeys(self.elements[s.element_id].section for s in spans
+                                 if self.elements[s.element_id].pages is not None)
+        paths = []
+        for section in headings:
+            path = []
+            while section:
+                section, heading = self.db.execute("""
+                    SELECT s.parent_id,e.text FROM sections s LEFT JOIN elements e ON e.element_id=s.heading_id
+                    WHERE s.section_id=?""", (section,)).fetchone()
+                if heading:
+                    path.append(heading)
+            if path:
+                paths.append(path[::-1])
+        return paths
+
     def locator(self, spans):
         doc = self.document(spans)
         revision, _ = self.identities[doc]

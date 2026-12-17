@@ -125,3 +125,35 @@ small { display: block; margin-block: 5px; }
   .example-heading svg { display: none; }
   .source { display: inline-block; float: none; }
 }
+
+nav, .actions { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+nav button, .actions button, .actions a { color: var(--green); font-size: 15px; padding: 10px 0; }
+nav button { border-bottom: 2px solid transparent; }
+nav [aria-current] { font-weight: 600; border-color: var(--green); }
+button:disabled { opacity: .65; cursor: default; }
+.shelf { margin: 0; padding: 0; min-inline-size: 0; border: 0; }
+.shelf .library { grid-template-columns: minmax(0,1fr); gap: 15px; }
+.shelf form { display: grid; gap: 14px; }
+.shelf .intake { grid-template-columns: minmax(0,1fr) auto; align-items: end; }
+.shelf .run-search { justify-content: center; font-size: 15px; padding-inline: 14px; height: 43px; }
+.shelf .limits { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.shelf input[type=file] { padding-block: 9px; font-size: 14px; }
+.pick { text-align: left; padding: 12px; border-radius: 8px; font-weight: 600; overflow-wrap: anywhere; }
+.pick span { display: block; font-size: 13px; font-weight: 400; margin-top: 5px; color: var(--muted); }
+.pick[aria-pressed=true] { background: #e8efe4; color: var(--green); box-shadow: inset 3px 0 var(--green); }
+.pick:hover { background: #f1f5ec; }
+.document { padding-top: 20px; border-top: 1px solid var(--line); }
+.actions button { text-decoration: underline; text-underline-offset: 3px; }
+.actions .danger { color: #923e27; margin-left: auto; }
+.structure { max-height: 55vh; overflow-y: auto; padding: 14px; background: #f4f5ef; border-radius: 8px; }
+.structure p { white-space: pre-wrap; }
+.evidence article { display: flow-root; scroll-margin: 20px; }
+.evidence article:target { outline: 2px solid var(--green); outline-offset: 6px; }
+.evidence article h3 { margin: 8px 0; }
+.answer { padding: 18px; margin: 16px 0; line-height: 1.6; }
+.answer p { margin-block: 8px; }
+@media (max-width: 760px) {
+  .bar { flex-wrap: wrap; padding-block: 10px 0; gap: 4px 12px; }
+  nav { order: 1; flex-basis: 100%; }
+  .shelf .intake { grid-template-columns: minmax(0,1fr); }
+}

@@ -7,6 +7,8 @@ from backend.app import create_app
 def test_search_and_collection_operations():
     paths = create_app().openapi()["paths"]
     assert {(method, path) for path, ops in paths.items() for method in ops} == {
+        ("get", "/collections"), ("post", "/collections"), ("get", "/collections/{key}"),
+        ("post", "/collections/{key}/documents"), ("get", "/collections/{key}/documents/{document}"),
         ("post", "/collections/{key}/build"), ("post", "/collections/{key}/projection"),
         ("delete", "/collections/{key}/documents/{document}"), ("delete", "/collections/{key}"),
         ("get", "/collections/{key}/documents/{document}/source"),

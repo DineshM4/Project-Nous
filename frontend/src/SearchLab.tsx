@@ -5,21 +5,22 @@ const names: Record<string, string> = {
   'nous-fixture': 'Synthetic papers', 'nous-approved-papers': 'Approved papers', 'beir-scifact': 'BEIR SciFact',
 }
 
-function Source({ hit }: { hit: Hit }) {
+function Source({ hit, expanded = false }: { hit: Hit; expanded?: boolean }) {
   const loc = hit.locator
   const credit = hit.attribution
   if (loc.kind === 'pdf_slices') {
     const source = '/collections/' + hit.dataset_id.slice(2) + '/documents/' + hit.document_id + '/source'
-    const page = loc.spans[0].locations[0].page
+    const pages = [...new Set(loc.spans.flatMap(s => s.locations.flatMap(l => l.page ? [l.page] : [])))]
     return <>
-      <a className="source" target="_blank" rel="noreferrer" href={source + (page ? '#page=' + page : '')}>
+      {(pages.length ? pages : [null]).map(page =>
+        <a key={page ?? 0} className="source" target="_blank" rel="noreferrer" href={source + (page ? '#page=' + page : '')}>
         Open private PDF{page ? ' at page ' + page : ''} ↗
-      </a>
+      </a>)}
       <details className="source-info"><summary>Source details</summary>
         <blockquote>{hit.text}</blockquote>
-        <small>{hit.document_id} · Passage {hit.passage_id}</small>
-        <p>Revision {loc.revision}</p>
-        <small>Content SHA-256 {hit.content_sha256}</small>
+        <small>{hit.document_id}{!expanded && ' · Passage ' + hit.passage_id}</small>
+        <p>Revision {loc.revision} · {typeof credit === 'string' && credit}</p>
+        {!expanded && <small>Content SHA-256 {hit.content_sha256}</small>}
         {loc.spans.map(s => <p key={s.element_id}>Element {s.element_id} [{s.start}, {s.end}) · {
           s.locations.map(l => l.page ? 'Page ' + l.page + ' (' + l.precision + ')' : 'Document').join(', ')
         }</p>)}
@@ -35,7 +36,7 @@ function Source({ hit }: { hit: Hit }) {
     <details className="source-info">
       <summary>{loc.kind === 'pdf_page' ? 'Source details' : 'Open record ' + loc.record_id}</summary>
       <blockquote>{hit.text}</blockquote>
-      <small>{hit.document_id} · Passage {hit.passage_id}</small>
+      <small>{hit.document_id}{!expanded && ' · Passage ' + hit.passage_id}</small>
       {loc.element_range && <p>Element {loc.element_id} [{loc.element_range.join(', ')})</p>}
       {loc.kind === 'pdf_page'
         ? <p>Revision {loc.revision} · Page {loc.value} · {loc.source_spans.map(s =>
@@ -51,7 +52,7 @@ function Source({ hit }: { hit: Hit }) {
         Object.entries(hit.license).filter(([, v]) => v).map(([key, v]) =>
           key.replaceAll('_', ' ') + ' ' + v).join(' · ')}</p>
       <p>{hit.reuse}</p>
-      <small>Content SHA-256 {hit.content_sha256}</small>
+      {!expanded && <small>Content SHA-256 {hit.content_sha256}</small>}
     </details>
   </>
 }
@@ -105,10 +106,14 @@ function Passage({ hit, trace, previous, comparing, branches, before }: {
   </li>
 }
 
-function saveRun(run: Run) {
+function saveRun(run: Run, full = false) {
+  const { request_id, bundle_id, timings_ms, retrieval_ms, packing_ms, context, config } = run
+  const { query: _query, document_ids: _documents, ...settings } = config
+  const output = full ? run : { request_id, bundle_id, timings_ms, retrieval_ms, packing_ms, settings,
+    ranked: run.results.length, selected: context.supplied_ids.length, tokens: context.used_tokens }
   const link = document.createElement('a')
   link.download = 'nous-' + run.request_id + '.json'
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(run)], { type: 'application/json' }))
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(output)], { type: 'application/json' }))
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
@@ -141,16 +146,84 @@ function Summary({ run }: { run: Run }) {
         </small>)}
       </>}
       {run.qdrant && <small>Collection {run.qdrant.collection} · {run.qdrant.exact ? 'Exact' : 'ef ' + run.qdrant.ef}</small>}
+      {Object.entries(run.branches).map(([name, rows]) => <details key={name}>
+        <summary>{name} candidates · {rows.length}</summary>
+        {rows.map(h => <small key={h.passage_id}>#{h.rank} · {h.score} {h.contribution !== null && '· RRF +' + h.contribution} · {h.passage_id}</small>)}
+      </details>)}
       <p>Expansion · {c.expansion} · MiniLM counts the full JSON and special tokens.</p>
       <small>Counter revision {run.context.counter_revision}</small>
       {run.mmr && <p>MMR λ {c.mmr_lambda} · Packing order {run.mmr.map(id =>
         '#' + run.results.find(h => h.passage_id === id)!.rank).join(', ')}</p>}
-      <p>Export includes your query and the full retrieved text.</p>
+
       <small>Request {run.request_id}</small>
       <small>Dataset {run.dataset_id} · {c.bundle_alias}</small>
       <small>Bundle {run.bundle_id}</small>
-      <button className="save-run" onClick={() => saveRun(run)}>Save run JSON</button>
+      <button className="save-run" onClick={() => saveRun(run)}>Save run JSON (redacted)</button>
+      <details><summary>Include private text…</summary>
+        <p>The full export contains your question, paper details and retrieved text. Keep it private.</p>
+        <button className="save-run" onClick={() => saveRun(run, true)}>Save full text JSON</button>
+      </details>
     </details>
+  </>
+}
+
+function Evidence({ run }: { run: Run }) {
+  return run.context.evidence.map((e, i) => {
+    const hits = e.match_ids.map(id => run.results.find(h => h.passage_id === id)!)
+    const first = hits[0]
+    const title = typeof first.attribution === 'string' ? first.title : first.attribution.title
+    return <article key={e.id} id={'evidence-' + e.id}>
+      <strong>[{i + 1}] {title ?? e.document_id}</strong>
+      {e.section_paths.map((path, j) => <p className="hint" key={j}>{path.join(' › ')}</p>)}
+      {hits.map(h => <div key={h.passage_id}>
+        <p className="hint">Matched passage #{h.rank}</p>
+        <blockquote>{h.text}</blockquote>
+      </div>)}
+      {e.context_only.length > 0 && <><p className="hint">Supplied with expanded context</p><blockquote>{e.text}</blockquote></>}
+      <Source expanded hit={{ ...first, locator: e.locator, text: e.text }} />
+      <details><summary>Evidence mapping</summary>
+        <small>Evidence {e.id}</small>
+        <small>Revision {e.revision} · Extraction {e.extraction_id}</small>
+        {e.spans.map(s => <small key={s.element_id}>{s.element_id} [{s.start}, {s.end})</small>)}
+        {e.context_only.map(s => <small key={s.element_id + s.start}>Added context · {s.element_id} [{s.start}, {s.end})</small>)}
+      </details>
+    </article>
+  })
+}
+
+function Answer({ run }: { run: Run }) {
+  if (!run.answer) return null
+  const { status, claims, model, estimated_input_tokens, input_tokens, output_tokens } = run.answer
+  const message = {
+    supported: 'Cited answer', partial: 'Partial answer', insufficient: 'Insufficient evidence to answer.',
+    missing_key: 'No server key configured. Nothing was sent.', unavailable: 'The optional Google SDK is unavailable.',
+    timeout: 'The answer request timed out.', quota: 'The provider quota was reached.',
+    no_evidence: 'No evidence to send.', limit: 'The answer exceeded the request limits.',
+    malformed: 'The answer format was invalid.', invalid_citation: 'The answer cited evidence outside this run.',
+    provider_error: 'The answer provider could not complete this request.',
+  }[status]
+  return <section className="examples answer">
+    <h2>{message}</h2>
+    {claims.length > 0 && <p className="hint">Citation IDs were checked. Read the passages to verify each claim.</p>}
+    {claims.map((claim, i) => <p key={i}>{claim.text} {claim.evidence_ids.map(id =>
+      <a key={id} href={'#evidence-' + id}>[{run.context.evidence.findIndex(e => e.id === id) + 1}] </a>)}</p>)}
+    {estimated_input_tokens !== null && <small>{model} · {input_tokens ?? estimated_input_tokens} {
+      input_tokens === null ? 'estimated ' : ''}input tokens{output_tokens !== null && ' · ' + output_tokens + ' output tokens'}</small>}
+  </section>
+}
+
+function ExploreResult({ run, inspect }: { run: Run; inspect: (run: Run) => void }) {
+  return <>
+    <div className="results-title"><h2>Evidence</h2>
+      <button className="save-run" onClick={() => inspect(run)}>Inspect in Lab →</button></div>
+    <p className="run-query">“{run.config.query}”</p>
+    <p className="run-meta">{run.results.length} matches · {run.context.evidence.length} evidence blocks · {
+      run.context.used_tokens ?? 'unknown'} / {run.context.cap_tokens} tokens</p>
+    <Answer run={run} />
+    {run.context.evidence.length ? <section className="evidence"><Evidence run={run} /></section>
+      : <p className="notice">{!run.results.length ? 'No matching passages. Try another question or filter.' :
+        run.context.status === 'counter_unavailable' ? 'Ranking only. Install the pinned MiniLM tokenizer to assemble evidence.' :
+        'No passage fits the budget. Inspect in Lab to adjust it.'}</p>}
   </>
 }
 
@@ -162,6 +235,9 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
     <div className="results-title"><h2>Ranked passages</h2><span>{run.retrieval_ms.toFixed(2)} ms retrieval</span></div>
     {previous && <details className="previous">
       <summary>Previous run · {previous.context.cap_tokens} tokens · {previous.context.supplied_ids.length} selected</summary>
+      <p>Changed settings · {Object.entries(run.config)
+        .filter(([key, value]) => JSON.stringify(previous.config[key as keyof Run['config']]) !== JSON.stringify(value))
+        .map(([key]) => key.replaceAll('_', ' ')).join(', ') || 'None'}</p>
       <Summary run={previous} />
       <ol>{previous.results.map((h, i) =>
         <li key={i}>{membership(previous.context.decisions[i])} · {h.document_id}<small>{h.passage_id}</small></li>)}</ol>
@@ -175,14 +251,7 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
       run.context.used_tokens !== null && !run.context.supplied_ids.length && <p className="notice">No passages selected. Increase the token budget to fit a passage.</p>}
     {run.context.evidence.length > 0 && <details className="evidence">
       <summary>Supplied evidence · {run.context.evidence.length} blocks · {run.config.expansion}</summary>
-      {run.context.evidence.map(e => <article key={e.id}>
-        <strong>{e.match_ids.map(id => '#' + run.results.find(h => h.passage_id === id)!.rank).join(', ')}
-          {' · '}{e.document_id}</strong>
-        <small>Evidence {e.id}</small>
-        <blockquote>{e.text}</blockquote>
-        {e.spans.map(s => <small key={s.element_id}>{s.element_id} [{s.start}, {s.end})</small>)}
-        {e.context_only.map(s => <small key={s.element_id + s.start}>Added context · {s.element_id} [{s.start}, {s.end})</small>)}
-      </article>)}
+      <Evidence run={run} />
     </details>}
     <ol className="hits">{run.results.map((hit, i) =>
       <Passage key={hit.rank} branches={run.branches} hit={hit} trace={run.context.decisions[i]}
@@ -238,14 +307,20 @@ function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) 
   </section>
 }
 
-function Inspector({ catalog, corpus, select, refresh }: {
+type Workspace = {
+  explore: boolean; initial?: Run; inspect: (run: Run) => void
+}
+
+function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect }: Workspace & {
   catalog: Bundle[]; corpus: Bundle; select: (alias: string) => void; refresh: () => void
 }) {
-  const [mode, setMode] = useState<Run['config']['mode']>('lexical')
-  const [runs, setRuns] = useState<Run[]>([])
+  const hybrid = explore && corpus.modes.includes('hybrid') && corpus.dense_backends.includes('numpy')
+  const [mode, setMode] = useState<Run['config']['mode']>(initial?.config.mode ?? (hybrid ? 'hybrid' : 'lexical'))
+  const [runs, setRuns] = useState<Run[]>(initial ? [initial] : [])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const current = useRef<AbortController | null>(null)
+  const [draft, setDraft] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const results = useRef<HTMLElement>(null)
   useEffect(() => () => current.current?.abort(), [])
@@ -285,27 +360,36 @@ function Inspector({ catalog, corpus, select, refresh }: {
       return
     }
     const rerank = form.get('rerank') === 'on'
-    const k = Number(form.get('k'))
-    if (mode === 'hybrid' && Number(form.get('depth')) < (rerank ? Math.max(k, 20) : k)) {
+    const k = explore ? 5 : Number(form.get('k'))
+    const depth = explore ? 20 : Number(form.get('depth'))
+    if (mode === 'hybrid' && depth < (rerank ? Math.max(k, 20) : k)) {
       setError(rerank ? 'Reranking requires depth of at least ' + Math.max(k, 20) + '.' :
         'Depth must be at least Top k. Increase depth or reduce Top k.')
       event.currentTarget.querySelector<HTMLInputElement>('[name=depth]')?.focus()
       return
     }
+    await execute({
+      bundle_alias: corpus.bundle_alias, query, mode,
+      dense_backend: mode === 'lexical' ? null : explore ? 'numpy' : form.get('engine') as Engine,
+      component_depth: mode === 'hybrid' ? depth : null,
+      rrf_constant: mode === 'hybrid' ? (explore ? 60 : Number(form.get('constant'))) : null,
+      document_ids: paper ? [String(paper)] : null,
+      expansion: explore ? 'parent' : form.get('expansion') as Run['config']['expansion'],
+      mmr_lambda: form.get('mmr') ? Number(form.get('mmr')) : null,
+      k, rerank, context_tokens: explore ? 1024 : Number(form.get('budget')),
+      generate: false,
+    })
+  }
+
+  async function execute(config: Run['config']) {
+    resetRequest()
     const request = new AbortController()
     current.current = request
     setPending(true)
     try {
-      const run = await search(corpus, {
-        bundle_alias: corpus.bundle_alias, query, mode,
-        dense_backend: mode === 'lexical' ? null : form.get('engine') as Engine,
-        component_depth: mode === 'hybrid' ? Number(form.get('depth')) : null,
-        rrf_constant: mode === 'hybrid' ? Number(form.get('constant')) : null, document_ids: paper ? [String(paper)] : null,
-        expansion: form.get('expansion') as Run['config']['expansion'],
-        mmr_lambda: form.get('mmr') ? Number(form.get('mmr')) : null,
-        k, rerank, context_tokens: Number(form.get('budget')),
-      }, request.signal)
+      const run = await search(corpus, config, request.signal)
       if (!request.signal.aborted) {
+        setDraft(false)
         setRuns(last => [run, ...last.slice(0, 1)])
         if (document.activeElement?.closest('.examples')) results.current?.focus({ preventScroll: true })
       }
@@ -323,13 +407,13 @@ function Inspector({ catalog, corpus, select, refresh }: {
   }
 
   return <div className="workspace">
-    <form className="search" onSubmit={submit} onChange={resetRequest}>
+    <form className="search" onSubmit={submit} onChange={() => { resetRequest(); setDraft(true) }}>
       <div className="query">
         <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
           <circle cx="10" cy="10" r="7"/><path d="M15.5 15.5L21 21" strokeLinecap="round"/>
         </svg>
-        <input type="search" name="query" ref={input} required aria-label="Query" placeholder="Ask a question or search for terms…" />
-        <button className="run-search" type="submit">{pending ? 'Searching…' : runs.length ? 'Run again' : 'Run search'} <span aria-hidden="true">→</span></button>
+        <input type="search" name="query" defaultValue={initial?.config.query} ref={input} required aria-label="Query" placeholder="Ask a question or search for terms…" />
+        <button className="run-search" type="submit">{pending ? 'Searching…' : explore ? 'Search' : runs.length ? 'Run again' : 'Run search'} <span aria-hidden="true">→</span></button>
       </div>
       <div className="library">
         <h2>
@@ -343,10 +427,14 @@ function Inspector({ catalog, corpus, select, refresh }: {
           </select></label>
           <p className="hint">{coverage(corpus)}</p>
         </div>
-        {corpus.papers.length > 0 && <label>Paper<select key={corpus.bundle_alias} name="paper">
+        {corpus.papers.length > 0 && <label>Paper<select key={corpus.bundle_alias} name="paper" defaultValue={initial?.config.document_ids?.[0]}>
           <option value="">All papers</option>
           {corpus.papers.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
         </select></label>}
+        {explore ? <div className="method">
+          <strong>{hybrid ? 'Hybrid · NumPy exact' : 'Lexical · BM25'}</strong>
+          <p className="hint">Top 5 · 1,024 tokens · Parent expansion</p>
+        </div> : <>
         <div className="method">
           <label>Retrieval mode<select disabled={corpus.modes.length === 1} value={mode} onChange={e =>
             setMode(e.target.value as Run['config']['mode'])}>
@@ -363,7 +451,7 @@ function Inspector({ catalog, corpus, select, refresh }: {
           <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
           <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
         </div>}
-        <label>Evidence expansion<select name="expansion" defaultValue="flat">
+        <label>Evidence expansion<select name="expansion" defaultValue={initial?.config.expansion ?? 'flat'}>
           <option value="flat">Matches only</option>
           <option value="neighbors">Adjacent passages</option>
           <option value="parent">Parent with fallback</option>
@@ -382,25 +470,36 @@ function Inspector({ catalog, corpus, select, refresh }: {
           </div>
           <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
         </div>
+        </>}
       </div>
     </form>
     <section className="results" aria-label="Search results" tabIndex={-1} ref={results}>
       {error && <div className="error" role="alert">{error}{runs.length > 0 && ' Showing the last successful run.'}</div>}
       <div role="status" className="sr-only">{pending ? 'Searching…' : runs.length ?
         runs[0].results.length + ' ranked, ' + runs[0].context.supplied_ids.length + ' selected' : ''}</div>
-      {runs.length > 0 ? <Ranking key={runs[0].request_id} run={runs[0]} previous={runs[1]} /> :
+      {draft && runs.length > 0 && <p className="hint">Showing the last completed search. Submit to apply your changes.</p>}
+      {explore && !draft && runs[0]?.context.evidence.length > 0 && !runs[0].answer && <div className="notice">
+        <p>Optional answer for “{runs[0].config.query}”</p>
+        <p className="hint">This reruns the displayed search and sends its question and selected evidence to Google Gemini, including any private passages. The PDF stays local.</p>
+        <button className="save-run" disabled={pending} onClick={() => execute({ ...runs[0].config, generate: true })}>
+          Send to Google and answer
+        </button>
+      </div>}
+      {runs.length > 0 ? explore ? <ExploreResult run={runs[0]} inspect={inspect} /> : <Ranking key={runs[0].request_id} run={runs[0]} previous={runs[1]} /> :
         <Examples corpus={corpus} choose={choose} />}
     </section>
   </div>
 }
 
-export function SearchLab() {
+export function SearchLab({ alias, select, explore, initial, inspect, library }: Workspace & {
+  alias: string; select: (alias: string) => void; library: () => void
+}) {
   const [catalog, setCatalog] = useState<Bundle[]>([])
-  const [alias, select] = useState('')
+  const [seed, clearSeed] = useState(initial)
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState('')
   const refresh = () => setAttempt(n => n + 1)
-  const corpus = catalog.find(item => item.bundle_alias === alias) ?? catalog[0]
+  const corpus = catalog.find(item => item.bundle_alias === alias)
 
   useEffect(() => {
     // The local API can rebuild or remove a collection while this tab stays open.
@@ -417,7 +516,7 @@ export function SearchLab() {
         const items = await loadCatalog(signal)
         if (signal.aborted) return
         setCatalog(items)
-        select(previous => items.some(b => b.bundle_alias === previous) ? previous : items[0].bundle_alias)
+        if (!items.some(b => b.bundle_alias === alias)) select(items[0].bundle_alias)
         setError('')
       } catch (err) {
         if (!signal.aborted) setError(err instanceof Error && !(err instanceof TypeError)
@@ -435,14 +534,18 @@ export function SearchLab() {
       window.clearTimeout(timer)
       request?.abort()
     }
-  }, [attempt])
+  }, [attempt, alias, select])
+
+  useEffect(() => { if (catalog.length) clearSeed(undefined) }, [catalog])
 
   return <main className="lab">
-    <h1>Retrieval Lab</h1>
-    <p className="intro">Compare rankings, inspect sources and see which passages fit your context budget.</p>
-    {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={refresh}>Retry</button></div>
+    <h1>{explore ? 'Explore' : 'Retrieval Lab'}</h1>
+    <p className="intro">{explore ? 'Ask a question, read the evidence and follow it back to the source.' :
+      'Compare rankings, inspect sources and see which passages fit your context budget.'}</p>
+    {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={refresh}>Retry</button> · <button onClick={library}>Open Library</button></div>
       : corpus ? <Inspector key={[corpus.bundle_alias, corpus.bundle_id, ...corpus.modes, ...corpus.dense_backends].join('/')}
-          catalog={catalog} corpus={corpus} select={select} refresh={refresh} />
+          initial={seed?.bundle_id === corpus.bundle_id && seed.config.bundle_alias === alias ? seed : undefined}
+          explore={explore} inspect={inspect} catalog={catalog} corpus={corpus} select={select} refresh={refresh} />
         : <p role="status">Loading collections…</p>}
   </main>
 }

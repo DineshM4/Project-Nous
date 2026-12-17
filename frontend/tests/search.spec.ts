@@ -16,12 +16,21 @@ async function submit(page: Page, query: string): Promise<Run> {
 
 async function verifyExport(page: Page, run: Run) {
   const details = page.locator('.results > details.run-details')
-  await details.locator('summary').click()
+  await details.locator(':scope > summary').click()
   const saved = page.waitForEvent('download')
   await details.getByRole('button', { name: 'Save run JSON' }).click()
   const file = await saved
   expect(file.suggestedFilename()).toBe('nous-' + run.request_id + '.json')
-  expect(JSON.parse(await readFile(await file.path(), 'utf8'))).toEqual(run)
+  const safe = JSON.parse(await readFile(await file.path(), 'utf8'))
+  expect(safe).toMatchObject({ request_id: run.request_id, ranked: run.results.length })
+  expect(safe.settings).not.toHaveProperty('query')
+  expect(safe.settings).not.toHaveProperty('document_ids')
+  expect(safe).not.toHaveProperty('context')
+  expect(safe).not.toHaveProperty('results')
+  await details.getByText('Include private text…').click()
+  const full = page.waitForEvent('download')
+  await details.getByRole('button', { name: 'Save full text JSON' }).click()
+  expect(JSON.parse(await readFile(await (await full).path(), 'utf8'))).toEqual(run)
   const catalog = await (await page.request.get('/search/catalog')).json()
   expect(catalog).toContainEqual(expect.objectContaining({
     bundle_alias: run.config.bundle_alias, bundle_id: run.bundle_id, dataset_id: run.dataset_id,
@@ -47,7 +56,7 @@ async function verifyExport(page: Page, run: Run) {
     await expect(details).toContainText(stage + ' ' + ms.toFixed(2) + ' ms')
   }
   expect(Object.values(run.timings_ms).reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(run.retrieval_ms)
-  await details.locator('summary').click()
+  await details.locator(':scope > summary').click()
 }
 
 test.beforeEach(async ({ page }) => {
@@ -296,6 +305,10 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.keyboard.press('Escape')
+  for (const name of ['Library', 'Explore', 'Lab']) {
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('button', { name, exact: true })).toBeFocused()
+  }
   await expect(page.getByRole('searchbox')).toBeVisible()
   await page.keyboard.press('Tab')
   await expect(page.getByRole('searchbox')).toBeFocused()
@@ -373,8 +386,9 @@ test('an approved neighbor fits at the exact cap and disappears one token below'
   expect(block.text).toContain('tailored strategies')
   expect(block.text.endsWith(wide.results[0].text)).toBeTruthy()
   expect(block.context_only).toHaveLength(1)
-  await page.locator('.evidence summary').click()
-  await expect(page.locator('.evidence blockquote')).toHaveText(block.text)
+  await page.locator('.evidence > summary').click()
+  await expect(page.locator('.evidence article > blockquote')).toHaveText(block.text)
+  await expect(page.locator('.evidence article > div blockquote')).toHaveText(wide.results[0].text)
   await page.getByLabel('Token budget').fill('301')
   const tight = await submit(page, wide.config.query)
   expect(tight.results).toEqual(wide.results)

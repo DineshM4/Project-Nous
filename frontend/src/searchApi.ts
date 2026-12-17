@@ -92,9 +92,10 @@ const decision = z.object({
 })
 const evidence = z.object({
   id: digest, document_id: id, revision: id, extraction_id: digest, text: id, locator,
-  spans: z.array(slice).min(1), match_ids: z.array(id).min(1), context_only: z.array(slice),
+  spans: z.array(slice).min(1), match_ids: z.array(id).min(1), context_only: z.array(slice), section_paths: z.array(z.array(id)),
 })
 const config = z.object({
+  generate: z.boolean(),
   bundle_alias: id, expected_bundle_id: digest.nullish(), query: id, document_ids: z.array(id).nullable(), mode,
   dense_backend: backend.nullable(), rerank: z.boolean(),
   component_depth: positive.max(100).nullable(), rrf_constant: positive.max(1000).nullable(),
@@ -104,7 +105,15 @@ const config = z.object({
 const branch = z.array(z.object({
   passage_id: id, rank: positive, score: z.number(), contribution: z.number().positive().nullable(),
 })).max(100)
+const answer = z.strictObject({
+  status: z.enum(['supported', 'partial', 'insufficient', 'no_evidence', 'missing_key', 'unavailable',
+    'timeout', 'quota', 'provider_error', 'limit', 'malformed', 'invalid_citation']),
+  claims: z.array(z.strictObject({ text: z.string().trim().min(1).max(800), evidence_ids: z.array(digest).min(1).max(8) })).max(8),
+  model: id, prompt_version: id, estimated_input_tokens: offset.nullable(),
+  input_tokens: offset.nullable(), output_tokens: offset.nullable(),
+})
 const result = z.object({
+  answer: answer.nullable(),
   mmr: z.array(id).nullable(),
   reranker: z.object({
     key: id, model: id, revision: id, snapshot_sha256: digest, activation: z.literal('identity'),
@@ -189,7 +198,7 @@ function validBranches(run: Run) {
 function matches(run: Run, request: Run['config'], corpus: Bundle) {
   const { config } = run
   // The request selects an alias. The response must also match the catalog's snapshot digest.
-  if ((config.expected_bundle_id != null && config.expected_bundle_id !== corpus.bundle_id) || config.bundle_alias !== request.bundle_alias || config.bundle_alias !== corpus.bundle_alias ||
+  if (config.expected_bundle_id !== corpus.bundle_id || config.bundle_alias !== request.bundle_alias || config.bundle_alias !== corpus.bundle_alias ||
       run.bundle_id !== corpus.bundle_id ||
       run.dataset_id !== corpus.dataset_id || !corpus.modes.includes(config.mode)) return false
   if (config.query !== request.query || config.k !== request.k || config.context_tokens !== request.context_tokens ||
@@ -198,6 +207,13 @@ function matches(run: Run, request: Run['config'], corpus: Bundle) {
   if (config.dense_backend && !corpus.dense_backends.includes(config.dense_backend)) return false
   if (config.mode !== request.mode || config.dense_backend !== request.dense_backend || config.rerank !== request.rerank ||
       config.rrf_constant !== request.rrf_constant || config.component_depth !== request.component_depth) return false
+  if (config.generate !== request.generate || !!run.answer !== config.generate) return false
+  if (run.answer) {
+    const { claims, status } = run.answer
+    const ids = new Set(run.context.evidence.map(e => e.id))
+    if (['supported', 'partial'].includes(status) !== !!claims.length || claims.some(c =>
+      new Set(c.evidence_ids).size !== c.evidence_ids.length || c.evidence_ids.some(key => !ids.has(key)))) return false
+  }
   return validBranches(run) && validContext(run, corpus)
 }
 
@@ -273,4 +289,91 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
     throw new Error('The search response did not match the request, source or context trace.')
   }
   return parsed.data
+}
+
+const member = z.object({
+  document_id: digest, sha256: digest, source_kind: z.enum(['upload', 'arxiv']), reference: id,
+  page_count: positive, size_bytes: positive, acquired_at: id, revision: id.nullable(),
+  title: z.string().nullish(), warnings: z.array(id).optional(),
+})
+const collection = z.object({
+  id, name: id, bundle_alias: id, read_only: z.boolean(),
+  status: z.enum(['ready', 'empty', 'dirty', 'building', 'failed', 'unavailable']),
+  member_count: offset, passage_count: offset, active_digest: digest.nullable(), last_error: id.nullish(),
+  preset: id, model: id.nullable(), modes: z.array(mode), dense_backends: z.array(backend),
+}).refine(c => (c.status === 'ready') === !!c.active_digest && (c.read_only
+  ? c.bundle_alias === c.id && /^[\w-]+$/.test(c.id)
+  : /^[a-f0-9]{32}$/.test(c.id) && c.bundle_alias === 'u_' + c.id))
+const detail = z.object({ members: z.array(member) })
+const inspection = z.object({
+  bundle_id: digest.nullable(),
+  inspection: z.object({
+    document_id: digest, sha256: digest, warnings: z.array(id), extraction_id: digest,
+    elements: z.array(z.object({
+      element_id: digest, ordinal: offset, kind: id, text: z.string(), eligible: z.boolean(),
+      page_range: z.tuple([positive, positive]), warnings: z.array(id),
+    })),
+  }),
+  children: z.array(z.object({ passage_id: digest, ordinal: offset, spans: z.array(slice).min(1) })),
+})
+const summary = collection.and(z.object({ members: z.array(z.object({ id, title: id })).optional() }))
+export type Collection = z.infer<typeof summary>
+export type Member = z.infer<typeof member>
+export type Inspection = z.infer<typeof inspection>
+
+const libraryMessages = {
+  busy: 'The library is busy. Retry when the current operation finishes.',
+  forbidden: 'Use the local application origin.',
+  invalid_request: 'Check the collection settings or arXiv link.',
+  invalid_document: 'Check the link or choose an unencrypted PDF with selectable text and up to 100 pages.',
+  too_large: 'Choose a PDF up to 32 MiB or a shorter arXiv link.',
+  invalid_type: 'Choose a PDF or enter an HTTPS arXiv link.',
+  service_unavailable: 'Check local dependencies and source files, then retry.',
+  not_found: 'This resource is no longer available. Refresh the library.',
+}
+
+function library(path: string, init: RequestInit) {
+  return json('/collections' + path, { cache: 'no-store', ...init }, libraryMessages)
+}
+
+export async function listCollections(signal: AbortSignal) {
+  return z.array(summary).parse(await library('', { signal }))
+}
+
+export async function members(c: Collection, signal: AbortSignal) {
+  const body = await library('/' + c.id, { signal })
+  const current = collection.parse(body)
+  const docs = detail.parse(body).members
+  if (current.id !== c.id || current.active_digest !== c.active_digest || current.status !== c.status ||
+      docs.length !== c.member_count) throw new Error('Collection changed. Refresh the library.')
+  return docs
+}
+
+export async function inspect(c: Collection, doc: Member, signal: AbortSignal) {
+  const data = inspection.parse(await library('/' + c.id + '/documents/' + doc.document_id, { signal }))
+  const info = data.inspection
+  const elements = new Map(info.elements.map(e => [e.element_id, e]))
+  if (info.document_id !== doc.document_id || info.sha256 !== doc.sha256 || data.bundle_id !== c.active_digest ||
+      info.elements.some((e, i) => e.ordinal !== i) || data.children.some((child, i) =>
+        child.ordinal !== i || child.spans.some(s => !elements.has(s.element_id)))) {
+    throw new Error('The inspection does not match this document. Refresh the library.')
+  }
+  return data
+}
+
+export async function change(path: string, data?: File | Record<string, unknown>) {
+  const init: RequestInit = data instanceof File
+    ? { method: 'POST', body: data, headers: { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(data.name) } }
+    : data ? { method: 'POST', body: JSON.stringify(data), headers: { 'Content-Type': 'application/json' } }
+      : { method: 'DELETE' }
+  const body = await library(path, init)
+  const status = z.object({ cleanup_pending: z.boolean().optional() }).parse(body)
+  if (status.cleanup_pending) return { message: 'Cleanup pending. Stop the service and retry library cleanup in the CLI.' }
+  if (path.endsWith('/documents')) {
+    const imported = z.object({ member, duplicate: z.boolean() }).parse(body)
+    return { message: imported.duplicate ? 'Already in this collection.' : 'Document imported. Build to search it.' }
+  }
+  if (!data) return { message: 'Removed from the library.' }
+  const c = collection.parse(body)
+  return { alias: c.bundle_alias, message: path ? 'Collection ready.' : 'Collection created. Import your first paper.' }
 }

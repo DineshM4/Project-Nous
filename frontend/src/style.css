@@ -157,3 +157,11 @@ button:disabled { opacity: .65; cursor: default; }
   nav { order: 1; flex-basis: 100%; }
   .shelf .intake { grid-template-columns: minmax(0,1fr); }
 }
+
+:is(.reports, .paper-reports) { margin-top: 24px; padding: 8px 20px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); }
+:is(.reports, .paper-reports) > summary { font-weight: 600; }
+:is(.reports, .paper-reports) > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 18px; }
+:is(.reports, .paper-reports) article { min-width: 0; background: #eef2ea; padding: 16px; border-radius: 9px; }
+:is(.reports, .paper-reports) input, :is(.reports, .paper-reports) select, :is(.reports, .paper-reports) p, :is(.reports, .paper-reports) > div { max-width: 100%; margin-block: 10px; }
+:is(.reports, .paper-reports) ol { padding-left: 24px; }
+:is(.reports, .paper-reports) strong { color: var(--green); }

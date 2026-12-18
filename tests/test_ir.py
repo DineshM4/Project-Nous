@@ -25,6 +25,7 @@ def test_hand_worked_document_ranking():
     discounted = (1 / math.log2(3)) / (1 + 1 / math.log2(3))
     assert [s["recall@10"] for s in scores] == [0.5, 1, 0]
     assert [s["ndcg@10"] for s in scores] == pytest.approx([discounted, 1, 0])
+    assert [s["rr@10"] for s in scores] == [0.5, 1, 0]
     with pytest.raises(ValueError, match="zero-positive"):
         ir.score(["a"], set())
 
@@ -100,7 +101,7 @@ def test_query_failure_stays_in_denominator(experiment, tmp_path, monkeypatch):
     result = ir.run(experiment, out)
     assert result["status"] == "failed"
     assert result["metrics"] == {"queries": 3, "positive_pairs": 3, "failed": 1, "empty": 1,
-                                 "underfilled": 3, "recall@10": 1 / 3, "ndcg@10": 1 / 3}
+                                 "underfilled": 3, "recall@10": 1 / 3, "ndcg@10": 1 / 3, "rr@10": 1 / 3}
     row = next(r for r in map(json.loads, (out / "queries.jsonl").read_text().splitlines()) if r["qid"] == "0")
     assert not row["ranking"] and row["errors"][0]["message"] == "forced failure"
 
@@ -245,3 +246,40 @@ def test_rerank_comparison_rejects_changed_pool(experiment, monkeypatch):
     assert baseline[1][0]["metrics"]["recall@10"] == 1
     assert reranked[1][0]["metrics"]["recall@10"] == 0
     assert "identical candidates" in reranked[1][0]["errors"][0]["message"]
+
+
+def test_rank_scores_empty_runs_and_underfilled_pool(tmp_path):
+    from eval import check_ir
+
+    check_ir.toy()
+    rows = ir.score_queries({"a": [], "b": []}, {"a": {"1"}, "b": {"2"}})
+    assert all(row["rr@10"] == row["ndcg@10"] == row["recall@10"] == 0 for row in rows.values())
+    # Twenty children can still yield fewer than ten unique parents.
+    hits = [dict(passage_id=str(i), document_id=str(i % 9), score=1.) for i in range(20)]
+    docs = ir.rank_documents(hits, 10)
+    assert len(docs) == 9 and [r["rank"] for r in docs] == list(range(1, 10))
+    summary = ir.aggregate([dict(ranking=docs, errors=[], metrics=ir.score([d["document_id"] for d in docs], {"0"}))], 10)
+    assert summary["underfilled"] == 1 and summary["rr@10"] == 1
+    path = tmp_path / "ranking"
+    for lines in ["a Q0 d 1 0.99 test", "a Q0 d 1 10 test\na Q0 d 2 9 test", "b Q0 d 1 10 test"]:
+        path.write_text(lines)
+        with pytest.raises(ValueError):
+            check_ir.read_ranks(path, ["a"], {"d"})
+
+
+def test_new_export_replays_rr_and_rejects_score_drift(experiment, tmp_path):
+    import csv
+    from eval import check_ir
+    from ir_measures import Qrel
+
+    out = tmp_path / "run"
+    manifest = ir.run(experiment, out)
+    assert manifest["report_version"] == 2 and manifest["workload"] == "development"
+    assert manifest["metrics"]["rr@10"] == pytest.approx(2 / 3)
+    with (out / "metrics.tsv").open() as stream:
+        scores = {row["qid"]: row for row in csv.DictReader(stream, delimiter="\t")}
+    qrels = [Qrel("0", "a", 1), Qrel("1", "b", 1), Qrel("2", "a", 1)]
+    check_ir.check(qrels, out / "run.trec", scores, manifest["metrics"])
+    scores["2"]["rr@10"] = "1"
+    with pytest.raises(ValueError, match="per-query"):
+        check_ir.check(qrels, out / "run.trec", scores, manifest["metrics"])

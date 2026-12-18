@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "status": "protocol-only",
+  "search_corpus": "shared-six-full-papers",
+  "questions_per_paper": 4,
+  "answerable_per_split": 9,
+  "insufficient_per_split": 3,
+  "multi_span_target": 6,
+  "labels": "manual-review-required",
+  "prior_exposure": "All six sources appeared in the earlier curated corpus. Reserved questions remain open.",
+  "pilot": "experiments/paper-pilot.json",
+  "k": 5,
+  "context_tokens": 1024,
+  "papers": [
+    {
+      "paper": "2310.11511v1",
+      "sha256": "d9eaa1398abac0df67a9d0933a5bf8b6d9d83d2e72da2a486073cd842dd52978",
+      "split": "development",
+      "topic": "adaptive-retrieval",
+      "layout_review_page": 4
+    },
+    {
+      "paper": "2403.14403v2",
+      "sha256": "12d262c682626c26a98bdafc7ec5dc6af3fae8247d26d4f2c712b1599dafce62",
+      "split": "development",
+      "topic": "adaptive-retrieval",
+      "layout_review_page": 5
+    },
+    {
+      "paper": "2609.05152v2",
+      "sha256": "8c56fb26f323a4fb02b8bd37de4176909b8cbd9bdbabe87cb0330bbbef84367d",
+      "split": "development",
+      "topic": "context-efficiency",
+      "layout_review_page": 8
+    },
+    {
+      "paper": "2512.19134v2",
+      "sha256": "60cfef02beab9595b044221e051bd31daf016d46a72d60dcb265db47fb35a7ed",
+      "split": "reserved",
+      "topic": "adaptive-retrieval",
+      "layout_review_page": 5
+    },
+    {
+      "paper": "2611.01910v1",
+      "sha256": "b9d5a97e525c2f94c1d94c2112ce8d5e043ff312c6ed2c0faddb5b895e883c3e",
+      "split": "reserved",
+      "topic": "graph-retrieval",
+      "layout_review_page": 6
+    },
+    {
+      "paper": "2511.05385v2",
+      "sha256": "4fdb26d46e690ed6bfda5b274151101b9017010121522f9c67f6fb13fc5e9096",
+      "split": "reserved",
+      "topic": "graph-retrieval",
+      "layout_review_page": 8
+    }
+  ]
+}

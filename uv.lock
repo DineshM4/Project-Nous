@@ -625,6 +625,18 @@ wheels = [
 ]
 
 [[package]]
+name = "ir-measures"
+version = "0.4.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytrec-eval-terrier" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/81/b4/d931aa71a73353cf0b8446b3d7ce9ed789e7fe595778d7e061e86faea28d/ir_measures-0.4.3.tar.gz", hash = "sha256:869a6019efefb02dda8b77ca0f68d6d57b01fe34998a46c76425b9fbb396e827", size = 51224, upload-time = "2025-11-25T17:36:52.06Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/76/62/15199767ad9f1e3f793dec253ba6f662cb36e7197fc647bc844a6ecb99bf/ir_measures-0.4.3-py3-none-any.whl", hash = "sha256:3d8b3b5283e4a77df85f9f6c8a1c2c99a7421b78fa014ef97f2ddab3037d3dcf", size = 61311, upload-time = "2025-11-25T17:36:51.183Z" },
+]
+
+[[package]]
 name = "jinja2"
 version = "3.1.6"
 source = { registry = "https://pypi.org/simple" }
@@ -982,6 +994,10 @@ curated = [
     { name = "certifi" },
     { name = "pymupdf" },
 ]
+evaluation = [
+    { name = "ir-measures" },
+    { name = "pytrec-eval-terrier" },
+]
 ingestion = [
     { name = "certifi" },
     { name = "docling" },
@@ -1016,10 +1032,12 @@ test = [
     { name = "certifi" },
     { name = "httpx" },
     { name = "httpx2" },
+    { name = "ir-measures" },
     { name = "pymupdf" },
     { name = "pypdfium2" },
     { name = "pysbd" },
     { name = "pytest" },
+    { name = "pytrec-eval-terrier" },
 ]
 
 [package.metadata]
@@ -1036,6 +1054,10 @@ chunking = [{ name = "pysbd", specifier = "==0.3.4" }]
 curated = [
     { name = "certifi", specifier = "==2026.11.20" },
     { name = "pymupdf", specifier = "==1.28.2" },
+]
+evaluation = [
+    { name = "ir-measures", specifier = "==0.4.3" },
+    { name = "pytrec-eval-terrier", specifier = "==0.5.11" },
 ]
 ingestion = [
     { name = "certifi", specifier = "==2026.11.20" },
@@ -1069,10 +1091,12 @@ test = [
     { name = "certifi", specifier = "==2026.11.20" },
     { name = "httpx", specifier = "==0.29.0" },
     { name = "httpx2" },
+    { name = "ir-measures", specifier = "==0.4.3" },
     { name = "pymupdf", specifier = "==1.28.2" },
     { name = "pypdfium2", specifier = "==5.15.2" },
     { name = "pysbd", specifier = "==0.3.4" },
     { name = "pytest", specifier = "==9.1.1" },
+    { name = "pytrec-eval-terrier", specifier = "==0.5.11" },
 ]
 
 [[package]]
@@ -1297,6 +1321,21 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/52/a9/0c0db8d37b2b8a645666f7fd8accea4c6224e013c42b1d5c17c93590cd06/python_pptx-1.0.2.tar.gz", hash = "sha256:479a8af0eaf0f0d76b6f00b0887732874ad2e3188230315290cd1f9dd9cc7095", size = 10109297, upload-time = "2024-08-07T17:33:37.772Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl", hash = "sha256:160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba", size = 472788, upload-time = "2024-08-07T17:33:28.192Z" },
+]
+
+[[package]]
+name = "pytrec-eval-terrier"
+version = "0.5.11"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2b/ea/83ddbb17763272db4322f6d2287cc0183bbf91b9dece6c321758c41136cc/pytrec_eval_terrier-0.5.11.tar.gz", hash = "sha256:37258242d8bc1f8ed47a819c5b176198b1b4871f3c3a5f34349e534f74811924", size = 18665, upload-time = "2026-10-16T13:12:58.708Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/48/dd/48565c62ab446da0244bfda45ccc421ef4463bad84c42d01da6f2f3a332a/pytrec_eval_terrier-0.5.11-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:6d0a7da20656e09c70415a6938d7d00165913c8aca50a3c22658ab1d305f56fa", size = 140261, upload-time = "2026-10-16T13:14:26.413Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/5e/7ac59052eda4909f541aac4500030b305f1c38d2b0ec89bcf93cbbbceec9/pytrec_eval_terrier-0.5.11-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e9954aba9d9fdf5cf6539be511248b10525b3adbfd98bbcfba90b993e5cce7b3", size = 304859, upload-time = "2026-10-16T13:17:40.352Z" },
+    { url = "https://files.pythonhosted.org/packages/68/a2/c3cfb88bdbf56173838be36d8fb5eb274c350e31adf8e51e4ecda33c45fa/pytrec_eval_terrier-0.5.11-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:7587cffb3e88e76ec182c5057cfec0bd1cb7a0add31f3cc72e96aa99c1db218f", size = 1330203, upload-time = "2026-10-16T13:17:41.528Z" },
 ]
 
 [[package]]

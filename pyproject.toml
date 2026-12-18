@@ -11,6 +11,7 @@ dependencies = [
 ]
 
 [dependency-groups]
+evaluation = ["ir-measures==0.4.3", "pytrec-eval-terrier==0.5.11"]
 provider = ["google-genai==3.6.1"]
 local-model = ["sentence-transformers", "torch==2.13.0", "transformers==5.8.1"]
 curated = ["pymupdf==1.28.2", "certifi==2026.11.20"]
@@ -26,7 +27,7 @@ ingestion = [
     "torchvision==0.28.0",
     "psutil",
 ]
-test = [{ include-group = "chunking" }, { include-group = "curated" }, { include-group = "intake" }, "httpx2", "pytest==9.1.1"]
+test = [{ include-group = "evaluation" }, { include-group = "chunking" }, { include-group = "curated" }, { include-group = "intake" }, "httpx2", "pytest==9.1.1"]
 qdrant = [
     "httpx2",
     "qdrant-client==1.18.0",
@@ -38,6 +39,7 @@ required-version = "==0.13.10"
 environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'", "sys_platform == 'linux' and platform_machine == 'x86_64'"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 pythonpath = ["."]
 
 [[tool.uv.index]]

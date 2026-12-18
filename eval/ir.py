@@ -1,4 +1,4 @@
-"""Reproduce the frozen SciFact runs without generation."""
+"""Measure verified SciFact indexes using the frozen workloads and document judgments."""
 
 import argparse
 import csv
@@ -26,7 +26,9 @@ from ingestion.contracts import ROOT, checksum, digest
 def run_identity(*extra_files):
     files = ("eval/ir.py", "ingestion/scifact.py", "ingestion/contracts.py", "backend/indexing.py", "backend/dense.py",
              "backend/retrieval.py", "backend/snapshot.py", "backend/token_windows.py",
-             "backend/encoder_files.json", "backend/reranker.py", *extra_files)
+             "backend/encoder_files.json", "backend/reranker.py", "backend/qdrant_index.py",
+             "backend/chunking.py", "backend/context.py", "backend/evidence.py", "ingestion/elements.py",
+             "ingestion/normalize.py", "ingestion/docling_parser.py", *extra_files)
     return {"code_sha256": digest({n: checksum(ROOT / n) for n in files}), "lock_sha256": checksum(ROOT / "uv.lock")}
 
 
@@ -90,16 +92,31 @@ def rank_documents(hits, k):
     return list(ranked.values())
 
 
+METRICS = ("recall@10", "ndcg@10", "rr@10")
+
+
+def score_queries(rankings, labels, *, k=10):
+    """Score all selected positives together, including empty and failed runs."""
+    import ir_measures as ir
+
+    measures = {ir.R@k: f"recall@{k}", ir.nDCG@k: f"ndcg@{k}", ir.RR@k: f"rr@{k}"}
+    qrels, run, scores = {}, {}, {}
+    for qid, docs in rankings.items():
+        if not labels[qid]:
+            raise ValueError("zero-positive queries must be reported separately")
+        qrels[qid] = dict.fromkeys(sorted(labels[qid]), 1)
+        unique = list(dict.fromkeys(docs))[:k]
+        run[qid] = {doc: k - i for i, doc in enumerate(unique)}
+        scores[qid] = dict(relevant=len(labels[qid]), retrieved=len(unique), hits=len(set(unique) & labels[qid]))
+    for item in ir.iter_calc(list(measures), qrels, run):
+        scores[item.query_id][measures[item.measure]] = item.value
+    if any(not all(name in row for name in measures.values()) for row in scores.values()):
+        raise ValueError("missing per-query measures")
+    return scores
+
+
 def score(ranked, relevant):
-    """Binary gains, 1-based ranks. Each positive parent can contribute once."""
-    if not relevant:
-        raise ValueError("zero-positive queries must be reported separately")
-    ids = list(dict.fromkeys(ranked))[:10]
-    ranks = [i for i, key in enumerate(ids, 1) if key in relevant]
-    dcg = sum(1 / math.log2(i + 1) for i in ranks)
-    ideal = sum(1 / math.log2(i + 1) for i in range(1, min(10, len(relevant)) + 1))
-    return {"relevant": len(relevant), "retrieved": len(ids), "hits": len(ranks),
-            "recall@10": len(ranks) / len(relevant), "ndcg@10": dcg / ideal}
+    return score_queries({"q": ranked}, {"q": relevant})["q"]
 
 
 def passage_pool(manifest, config):
@@ -168,9 +185,11 @@ def measure(index, queries, labels, config, modes):
             docs = [] if failures else rankings[key]
             trace = {} if failures else traces.get(key, {})
             relevant = labels[qid]
-            metrics = score([doc["document_id"] for doc in docs], relevant)
             rows.append({"qid": qid, "ranking": docs, "relevant_ids": sorted(relevant),
-                         "metrics": metrics, "errors": failures, **trace})
+                         "errors": failures, **trace})
+        values = score_queries({r["qid"]: [d["document_id"] for d in r["ranking"]] for r in rows}, labels)
+        for row in rows:
+            row["metrics"] = values[row["qid"]]
         yield mode, rows, samples[mode], warmup_errors[mode]
 
 
@@ -181,7 +200,7 @@ def aggregate(rows, k):
         "failed": sum(bool(r["errors"]) for r in rows),
         "empty": sum(not r["ranking"] and not r["errors"] for r in rows),
         "underfilled": sum(len(r["ranking"]) < k for r in rows),
-        **{name: fmean(r["metrics"][name] for r in rows) for name in ("recall@10", "ndcg@10")},
+        **{name: fmean(r["metrics"][name] for r in rows) for name in METRICS},
     }
 
 
@@ -204,10 +223,11 @@ def export(out, rows, samples, queries, summary):
             (out / "run.trec").open("w", encoding="utf-8") as trec, \
             (out / "queries.jsonl").open("w", encoding="utf-8") as details:
         writer = csv.writer(table, delimiter="\t", lineterminator="\n")
-        writer.writerow(["qid", *rows[0]["metrics"], "failed"])
+        fields = ("relevant", "retrieved", "hits", *METRICS)
+        writer.writerow(["qid", *fields, "failed"])
         for row in rows:
             q = row["qid"]
-            writer.writerow([q, *row["metrics"].values(), int(bool(row["errors"]))])
+            writer.writerow([q, *(row["metrics"][name] for name in fields), int(bool(row["errors"]))])
             details.write(json.dumps({"query": queries[q], **row}, ensure_ascii=False, allow_nan=False) + "\n")
             for doc in row["ranking"]:
                 # TREC readers sort by score. Preserve the engine's tie break with a rank score.
@@ -227,6 +247,10 @@ def run(config_path, out, *, compare=False, compare_rerank=False):
         raise ValueError("comparison and fusion parameters require a hybrid config")
     if compare_rerank and (compare or config.mode != "hybrid" or config.component_depth < 20):
         raise ValueError("rerank comparison requires a hybrid config with depth of at least 20")
+    try:
+        scorer = {name: version(name) for name in ("ir-measures", "pytrec-eval-terrier")}
+    except ImportError as exc:
+        raise ValueError("install the evaluation dependency group to score runs") from exc
     modes = ("hybrid", "reranked") if compare_rerank else MODES if compare else (config.mode,)
     compare = len(modes) > 1
     out.mkdir(parents=True, exist_ok=False)
@@ -242,7 +266,13 @@ def run(config_path, out, *, compare=False, compare_rerank=False):
             queries, labels, eligible = validate_inputs(config, manifest)
             setup_ms = (perf_counter() - start) * 1000
             shared = {
-                **run_identity(), "bundle_id": manifest["bundle_id"],
+                **run_identity(), "bundle_id": manifest["bundle_id"], "report_version": 2, "scorer": scorer,
+                "workload": "development" if config.split == "train" else "inspected-test",
+                "passages": manifest["passage_count"], "chunks_sha256": manifest["chunks_sha256"],
+                "labels_sha256": digest({q: sorted(labels[q]) for q in config.query_ids}),
+                "platform": platform.platform(), "cpu_count": os.cpu_count(),
+                "threads": {k: os.getenv(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                                                      "VECLIB_MAXIMUM_THREADS")},
                 "python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
                 "source": manifest["source"], "documents": manifest["document_count"],
                 "passage_pool": passage_pool(manifest, config),
@@ -252,11 +282,9 @@ def run(config_path, out, *, compare=False, compare_rerank=False):
             if compare_rerank:
                 start = perf_counter()
                 reranker.load()
-                shared.update(passage_pool=20, reranker_load_ms=(perf_counter() - start) * 1000,
-                              platform=platform.platform(), cpu_count=os.cpu_count(),
-                              versions={k: version(k) for k in ("numpy", "torch", "sentence-transformers")},
-                              threads={k: os.getenv(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
-                                                                  "VECLIB_MAXIMUM_THREADS")})
+                shared.update(passage_pool=20, reranker_load_ms=(perf_counter() - start) * 1000)
+            if index.dense is not None:
+                shared["versions"] = {k: version(k) for k in ("numpy", "torch", "sentence-transformers")}
             for mode, rows, samples, warmup_errors in measure(index, queries, labels, config, modes):
                 resolved = config.model_dump(exclude_none=True)
                 if compare_rerank:
@@ -280,10 +308,9 @@ def run(config_path, out, *, compare=False, compare_rerank=False):
                                   encoding=latency(samples, "encoding"))
                 if mode == "reranked":
                     report.update(reranker=reranker.SPEC, rerank=latency(samples, "rerank"))
-                if compare_rerank:
-                    failures = [error for r in rows for error in r["errors"]]
-                    report.update(failure_rate=len(failures) / (3 * len(rows)),
-                                  timeouts=sum(e["error"] == "TimeoutError" for e in failures))
+                failures = [error for r in rows for error in r["errors"]]
+                report.update(failure_rate=len(failures) / (3 * len(rows)),
+                              timeouts=sum(e["error"] == "TimeoutError" for e in failures))
                 dest = out / mode if compare else out
                 if compare:
                     dest.mkdir()

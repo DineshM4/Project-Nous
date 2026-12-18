@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "split": "development",
+  "provisional": true,
+  "labels_sha256": "5ca2fe0ede98c4e3556f2ae15527a3fa56d5fc72456417e96a5a544be80f50af",
+  "papers": {
+    "2310.11511v1": {
+      "sha256": "d9eaa1398abac0df67a9d0933a5bf8b6d9d83d2e72da2a486073cd842dd52978",
+      "extraction_id": "2411cf25a4b181084e177e3b4097f67139a449fba12dd816718a70c4e8455efb",
+      "inspection_sha256": "c4cba08e2451bd2ccb5812b9f1cf3ae5fc3a1f44ab749922d1ff3e093589d560"
+    },
+    "2403.14403v2": {
+      "sha256": "12d262c682626c26a98bdafc7ec5dc6af3fae8247d26d4f2c712b1599dafce62",
+      "extraction_id": "52b32e1563ef3ad642ac19443c7c28d86f4d3b30ea07eb7250aa12058e8f58f1",
+      "inspection_sha256": "4291f94c909d31c151a86c64026f4dd9956e35b0e135979e3b8ee57072837e0c"
+    }
+  },
+  "presets": [
+    "structure",
+    "fixed",
+    "sliding",
+    "semantic"
+  ],
+  "limit": 224,
+  "semantic_threshold": 0.65,
+  "encoders": [
+    "minilm",
+    "bge-m3"
+  ],
+  "k": 5,
+  "component_depth": 20,
+  "rrf_constant": 60,
+  "context_tokens": 1024,
+  "mmr_lambda": 0.7
+}

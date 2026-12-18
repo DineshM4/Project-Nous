@@ -68,7 +68,8 @@ function Coverage({ title, data }: {title: string; data: Stage}) {
 
 function Comparison({ data }: { data: z.infer<typeof report> }) {
   const { variants, provisional, split, papers, losses } = data
-  const [pair, setPair] = useState(['structure-minilm/hybrid/flat', 'structure-minilm/hybrid/neighbors'])
+  const [pair, setPair] = useState(['structure-minilm/hybrid/flat',
+    provisional ? 'structure-minilm/hybrid/neighbors' : 'structure-bge-m3/hybrid/flat'])
   const [query, select] = useState(0)
   const [a, b] = pair.map(name => variants.find(v => v.name === name)!)
   const parts = pair.map(name => name.replace('-', '/').split('/'))

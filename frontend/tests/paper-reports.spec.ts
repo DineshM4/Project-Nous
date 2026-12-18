@@ -53,6 +53,28 @@ test('paper comparison stays local and rejects incompatible, unredacted or incon
   expect(posts).toEqual([])
 })
 
+test('compare checked reviewed splits and inspect insufficient controls', async ({page}) => {
+  const root = process.env.NOUS_REVIEWED_REPORTS
+  test.skip(!root, 'requires local checked development and reserved summaries')
+  await page.goto('/')
+  await page.getByText('Compare saved full-paper results').click()
+  const section = page.locator('.paper-reports')
+  for (const split of ['development', 'reserved']) {
+    await page.getByLabel('Full-paper summary').setInputFiles(root + '/' + split + '.json')
+    await expect(section).toContainText('Reviewed · ' + split + ' · 6 papers')
+    await expect(section).toContainText('9 answerable · 3 controls')
+    await expect(page.getByLabel('Second variant')).toHaveValue('structure-bge-m3/hybrid/flat')
+    const questions = page.getByLabel('Paper question')
+    await expect(questions.locator('option')).toHaveCount(12)
+    const controls = questions.locator('option').filter({hasText: 'control'})
+    await expect(controls).toHaveCount(3)
+    await questions.selectOption((await controls.first().getAttribute('value'))!)
+    await expect(section.locator('article').last()).toContainText('Insufficient evidence control')
+    await page.setViewportSize({width: 320, height: 760})
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+})
+
 test('open the checked six-paper pilot at narrow width', async ({page}) => {
   const file = process.env.NOUS_PAPER_SUMMARY
   test.skip(!file, 'requires a local checked pilot summary')

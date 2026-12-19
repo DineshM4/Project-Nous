@@ -17,7 +17,7 @@ const depths = z.array(z.int().min(1).max(20).nullable())
 const trace = z.strictObject({
   branches: z.strictObject({lexical: depths.optional(), dense: depths.optional(), final: depths}),
   packing_order: z.array(z.int().min(1).max(5)).max(5),
-  indexed: z.array(z.boolean()), before: stage, after: stage, tokens: z.int().min(10).max(1024), additions: z.int().nonnegative(),
+  indexed: z.array(z.boolean()), before: stage, after: stage, tokens: z.int().min(10).max(2048), additions: z.int().nonnegative(),
   decisions: z.array(z.enum(['supplied', 'overlap', 'over_budget', 'duplicate'])).max(5),
   relevant_ranks: z.array(z.int().positive()).max(5),
 }).refine(t => t.before.groups.length === t.after.groups.length && t.indexed.length === t.before.groups.length &&
@@ -39,12 +39,28 @@ const variant = z.strictObject({
   latency: z.strictObject({count: z.int(), p50_ms: z.number().nonnegative(), p95_ms: z.number().nonnegative()}),
   documents: z.strictObject({'recall@5': fraction, 'ndcg@5': fraction, 'rr@5': fraction}),
 })
-const report = z.strictObject({
+const original = z.strictObject({
   version: z.literal(1), dataset: z.literal('papers'), split: z.enum(['development', 'reserved']),
   provisional: z.boolean(), manifest_sha256: hash, labels_sha256: hash, papers: z.union([z.literal(2), z.literal(6)]),
   k: z.literal(5), cap: z.literal(1024), losses: z.array(z.int().nonnegative()).max(12),
   variants: z.array(variant).length(allowed.length),
-}).refine(({variants, losses, provisional, split, papers}) => {
+})
+const nativeBuilds = ['mini-structure-224/minilm', 'mini-structure-224/bge-m3', 'bge-structure-512/bge-m3',
+  'bge-structure-256/bge-m3', 'bge-structure-768/bge-m3', 'bge-fixed-512/bge-m3', 'bge-sliding-512/bge-m3',
+  'bge-semantic-512-t55/bge-m3', 'bge-semantic-512-t70/bge-m3']
+const nativeNames = (build: string) => ['dense/flat', 'hybrid/flat', 'hybrid/neighbors', 'hybrid/parent']
+  .flatMap(method => [1024, 2048].map(cap => [build, method, cap].join('/')))
+const native = original.omit({cap: true}).extend({
+  version: z.literal(2), provisional: z.literal(false), papers: z.literal(6),
+  variants: z.array(variant.extend({name: z.enum(nativeBuilds.flatMap(nativeNames))})).min(24).max(72),
+}).refine(({variants, split}) => {
+  const byName = new Map(variants.map(v => [v.name, v]))
+  const builds = nativeBuilds.filter((build, i) => i < 3 || variants.some(v => v.name.startsWith(build + '/')))
+  return (split === 'development' ? builds.length === nativeBuilds.length : builds.length <= 4) &&
+    builds.every(build => nativeNames(build).every(n => byName.has(n)) &&
+      new Set(nativeNames(build).map(n => byName.get(n)?.bundle_id)).size === 1)
+})
+const report = z.discriminatedUnion('version', [original, native]).refine(({version, variants, losses, provisional, split, papers}) => {
   const n = provisional ? 4 : 12
   if (!variants.length) return false
   const groups = variants[0].trace.map(r => r.before.groups.length)
@@ -52,7 +68,8 @@ const report = z.strictObject({
     groups.filter(g => !g).length === (provisional ? 0 : 3) &&
     new Set(variants.map(v => v.name)).size === variants.length &&
     variants.every(v => v.trace.length === n && v.latency.count === 3 * n && v.latency.p50_ms <= v.latency.p95_ms &&
-      v.trace.every((r, i) => r.before.groups.length === groups[i]))
+      v.trace.every((r, i) => r.before.groups.length === groups[i] &&
+        r.tokens <= (version === 2 && v.name.endsWith('/2048') ? 2048 : 1024)))
 })
 type Variant = z.infer<typeof variant>
 type Stage = z.infer<typeof stage>
@@ -68,20 +85,27 @@ function Coverage({ title, data }: {title: string; data: Stage}) {
 
 function Comparison({ data }: { data: z.infer<typeof report> }) {
   const { variants, provisional, split, papers, losses } = data
-  const [pair, setPair] = useState(['structure-minilm/hybrid/flat',
+  const [pair, setPair] = useState(data.version === 2 ?
+    ['mini-structure-224/minilm/hybrid/flat/1024', 'mini-structure-224/bge-m3/hybrid/flat/1024'] :
+    ['structure-minilm/hybrid/flat',
     provisional ? 'structure-minilm/hybrid/neighbors' : 'structure-bge-m3/hybrid/flat'])
   const [query, select] = useState(0)
   const [a, b] = pair.map(name => variants.find(v => v.name === name)!)
-  const parts = pair.map(name => name.replace('-', '/').split('/'))
-  const changed = ['chunking', 'encoder', 'ranking or selection', 'expansion'].filter((_, i) => parts[0][i] !== parts[1][i])
+  const parts = pair.map(name => (data.version === 2 ? name : name.replace('-', '/')).split('/'))
+  const changed = ['chunking', 'encoder', 'ranking or selection', 'expansion', 'evidence budget'].filter((_, i) => parts[0][i] !== parts[1][i])
+  const pipeline = parts[0][1] !== parts[1][1] && parts.every(([chunks, model]) =>
+    chunks.startsWith(model === 'minilm' ? 'mini-' : 'bge-'))
   const deltas = a.trace.map((row, i) => row.after.group_recall === null ? null :
     b.trace[i].after.group_recall! - row.after.group_recall)
   const judged = deltas.filter(d => d !== null)
   const wins = judged.filter(d => d > 0).length
   return <>
     <h2>{provisional ? 'Provisional pilot' : 'Reviewed'} · {split} · {papers} papers</h2>
-    <p>Top {data.k} children · {data.cap} tokens · {judged.length} answerable · {deltas.length - judged.length} controls</p>
-    <p>Changed settings · {changed.join(', ')}</p>
+    <p>Top {data.k} children · {data.version === 1 ? '1024 tokens' : 'Shared MiniLM evidence counter'} · {judged.length} answerable · {deltas.length - judged.length} controls</p>
+    {split === 'reserved' && <p>Previously inspected questions. This split is no longer unseen.</p>}
+    <p>Changed settings · {changed.join(', ')}
+      {pipeline ? ' · Model-native pipelines' : changed.length === 1 && changed[0] === 'encoder' ? ' · Encoder only' : ''}
+    </p>
     <p>Second variant by packed group recall · {wins} {wins === 1 ? 'win' : 'wins'} · {
       judged.filter(d => d === 0).length} ties · {judged.filter(d => d < 0).length} losses</p>
     <label>Paper question<select value={query} onChange={e => select(Number(e.target.value))}>
@@ -136,8 +160,9 @@ export function PaperReports() {
     fail(false)
     if (!file) return
     try {
-      if (file.size > 512 * 1024) throw new Error()
+      if (file.size > 3 * 1024 * 1024) throw new Error()
       const parsed = report.parse(JSON.parse(await file.text()))
+      if (parsed.version === 1 && file.size > 512 * 1024) throw new Error()
       if (request === seq.current) show(parsed)
     } catch {
       if (request === seq.current) fail(true)
@@ -145,9 +170,9 @@ export function PaperReports() {
   }
   return <details className="paper-reports">
     <summary>Compare saved full-paper results</summary>
-    <p>Open a local summary from <code>python -m eval.check_papers</code>. The file stays in this tab.</p>
+    <p>Open a local summary from <code>python -m eval.check_papers</code> or <code>eval.native</code>. The file stays in this tab.</p>
     <input type="file" aria-label="Full-paper summary" accept=".json" onChange={e => load(e.target.files?.[0])} />
-    {error && <p role="alert">Choose a checked full-paper summary up to 512 KiB.</p>}
+    {error && <p role="alert">Choose a checked full-paper summary up to 512 KiB, or a native comparison up to 3 MiB.</p>}
     {data && <Comparison data={data} />}
   </details>
 }

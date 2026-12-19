@@ -47,6 +47,7 @@ def private(tmp_path, monkeypatch, toy_counter):
     tok = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tok)
+    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: tok)
     monkeypatch.setattr(docling_parser, "parser_identity", lambda: "pinned")
     monkeypatch.setattr(docling_parser, "inspect_document", lambda *args: inspection)
     monkeypatch.setattr(dense, "available", lambda spec: True)
@@ -90,7 +91,8 @@ def test_activate_restart_rechunk_remove(private, monkeypatch):
             result = api.post("/search", json=query(key, mode="hybrid")).json()
             assert result["encoder"]["key"] == model
             ids.append({h["passage_id"] for h in result["results"]})
-        assert ids[0] == ids[1] == {h["passage_id"] for h in hits}
+        assert ids[0] == {h["passage_id"] for h in hits}
+        assert ids[1] and ids[1].isdisjoint(ids[0])
         assert api.post(path + "/projection", json={}).status_code == 503
         assert api.get("/search/catalog").json()[0]["dense_backends"] == ["numpy"]
         assert api.post("/search", json=query(key, mode="dense")).status_code == 200
@@ -113,6 +115,7 @@ def test_cli_and_changed_original(private):
         return cli.run(cli.parse_args(["library", "--root", str(root), *args]))
 
     build = run("build", key)
+    assert build["model"] == "lexical" and build["chunking"]["limit"] == 224
     assert run("inspect", key, doc)["title"] == "Synthetic"
     assert run("search", key, "--query", "timing")["results"][0]["document_id"] == doc
     path = root / "builds" / key / build["bundle_id"]
@@ -181,9 +184,11 @@ def test_cannot_retire_in_use_snapshot(private, monkeypatch):
 
 
 @pytest.mark.parametrize("damage", ["revision", "tokenizer_revision", "width", "swap", "nan", "norm"])
-def test_bad_matrix_or_profile_cannot_activate(private, damage):
+def test_bad_matrix_or_profile_cannot_activate(private, damage, monkeypatch):
     root, key, _ = private
     with catalog(root) as lib:
+        inspection = _inspection(lib.members(key)[0], "retrieval " * 530 + "timing")
+        monkeypatch.setattr(docling_parser, "inspect_document", lambda *args: inspection)
         meta = collections.build(lib, key, model="bge-m3")
         path = collections.active_path(lib, key)
     info = meta["dense"]
@@ -517,3 +522,44 @@ def test_empty_library_stream_limits_and_arxiv(tmp_path, monkeypatch):
         imported = api.post(path, json={"arxiv": "https://arxiv.org/abs/2401.01234v1"}).json()
         assert imported["member"]["resolved_url"] == "https://arxiv.org/pdf/2401.01234v1"
         assert not list((tmp_path / ".staging").iterdir())
+
+
+def test_shared_passages_preserve_ids_across_encoders(private, tmp_path):
+    root, key, _ = private
+    with catalog(root) as lib:
+        source = collections.build(lib, key, model="lexical")
+        original = collections.active_path(lib, key)
+        for model in dense.PROFILES:
+            meta = indexing.add_dense(original, tmp_path / model, model)
+            assert meta["chunks_sha256"] == source["chunks_sha256"]
+            assert meta["row_map_sha256"] == source["row_map_sha256"]
+            assert meta["dense"]["encoder"] == dense.PROFILES[model]
+
+
+def test_bge_defaults_and_explicit_lightweight_collection(tmp_path):
+    assert cli.parse_args(["library", "create", "New"]).model == "bge-m3"
+    assert search.CreateRequest(name="New").model == "bge-m3"
+    with catalog(tmp_path / "library") as lib:
+        original = lib.create("Light", model="minilm")
+        assert lib.create("New")["model"] == "bge-m3"
+        assert lib.collection(original["id"])["model"] == "minilm"
+
+
+def test_bge_failure_never_substitutes_minilm(private, monkeypatch):
+    root, key, _ = private
+
+    def missing():
+        raise ValueError("missing BGE assets")
+
+    with catalog(root) as lib:
+        collections.build(lib, key, model="minilm")
+        with monkeypatch.context() as mock:
+            mock.setattr(token_windows, "bge_tokenizer", missing)
+            with pytest.raises(ValueError, match="missing BGE"):
+                collections.build(lib, key, model="bge-m3")
+        assert lib.collection(key)["model"] == "bge-m3"
+        assert lib.collection(key)["status"] == "failed"
+        meta = collections.build(lib, key)
+        assert collections.chunk_settings(meta)["profile"] == "bge-m3"
+        assert collections.chunk_settings(meta)["limit"] == 512
+        assert meta["dense"]["encoder"] == dense.BGE

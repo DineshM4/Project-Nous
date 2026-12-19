@@ -300,6 +300,10 @@ const collection = z.object({
   id, name: id, bundle_alias: id, read_only: z.boolean(),
   status: z.enum(['ready', 'empty', 'dirty', 'building', 'failed', 'unavailable']),
   member_count: offset, passage_count: offset, active_digest: digest.nullable(), last_error: id.nullish(),
+  chunking: z.object({
+    profile: id, limit: positive, parent_limit: positive, overlap: offset.nullable(),
+    boundary_model: id.nullable(), threshold: z.number().nullable(),
+  }).optional(),
   preset: id, model: id.nullable(), modes: z.array(mode), dense_backends: z.array(backend),
 }).refine(c => (c.status === 'ready') === !!c.active_digest && (c.read_only
   ? c.bundle_alias === c.id && /^[\w-]+$/.test(c.id)

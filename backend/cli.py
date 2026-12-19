@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ingestion import scifact
+from ingestion.library import DEFAULT_MODEL
 from ingestion.contracts import ROOT
 from ingestion.ingest_papers import FIXTURE, PAPERS, AcquisitionError, acquire_papers, pdf_manifest
 
@@ -39,7 +40,7 @@ def parse_args(argv):
     create = actions.add_parser("create")
     create.add_argument("name")
     create.add_argument("--preset", default="structure")
-    create.add_argument("--model", default="minilm")
+    create.add_argument("--model", choices=("lexical", *dense.PROFILES), default=DEFAULT_MODEL)
     for action in ("build", "project", "search", "members", "import", "inspect", "chunks", "remove"):
         sub = actions.add_parser(action)
         sub.add_argument("collection")
@@ -58,7 +59,10 @@ def parse_args(argv):
             sub.add_argument("document")
         if action == "chunks":
             sub.add_argument("--preset", choices=("fixed", "sliding", "structure", "semantic"))
-            sub.add_argument("--limit", type=int, default=224, help="MiniLM input limit including special tokens")
+            sub.add_argument("--profile", choices=("minilm", "bge-m3"))
+            sub.add_argument("--boundary-model", choices=("minilm", "bge-m3"))
+            sub.add_argument("--limit", type=int)
+            sub.add_argument("--parent-limit", type=int)
             sub.add_argument("--overlap", type=int)
             sub.add_argument("--minimum", type=int)
             sub.add_argument("--threshold", type=float)
@@ -75,6 +79,7 @@ def parse_args(argv):
     build.add_argument("--out", type=Path, required=True)
 
     extend = commands.add_parser("add-dense", help="extend a lexical index with aligned MiniLM or BGE-M3 vectors")
+    extend.add_argument("--window-profile", choices=("minilm", "bge-m3"))
     extend.add_argument("--model", choices=("minilm", "bge-m3"), default="minilm")
     extend.add_argument("--from-bundle", type=Path, required=True)
     extend.add_argument("--out", type=Path, required=True)
@@ -103,6 +108,8 @@ def run_library(args):
         if args.action == "build":
             meta = collections.build(library, args.collection, preset=args.preset, model=args.model)
             return {"bundle_alias": meta["source"]["dataset_id"], "bundle_id": meta["bundle_id"],
+                    "model": meta.get("dense", {}).get("encoder", {}).get("key", "lexical"),
+                    "chunking": collections.chunk_settings(meta),
                     "passage_count": meta["passage_count"], "cleanup_pending": collections.retire(library)}
         if args.action == "project":
             return collections.project(library, args.collection, repair=args.repair)
@@ -145,12 +152,14 @@ def run_library(args):
 
         from dataclasses import asdict
         from .chunking import ChunkConfig, chunk_document
-        from .token_windows import TokenBudget
 
-        preset = args.preset or library.collection(args.collection)["preset"]
-        config = ChunkConfig(preset=preset, limit=args.limit, overlap=args.overlap, minimum=args.minimum,
+        state = library.collection(args.collection)
+        profile = args.profile or ("minilm" if state["model"] == "lexical" else state["model"])
+        limits = {k: v for k, v in vars(args).items() if k in ("limit", "parent_limit") and v is not None}
+        config = ChunkConfig(preset=args.preset or state["preset"], profile=profile, **limits,
+                             boundary_model=args.boundary_model, overlap=args.overlap, minimum=args.minimum,
                              threshold=args.threshold, hierarchy=not args.no_hierarchy)
-        budget = TokenBudget.minilm(config.limit)
+        budget = config.budget()
         config.boundaries(budget)
         document = inspect_document(library, args.collection, args.document)
         return asdict(chunk_document(document, config, budget=budget))
@@ -170,7 +179,7 @@ def run(args):
             records = pdf_records(FIXTURE if args.collection == "fixture" else PAPERS)
         return indexing.build_lexical(args.out, *records)
     if args.command == "add-dense":
-        return indexing.add_dense(args.from_bundle, args.out, args.model)
+        return indexing.add_dense(args.from_bundle, args.out, args.model, window_profile=args.window_profile)
 
     with indexing.open_index(args.bundle) as index:
         if args.command == "verify":

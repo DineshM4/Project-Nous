@@ -93,3 +93,26 @@ test('open the checked six-paper pilot at narrow width', async ({page}) => {
   await page.setViewportSize({width:320, height:760})
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
+
+test('separate shared inputs, native pipelines and evidence budgets', async ({page}) => {
+  const root = process.env.NOUS_NATIVE_REPORTS
+  test.skip(!root, 'requires local Phase 7B summaries')
+  await page.goto('/')
+  await page.getByText('Compare saved full-paper results').click()
+  const section = page.locator('.paper-reports')
+  for (const split of ['development', 'reserved']) {
+    await page.getByLabel('Full-paper summary').setInputFiles(root + '/' + split + '/summary.json')
+    await expect(section).toContainText('Reviewed · ' + split)
+    await expect(section).toContainText('Encoder only')
+    if (split === 'reserved') await expect(section).toContainText('Previously inspected')
+    const second = page.getByLabel('Second variant')
+    await second.selectOption('bge-structure-512/bge-m3/hybrid/flat/1024')
+    await expect(section).toContainText('Model-native pipelines')
+    await page.getByLabel('First variant').selectOption('mini-structure-224/bge-m3/hybrid/flat/1024')
+    await expect(section).toContainText('Changed settings · chunking')
+    await second.selectOption('bge-structure-512/bge-m3/hybrid/parent/2048')
+    await expect(section).toContainText('chunking, expansion, evidence budget')
+    await page.setViewportSize({width: 320, height: 760})
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+})

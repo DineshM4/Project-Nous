@@ -83,22 +83,28 @@ def extract(config, cache):
             (cache / (name + ".json")).write_text(inspection.model_dump_json(), encoding="utf-8")
 
 
-def build(papers, preset, cfg, target):
-    settings = chunking.ChunkConfig(preset=preset, limit=cfg["limit"],
-                                    threshold=cfg["semantic_threshold"] if preset == "semantic" else None)
+def build(papers, preset, cfg, target, *, settings=None, unit_cache=None):
+    if settings is None:
+        settings = chunking.ChunkConfig(preset=preset, limit=cfg["limit"],
+                                        threshold=cfg["semantic_threshold"] if preset == "semantic" else None)
     start = perf_counter()
     records = []
+    budget = settings.budget()
     for name, paper in papers.items():
-        chunks = chunking.chunk_document(paper, settings)
+        chunks = chunking.chunk_document(paper, settings, budget=budget, unit_cache=unit_cache)
         records.append((paper, chunks, dict(title=paper.title or name, attribution=name,
                                             license="See pinned manifest", reuse="Private evaluation")))
     chunk_ms = (perf_counter() - start) * 1000
     source = dict(dataset_id="paper-evaluation" if len(papers) == 6 else "development-pilot", transform="private-pdf-v1",
                   members={d.document_id: d.sha256 for d in papers.values()}, boundaries=records[0][1].boundaries)
+    if preset == "semantic":
+        source["boundary_inputs"] = sum(g.unit_count for _, g, _ in records)
     lengths = sorted(c.token_count for _, group, _ in records for c in group.children)
     start = perf_counter()
     meta = indexing.build_rows(target, source, snapshot.private(records))
-    return dict(chunks_sha256=meta["chunks_sha256"], chunks=len(lengths), tokens=sum(lengths),
+    return dict(boundary_inputs=source.get("boundary_inputs", 0),
+                inference_ms=1000 * sum(g.inference_seconds for _, g, _ in records),
+                chunks_sha256=meta["chunks_sha256"], chunks=len(lengths), tokens=sum(lengths),
                 boundaries=source["boundaries"], papers={d.document_id: len(g.children) for d, g, _ in records},
                 lexical_bytes=sum(p.stat().st_size for p in target.iterdir()),
                 token_median=median(lengths), token_p95=lengths[math.ceil(.95 * len(lengths)) - 1],
@@ -133,11 +139,17 @@ def assess(index, question, ranked, expansion, cap):
                 evidence_ids=[e.id for e in packed.evidence], packing_ms=elapsed)
 
 
-def measure(index, cfg, questions, variants):
+def measure(index, cfg, questions, variants, *, budgets=None):
     """Rotate methods. Replay all expansions against each unchanged ordered child ranking."""
     seen, samples, errors = {}, [], []
     branches, hybrid_ranks = {}, {}
     expansions = {name: ("flat", "neighbors", "parent") if name == "hybrid" else ("flat",) for name in variants}
+    def plans(variant):
+        for cap in budgets or [cfg["context_tokens"]]:
+            for expansion in expansions[variant]:
+                label = f"{expansion}/{cap}" if budgets else expansion
+                yield label, expansion, cap
+
     k = cfg["k"]
     for turn in range(4):
         offset = turn % len(variants)
@@ -165,8 +177,8 @@ def measure(index, cfg, questions, variants):
                             original = [m["passage_id"] for m in moves[:k]]
                         if hybrid_ranks.setdefault(question.id, original) != original:
                             raise ValueError("hybrid cutoff changed before selection")
-                    for expansion in expansions[variant]:
-                        row = assess(index, question, ranked, expansion, cfg["context_tokens"])
+                    for expansion, policy, cap in plans(variant):
+                        row = assess(index, question, ranked, policy, cap)
                         packing_ms = row.pop("packing_ms")
                         if not turn:
                             continue
@@ -181,7 +193,7 @@ def measure(index, cfg, questions, variants):
                     errors.append(dict(variant=variant, qid=question.id, turn=turn, error=type(exc).__name__))
     results = {}
     for variant in variants:
-        for expansion in expansions[variant]:
+        for expansion, _, _ in plans(variant):
             rows = []
             timings = [s for s in samples if s["variant"] == variant and s["expansion"] == expansion]
             for q in questions:

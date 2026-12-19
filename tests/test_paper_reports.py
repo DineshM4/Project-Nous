@@ -8,7 +8,7 @@ import pytest
 
 from backend import dense, indexing, reranker, token_windows
 from backend.chunking import Slice
-from eval import check_papers, pilot
+from eval import check_papers, native, pilot
 from ingestion.contracts import Element, ElementLocation, Inspection, Section, digest
 
 
@@ -56,6 +56,29 @@ def test_measure_export_and_verified_index_reuse(monkeypatch, tmp_path, toy_coun
     reranked["reranker"]["movements"][0]["displacement"] += 1
     with pytest.raises(ValueError, match="movements"):
         check_papers.check_order(report["config"], "rerank", reranked, row)
+    # The native runner uses the same scorer and traces. Repack both caps from one ranking.
+    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: toy_counter)
+    monkeypatch.setattr(native, "version", lambda name: "synthetic-test")
+    import sys
+    process = SimpleNamespace(memory_info=lambda: SimpleNamespace(rss=0))
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(Process=lambda: process))
+    path = tmp_path / "native"
+    native.run(path, tmp_path, None, "development")
+    manifest = json.loads((path / "development/manifest.json").read_bytes())
+    results = manifest["variants"]
+    control = results[native.SHARED + "/minilm"]
+    assert control["chunks_sha256"] == results[native.SHARED + "/bge-m3"]["chunks_sha256"]
+    assert control["chunks_sha256"] != results[native.PRIMARY + "/bge-m3"]["chunks_sha256"]
+    assert len(results) == 9 and len(control["results"]) == 8
+    assert manifest["builds"]["bge-semantic-512-t70"]["inference_ms"] == 0
+    native.freeze(path)
+    with pytest.raises(FileExistsError):
+        native.freeze(path)
+    with pytest.raises(ValueError, match="overlap"):
+        native.run(path, tmp_path, None, "reserved")
+    (path / "development/mini-structure-224-minilm.json").write_text("{}")
+    with pytest.raises(ValueError, match="changed development"):
+        native.frozen(path)
     monkeypatch.setattr(indexing, "add_dense", lambda *args: pytest.fail("rebuilt a verified index"))
     replay = pilot.run(None, tmp_path, repeat, six=True, reuse=original)
     assert replay["status"] == "complete" and replay["comparisons"] == report["comparisons"]

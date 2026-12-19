@@ -54,7 +54,8 @@ def score(query, passages):
             pairs = model.tokenizer(queries, passages, add_special_tokens=True, padding=False,
                                     truncation=False, verbose=False)["input_ids"]
             if any(len(tokens) > SPEC["max_wordpieces"] for tokens in pairs):
-                raise PairTooLong("MiniLM accepts at most 512 tokens per query and passage including separators.")
+                raise PairTooLong("MiniLM accepts at most 512 tokens per query and passage including separators. "
+                                  "Disable reranking or rebuild with smaller chunks.")
             logits = model.predict(list(zip(queries, passages, strict=True)), batch_size=SPEC["batch_size"],
                                    show_progress_bar=False, convert_to_numpy=True)
         except PairTooLong:

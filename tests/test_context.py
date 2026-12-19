@@ -204,3 +204,11 @@ def test_duplicate_id_and_mmr_keep_highest_ranked_text(make_pool, toy_counter):
     expanded = context.pack_ranked(sources, hits, 1024, "parent")
     assert expanded.evidence[0].text == "same\nother"
     assert expanded.decisions[0].attempts[1].reason == "duplicate"
+
+
+def test_large_children_still_use_shared_evidence_budget(make_pool, toy_counter):
+    sources, hits = make_pool(["first " * 700, "second " * 700])
+    small, large = (context.pack_ranked(sources, hits, cap) for cap in (1024, 2048))
+    assert small.supplied_ids == ["0"] and small.decisions[1].decision == "over_budget"
+    assert large.supplied_ids == ["0", "1"]
+    assert small.used_tokens <= 1024 < large.used_tokens <= 2048

@@ -8,27 +8,51 @@ from time import perf_counter
 from typing import Literal
 
 import numpy as np
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 
 from ingestion.contracts import Contract, Element, Inspection, digest
 from . import dense
-from .token_windows import TokenBudget
+from .token_windows import CHILD_LIMIT, TokenBudget
+
+Profile = Literal["minilm", "bge-m3"]
+PARENT_LIMIT = {"minilm": 768, "bge-m3": 1536}
+OVERLAP = {"minilm": 32, "bge-m3": 64}
+THRESHOLD = {"minilm": 0.65, "bge-m3": 0.55}
 
 
 class ChunkConfig(Contract):
     model_config = ConfigDict(strict=True, allow_inf_nan=False, frozen=True)
     preset: Literal["fixed", "sliding", "structure", "semantic"] = "structure"
-    limit: int = Field(default=224, gt=0, le=dense.MINILM["max_wordpieces"])
+    profile: Profile = "minilm"
+    limit: int = Field(default_factory=lambda d: CHILD_LIMIT[d["profile"]], gt=0)
+    parent_limit: int = Field(default_factory=lambda d: PARENT_LIMIT[d["profile"]], gt=0, le=8192)
+    boundary_model: Profile | None = None
     overlap: int | None = Field(default=None, ge=0)
     minimum: int | None = Field(default=None, ge=0)
     threshold: float | None = Field(default=None, ge=-1, le=1)
     hierarchy: bool = True
 
+    @model_validator(mode="after")
+    def validate_limits(self):
+        if self.limit > dense.PROFILES[self.profile]["max_wordpieces"]:
+            raise ValueError("chunk limit exceeds the tokenizer profile")
+        if self.hierarchy and self.limit > self.parent_limit:
+            raise ValueError("parent limit must accommodate one child")
+        if self.boundary_model and self.preset != "semantic":
+            raise ValueError("boundary model applies only to semantic chunks")
+        return self
+
+    def budget(self):
+        return TokenBudget.for_model(self.profile, self.limit)
+
     def boundaries(self, budget):
-        settings = {"version": 1, "renderer": "newline-v1", "preset": self.preset,
+        if budget.profile != self.profile or budget.limit != self.limit:
+            raise ValueError("inconsistent tokenizer or limit")
+        settings = {"version": 2, "profile": self.profile, "parent_limit": self.parent_limit,
+                    "overhead": budget.limit - budget.capacity, "renderer": "newline-v1", "preset": self.preset,
                     "limit": self.limit, "tokenizer": budget.identity}
         if self.preset == "sliding":
-            overlap = 32 if self.overlap is None else self.overlap
+            overlap = OVERLAP[self.profile] if self.overlap is None else self.overlap
             if overlap >= budget.capacity:
                 raise ValueError("sliding overlap must be below usable capacity")
             settings["overlap"] = overlap
@@ -40,8 +64,9 @@ class ChunkConfig(Contract):
             minimum = 64 if self.minimum is None else self.minimum
             if minimum > budget.capacity:
                 raise ValueError("semantic minimum exceeds usable capacity")
-            settings.update(minimum=minimum, threshold=0.65 if self.threshold is None else self.threshold,
-                            boundary_model=dense.MINILM)
+            model = self.boundary_model or self.profile
+            settings.update(minimum=minimum, threshold=THRESHOLD[model] if self.threshold is None else self.threshold,
+                            boundary_model=dense.PROFILES[model])
         elif self.minimum is not None or self.threshold is not None:
             raise ValueError("minimum and threshold apply only to semantic chunks")
         return settings
@@ -233,19 +258,25 @@ def _group(text, units, budget, settings, vectors):
     return groups
 
 
-def _embed(texts, result):
+def _embed(texts, result, spec, cache):
+    result.unit_count = len(texts)
+    if cache is not None:
+        key = digest([spec, texts])
+        if key in cache:
+            return cache[key]
     start = perf_counter()
-    matrix, truncated = dense.encode(texts, query=False)
+    matrix, truncated = dense.encode(texts, query=False, contract=spec)
     result.inference_seconds = perf_counter() - start
     if truncated:
         raise ValueError("semantic unit was truncated")
-    dense.check_vectors(matrix, len(texts))
-    result.unit_count = len(texts)
+    dense.check_vectors(matrix, len(texts), spec["width"])
+    if cache is not None:
+        cache[key] = matrix
     return matrix
 
 
 def _parents(result, stream, windows, children, budget, reliable):
-    """Bound each parent to four children and 768 content tokens, counting overlap once."""
+    """Bound each parent to four children and a separate content cap, counting overlap once."""
     first = 0
     while first < len(children):
         section = children[first].section_id
@@ -254,7 +285,7 @@ def _parents(result, stream, windows, children, budget, reliable):
         while section and last + 1 < min(first + 4, len(children)):
             if children[last + 1].section_id != section:
                 break
-            if budget.content_count(stream.text[start:windows[last + 1][1]]) > 768:
+            if budget.content_count(stream.text[start:windows[last + 1][1]]) > result.boundaries["parent_limit"]:
                 break
             last += 1
         end = windows[last][1]
@@ -268,11 +299,10 @@ def _parents(result, stream, windows, children, budget, reliable):
         first = last + 1
 
 
-def chunk_document(document: Inspection, config: ChunkConfig, *, budget: TokenBudget | None = None) -> ChunkSet:
+def chunk_document(document: Inspection, config: ChunkConfig, *, budget: TokenBudget | None = None,
+                   unit_cache: dict[str, np.ndarray] | None = None) -> ChunkSet:
     """One inspected revision in, ordered children and optional parent extents out."""
-    budget = budget or TokenBudget.minilm(config.limit)
-    if budget.limit != config.limit:
-        raise ValueError("inconsistent tokenizer limit")
+    budget = budget or config.budget()
     settings = config.boundaries(budget)
     result = ChunkSet(document.document_id, document.extraction_id, settings)
     elements = {e.element_id: e for e in document.elements}
@@ -291,8 +321,22 @@ def chunk_document(document: Inspection, config: ChunkConfig, *, budget: TokenBu
         segmenter = pysbd.Segmenter(language="en", clean=False, char_span=True)
         units = [list(_units(run, budget, segmenter, semantic, result)) for run in streams]
         if semantic and streams:
+            spec = settings["boundary_model"]
+            if spec["key"] != config.profile:
+                # Bound individual inference units without changing the final grouping budget.
+                other = TokenBudget.for_model(spec["key"], spec["max_wordpieces"])
+                for run, ranges in zip(streams, units, strict=True):
+                    split = []
+                    for start, end in ranges:
+                        text = run.text[start:end]
+                        if other.count(text) <= other.limit:
+                            split.append((start, end))
+                            continue
+                        for a, b in other.windows(text):
+                            split.extend((start+a+i, start+a+j) for i, j in budget.windows(text[a:b]))
+                    ranges[:] = split
             texts = [run.text[a:b] for run, ranges in zip(streams, units, strict=True) for a, b in ranges]
-            vectors = _embed(texts, result)
+            vectors = _embed(texts, result, spec, unit_cache)
 
     offset = 0
     boundary_id = digest(settings)

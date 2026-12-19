@@ -242,7 +242,7 @@ def test_cli_preview_preserves_catalog(tmp_path, tokenizer, monkeypatch):
     from ingestion.library import catalog
 
     with catalog(tmp_path) as library:
-        collection = library.create("Test", "fixed")
+        collection = library.create("Test", "fixed", "minilm")
     doc = document("a b c d e")
     monkeypatch.setattr(docling_parser, "inspect_document", lambda *args: doc)
     monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tokenizer)
@@ -254,3 +254,45 @@ def test_cli_preview_preserves_catalog(tmp_path, tokenizer, monkeypatch):
     assert not result["parents"] and result["children"][1]["text"] == "d e"
     with catalog(tmp_path) as library:
         assert library.collection(collection["id"]) == collection
+
+
+@pytest.mark.parametrize("profile,cap,overlap", [("minilm", 224, 32), ("bge-m3", 512, 64)])
+@pytest.mark.parametrize("preset", PRESETS)
+def test_native_profiles(monkeypatch, tokenizer, profile, cap, overlap, preset):
+    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tokenizer)
+    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: tokenizer)
+    models = []
+
+    def encode(texts, *, query, contract):
+        models.append(contract["key"])
+        return np.eye(len(texts), contract["width"], dtype=np.float32), 0
+
+    monkeypatch.setattr(dense, "encode", encode)
+    config = ChunkConfig(profile=profile, preset=preset)
+    assert config.limit == cap
+    doc = document("β 😀 word " * 600 + "end")
+    chunks = chunk_document(doc, config)
+    assert models == ([profile] if preset == "semantic" else [])
+    assert all(c.token_count <= cap for c in chunks.children)
+    assert all(p.token_count <= config.parent_limit for p in chunks.parents)
+    assert chunks == chunk_document(doc, config)
+    assert chunks.children[0].spans[0].start == 0
+    assert chunks.children[-1].spans[-1].end == len(doc.elements[0].text)
+    for a, b in zip(chunks.children, chunks.children[1:]):
+        shared = doc.elements[0].text[b.spans[0].start:a.spans[0].end]
+        assert len(shared.split()) == (overlap if preset == "sliding" else 0)
+
+
+def test_independent_semantic_model_and_parent_cap(monkeypatch, tokenizer):
+    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tokenizer)
+    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: tokenizer)
+    calls = fake_vectors(monkeypatch)
+    cfg = ChunkConfig(profile="bge-m3", preset="semantic", boundary_model="minilm")
+    result = chunk_document(document("x " * 700), cfg)
+    assert result.boundaries["boundary_model"] == dense.MINILM
+    assert max(len(s.split()) for s in calls[0]) <= 254
+    assert all(c.token_count <= 512 for c in result.children)
+    with pytest.raises(ValueError):
+        ChunkConfig(profile="bge-m3", limit=8193)
+    with pytest.raises(ValueError):
+        ChunkConfig(profile="bge-m3", parent_limit=511)

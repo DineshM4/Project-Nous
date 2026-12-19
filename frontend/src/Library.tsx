@@ -14,7 +14,7 @@ function Settings({ collection }: { collection?: Collection }) {
     <label>Preset<select name="preset" defaultValue={collection?.preset ?? 'structure'}>
       {['structure', 'fixed', 'sliding', 'semantic'].map(p => <option key={p}>{p}</option>)}
     </select></label>
-    <label>Encoder<select name="model" defaultValue={collection?.model ?? 'minilm'}>
+    <label>Encoder<select name="model" defaultValue={collection?.model ?? 'bge-m3'}>
       <option value="minilm">MiniLM</option><option value="bge-m3">BGE-M3</option>
       <option value="lexical">Lexical only</option>
     </select></label>
@@ -149,6 +149,13 @@ export function Library({ alias, select, explore }: {
         <div>
           <p>{c.read_only ? 'Read-only benchmark' : 'Private'} · {c.status} · {c.member_count} documents · {c.passage_count} chunks</p>
           <p className="hint">{[c.preset, c.model, ...c.modes, ...c.dense_backends].filter(Boolean).join(' · ')}</p>
+          {c.chunking && <p className="hint">
+            {c.chunking.profile} tokens · Child cap {c.chunking.limit} · Parent cap {c.chunking.parent_limit}
+            {c.chunking.overlap !== null && ' · Overlap ' + c.chunking.overlap}
+            {c.chunking.boundary_model && ' · Boundaries ' + c.chunking.boundary_model + ' at ' + c.chunking.threshold}
+          </p>}
+          {c.model === 'bge-m3' && c.chunking?.profile === 'minilm' &&
+            <p>Rebuild to switch this index to BGE-M3 tokenization.</p>}
           {c.active_digest && <small>Active build {c.active_digest}</small>}
           {c.last_error && <p className="error">{c.last_error}</p>}
         </div>
@@ -166,9 +173,10 @@ export function Library({ alias, select, explore }: {
           {docs.map(doc => <Document key={doc.document_id} doc={doc} c={c}
             remove={() => apply('Remove ' + doc.reference + '?', path + '/documents/' + doc.document_id)} />)}
           <form name="build" className="method intake" onSubmit={submit}>
-            <Settings collection={c} />
+            <Settings key={c.id + c.model + c.preset} collection={c} />
             <button className="run-search" disabled={!c.member_count}>{c.status === 'failed' ? 'Retry build' : c.active_digest ? 'Rebuild' : 'Build index'}</button>
           </form>
+          {c.active_digest && <small>Changes to the preset or encoder take effect after a rebuild.</small>}
           <div className="actions">
             {c.active_digest && c.model !== 'lexical' && <>
               {!projected && <button onClick={() => apply('Verifying projection…', path + '/projection', {})}>Enable Qdrant</button>}

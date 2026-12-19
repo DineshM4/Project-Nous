@@ -15,6 +15,7 @@ from .ingest_papers import MAX_PDF_BYTES
 
 
 DEFAULT_ROOT = ROOT / "work/library"
+DEFAULT_MODEL = "bge-m3"
 
 
 def directory(path: Path) -> Path:
@@ -97,7 +98,7 @@ class Library:
             raise ValueError("unknown private collection")
         return dict(row)
 
-    def create(self, name: str, preset="structure", model="minilm"):
+    def create(self, name: str, preset="structure", model=DEFAULT_MODEL):
         name = name.strip()
         if not name or len(name) > 120 or not name.isprintable():
             raise ValueError("invalid collection name")

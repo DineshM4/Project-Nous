@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import collections, context, dense, indexing, qdrant_index, retrieval
+from backend import collections, context, dense, indexing, qdrant_index, retrieval, token_windows
 from eval.qdrant_benchmark import fidelity
 from ingestion.ingest_papers import import_pdf
 from ingestion.library import catalog
@@ -23,11 +23,17 @@ def test_private_round_trip(tmp_path):
         with catalog(root) as lib:
             meta = collections.build(lib, key, model=model)
             assert meta["dense"]["truncated_documents"] == 0
+            # Trailing spaces and Unicode exercise the XLM-R tokenizer conversion.
+            budget = token_windows.TokenBudget.for_model(model)
+            texts = ["test  ", "Σ 😀\n\t １", "word " * 600]
+            runtime = dense._load(spec).tokenizer(texts, truncation=False, verbose=False)["input_ids"]
+            assert [budget.tokenizer.encode(t).ids for t in texts] == runtime
         with catalog(root) as lib, indexing.open_index(collections.active_path(lib, key)) as index:
             collections.verify_active(lib, key, index.manifest)
             rows = index.dense
             assert rows.vectors.shape == (meta["passage_count"], spec["width"])
-            assert rows.ids == (expected or rows.ids)
+            assert meta["source"]["boundaries"]["profile"] == model
+            assert expected is None or set(expected).isdisjoint(rows.ids)
             expected = rows.ids
             for mode in retrieval.MODES:
                 result = retrieval.search(index, "retrieval timing", mode=mode, document_ids=[doc])

@@ -82,7 +82,7 @@ def _verify_rows(db, meta):
     rows = snapshot.read_rows(db)
     if db.execute("PRAGMA foreign_key_check").fetchone() or digest(rows) != meta["chunks_sha256"]:
         raise ValueError("snapshot foreign key or logical checksum mismatch")
-    documents, originals = snapshot.verify(rows, meta["source"])
+    documents, originals = snapshot.verify(rows, meta["source"], meta.get("dense", {}).get("native_windows"))
     if originals:
         _check_native(meta["source"], documents, originals)
         originals.sort(key=lambda p: p["passage_id"])
@@ -222,7 +222,7 @@ def _publish(stage, output, meta):
     return stored
 
 
-def add_dense(source, output, model="minilm"):
+def add_dense(source, output, model="minilm", *, window_profile=None):
     """Derive bounded native children when necessary. Preserve whole-record lexical controls."""
     from .token_windows import TokenBudget
 
@@ -231,27 +231,34 @@ def add_dense(source, output, model="minilm"):
     with open_index(source) as index:
         if index.dense is not None:
             raise ValueError("expected a lexical-only source")
+        dataset = index.manifest["source"]["dataset_id"]
+        windows = None
+        if dataset in (ingest_papers.PAPERS, scifact.DATASET):
+            budget = TokenBudget.for_model(window_profile or model)
+            windows = {"tokenizer": budget.identity, "limit": budget.limit}
+        elif window_profile is not None:
+            raise ValueError("window profile applies only to native paper and SciFact records")
         if output.exists() or output.is_symlink():
             with open_index(output) as existing:
                 info = existing.manifest.get("dense", {})
                 if info.get("base") != index.manifest["bundle_id"] or info.get("encoder") != spec:
                     raise ValueError("different source or encoder at output")
+                if info.get("native_windows") != windows:
+                    raise ValueError("different window profile at output, use a fresh directory")
                 return existing.manifest
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=output.parent) as tmp:
             base = Path(tmp) / "bounded"
-            dataset = index.manifest["source"]["dataset_id"]
-            if dataset in (ingest_papers.PAPERS, scifact.DATASET):
+            if windows:
                 documents, passages = snapshot.verify(snapshot.read_rows(index.db), index.manifest["source"])
-                budget = TokenBudget.minilm(224)
                 rows = snapshot.native(documents, passages, budget)
                 build_rows(base, index.manifest["source"], rows, index.manifest["records_sha256"])
                 with open_index(base) as bounded:
-                    return _encode(bounded, base, output, spec, index.manifest["bundle_id"], budget.identity)
+                    return _encode(bounded, base, output, spec, index.manifest["bundle_id"], windows)
             return _encode(index, Path(source), output, spec, index.manifest["bundle_id"])
 
 
-def _encode(index, source, output, spec, base, tokenizer=None):
+def _encode(index, source, output, spec, base, windows=None):
     with TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "dense"
         stage.mkdir()
@@ -275,6 +282,6 @@ def _encode(index, source, output, spec, base, tokenizer=None):
                          "records_sha256": meta["records_sha256"], "row_map_sha256": meta["row_map_sha256"],
                          "chunks_sha256": meta["chunks_sha256"], "alignment_sha256": dense.alignment(ids, matrix),
                          "truncated_documents": 0}
-        if tokenizer:
-            meta["dense"]["native_windows"] = {"tokenizer": tokenizer, "limit": 224}
+        if windows:
+            meta["dense"]["native_windows"] = windows
         return _publish(stage, output, meta)

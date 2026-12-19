@@ -564,3 +564,34 @@ def test_mmr_reuses_one_encoding_and_only_reorders_final_candidates(toy_counter,
         assert run["results"] == original["results"] and run["branches"] == original["branches"]
         assert run["context"].supplied_ids == run["mmr"] == ["c", "a", "b"]
         assert calls == [(True, ["pebble"])] and run["timings_ms"]["mmr"] >= 0
+
+
+def test_native_and_shared_scifact_windows(tmp_path, monkeypatch, toy_counter):
+    import json
+    from backend import dense, indexing, token_windows
+    from ingestion import scifact
+    from ingestion.contracts import checksum
+
+    docs, passages = scifact.corpus_records(json.dumps(
+        {"_id": "1", "title": "Café", "text": "word " * 700 + "end"}).encode())
+    source = dict(dataset_id=scifact.DATASET, archive_sha256=scifact.ARCHIVE_SHA256)
+    lexical = tmp_path / "lexical"
+    indexing.build_lexical(lexical, source, docs, passages)
+    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: toy_counter)
+    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: toy_counter)
+    monkeypatch.setattr(dense, "encode", lambda texts, *, query, contract:
+                        (np.eye(len(texts), contract["width"], dtype=np.float32), 0))
+    baseline = indexing.add_dense(lexical, tmp_path / "mini")
+    control = indexing.add_dense(lexical, tmp_path / "shared", "bge-m3", window_profile="minilm")
+    assert baseline["chunks_sha256"] == control["chunks_sha256"]
+    assert control["dense"]["native_windows"]["limit"] == 224
+    manifest = tmp_path / "shared/bundle.json"
+    original = checksum(manifest)
+    with pytest.raises(ValueError, match="different window"):
+        indexing.add_dense(lexical, tmp_path / "shared", "bge-m3")
+    assert checksum(manifest) == original
+    native = indexing.add_dense(lexical, tmp_path / "native", "bge-m3")
+    assert native["dense"]["native_windows"]["limit"] == 512
+    with indexing.open_index(tmp_path / "native") as index:
+        assert index.dense.vectors.shape == (2, 1024)
+        assert "".join(row[0] for row in index.db.execute("SELECT text FROM chunks ORDER BY ordinal")) == passages[0]["text"]

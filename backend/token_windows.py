@@ -1,4 +1,4 @@
-"""Offline MiniLM input accounting and character-preserving token windows."""
+"""Offline encoder input accounting and character-preserving token windows."""
 
 from bisect import bisect_left, bisect_right
 from hashlib import sha256
@@ -25,19 +25,37 @@ def minilm_tokenizer() -> Tokenizer:
     return Tokenizer.from_buffer(data)
 
 
+# Boundary defaults are independent from the immutable vector contracts.
+CHILD_LIMIT = {"minilm": 224, "bge-m3": 512}
+
+
+def bge_tokenizer():
+    """Load the same XLM-R conversion used by inference, without loading model weights."""
+    from transformers import XLMRobertaTokenizer
+
+    spec = dense.BGE
+    for name in ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "sentencepiece.bpe.model"):
+        path = try_to_load_from_cache(spec["model"], name, revision=spec["tokenizer_revision"])
+        if not isinstance(path, str) or sha256(Path(path).read_bytes()).hexdigest() != spec["files"][name]:
+            raise ValueError(f"Missing or incompatible pinned BGE-M3 {name}")
+    return XLMRobertaTokenizer.from_pretrained(Path(path).parent, local_files_only=True).backend_tokenizer
+
+
 class TokenBudget:
-    def __init__(self, tokenizer: Tokenizer, limit: int, prompt: str = ""):
+    def __init__(self, tokenizer: Tokenizer, limit: int, prompt: str = "", *, profile="minilm"):
         # The saved MiniLM tokenizer pads and truncates at 128 by default.
         tokenizer.no_truncation()
         tokenizer.no_padding()
         self.tokenizer = tokenizer
-        if type(limit) is not int or not 0 < limit <= dense.MINILM["max_wordpieces"]:
-            raise ValueError(f"limit must be an integer from 1 to {dense.MINILM["max_wordpieces"]}")
+        self.profile = profile
+        maximum = dense.PROFILES[profile]["max_wordpieces"]
+        if type(limit) is not int or not 0 < limit <= maximum:
+            raise ValueError(f"limit must be an integer from 1 to {maximum}")
         self.limit = limit
         self.prompt = prompt
         self.capacity = limit - self.count("")
         if self.capacity <= 0:
-            raise ValueError(f"limit must fit content and overhead within {dense.MINILM["max_wordpieces"]} tokens")
+            raise ValueError(f"limit must fit content and overhead within {maximum} tokens")
         self.identity = {
             "runtime": tokenizers.__version__, "prompt": prompt,
             "tokenizer_sha256": sha256(tokenizer.to_str().encode()).hexdigest(),
@@ -47,6 +65,18 @@ class TokenBudget:
     def minilm(cls, limit: int):
         budget = cls(minilm_tokenizer(), limit, dense.MINILM["document_prompt"])
         budget.identity.update(model=dense.MINILM["model"], revision=dense.MINILM["revision"], file_sha256=TOKENIZER_SHA256)
+        return budget
+
+    @classmethod
+    def for_model(cls, profile, limit=None):
+        if limit is None:
+            limit = CHILD_LIMIT[profile]
+        if profile == "minilm":
+            return cls.minilm(limit)
+        spec = dense.PROFILES[profile]
+        budget = cls(bge_tokenizer(), limit, spec["document_prompt"], profile=profile)
+        budget.identity.update(model=spec["model"], revision=spec["tokenizer_revision"],
+                               file_sha256=spec["files"]["tokenizer.json"])
         return budget
 
     def count(self, text: str) -> int:

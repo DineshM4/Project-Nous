@@ -130,9 +130,33 @@ def inspection(db, doc):
     return Inspection(**json.loads(header), sections=sections, elements=elements)
 
 
-def verify(rows, source):
+def verify(rows, source, windows=None):
     """Check all source intervals in document order and reconstruct each derived string."""
     private = source.get("transform") == "private-pdf-v1"
+    parent_limit = 768
+    bounds = source.get("boundaries", {})
+    if windows or bounds.get("version") == 2:
+        from . import dense
+        from .token_windows import CHILD_LIMIT
+
+        settings = windows or bounds
+        tokenizer = settings["tokenizer"]
+        profile = next((k for k, v in dense.PROFILES.items() if tokenizer["model"] == v["model"]), None)
+        spec = dense.PROFILES.get(profile)
+        if (not spec or tokenizer["revision"] != spec["tokenizer_revision"]
+                or tokenizer["file_sha256"] != spec["files"]["tokenizer.json"]
+                or tokenizer["prompt"] != spec["document_prompt"]
+                or not 0 < settings["limit"] <= spec["max_wordpieces"]):
+            raise ValueError("incompatible tokenizer profile")
+        if windows:
+            if private or windows["limit"] != CHILD_LIMIT[profile]:
+                raise ValueError("incompatible native windows")
+        else:
+            parent_limit = bounds["parent_limit"]
+            if bounds["profile"] != profile or not 0 < parent_limit <= 8192:
+                raise ValueError("invalid chunk profile or parent limit")
+            if bounds["preset"] == "semantic":
+                dense.profile(bounds["boundary_model"])
     docs = {doc: json.loads(data) for doc, data, _ in rows["documents"]}
     sections, elements, parents = {}, {}, {}
     positions = defaultdict(int)
@@ -188,7 +212,7 @@ def verify(rows, source):
     for pid, doc, section, kind, first, last, count in rows["parents"]:
         if not 0 <= first <= last < first + 4 or section and sections[section] != doc:
             raise ValueError("invalid parent extent")
-        if private and (not 0 < count <= 768 or section is None and first != last):
+        if private and (not 0 < count <= parent_limit or section is None and first != last):
             raise ValueError("invalid parent bound")
         parents[pid] = (doc, section, first, last)
     spans = defaultdict(list)
@@ -232,6 +256,10 @@ def verify(rows, source):
             parts.append(raw[a:b])
         if not text.strip() or "\n".join(parts) != text or sha256(text.encode()).hexdigest() != sha:
             raise ValueError("chunk reconstruction failed")
+        if windows:
+            expected = eid if text == raw else digest([eid, a, b, windows["tokenizer"], windows["limit"]])
+            if key != expected or not 0 < count <= windows["limit"]:
+                raise ValueError("native window identity or count mismatch")
         if private and (key != digest([doc, boundary, spans[key]]) or not 0 < count <= source["boundaries"]["limit"]):
             raise ValueError("chunk identity or token count mismatch")
     if private and any(k != digest(["parent-v1", doc, family_ids[k]]) for k, (doc, *_) in parents.items()):

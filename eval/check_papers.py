@@ -79,6 +79,35 @@ def replay(index, cfg, question, row, expansion):
                 relevant_ranks=[h["rank"] for h in hits if h["document_id"] in question.relevant_document_ids])
 
 
+def checked_variants(index, cfg, questions, name, data, meta, mapping):
+    """Validate timing, ranking, source coverage and evidence replay for one immutable build."""
+    ids = [q.id for q in questions]
+    variants = []
+    for key, result in data["results"].items():
+        mode, label = key.split("/", 1)
+        expansion, _, cap = label.partition("/")
+        policy = dict(cfg, context_tokens=int(cap)) if cap else cfg
+        times = [s for s in data["samples"] if (s["variant"], s["expansion"]) == (mode, label)]
+        if ([(s["turn"], s["qid"]) for s in times] != [(t, q) for t in (1, 2, 3) for q in ids]
+                or any(not isfinite(s[k]) or s[k] < 0 for s in times for k in ("rank_ms", "packing_ms"))):
+            raise ValueError("invalid paper timing samples")
+        rows = result["rows"]
+        for row, base in zip(rows, data["results"]["hybrid/flat" + ("/1024" if cap else "")]["rows"], strict=True):
+            check_order(cfg, mode, row, base)
+            if cap and row["ranks"] != data["results"][mode + "/flat/1024"]["rows"][ids.index(row["qid"])]["ranks"]:
+                raise ValueError("packing budget changed retrieval order")
+        trace = [replay(index, policy, q, r, expansion) for q, r in zip(questions, rows, strict=True)]
+        for qid, item in zip(ids, trace, strict=True):
+            item["indexed"] = mapping[qid]
+        summary = pilot.summarize(rows, times, questions, cfg["k"])
+        del summary["rows"]
+        if summary != meta["results"][key] or dict(summary, rows=rows) != result:
+            raise ValueError("paper measures differ")
+        variants.append(dict(name=name + "/" + key, bundle_id=meta["bundle_id"], trace=trace,
+                             documents=summary["documents"], latency=summary["end_to_end"]))
+    return variants
+
+
 def verify(root, cache, labels=pilot.PILOT, reuse=None, reserved_after=None, reviewed_sha256=None):
     path = root / "manifest.json"
     report = json.loads(path.read_bytes())
@@ -115,24 +144,7 @@ def verify(root, cache, labels=pilot.PILOT, reuse=None, reserved_after=None, rev
                 mapping = pilot.mapped_groups(index, questions)
                 if mapping != report["mappings"][preset]:
                     raise ValueError("paper group mappings differ")
-                for key, result in data["results"].items():
-                    mode, expansion = key.split("/")
-                    times = [s for s in data["samples"] if (s["variant"], s["expansion"]) == (mode, expansion)]
-                    if ([(s["turn"], s["qid"]) for s in times] != [(t, q) for t in (1, 2, 3) for q in ids]
-                            or any(not isfinite(s[k]) or s[k] < 0 for s in times for k in ("rank_ms", "packing_ms"))):
-                        raise ValueError("invalid paper timing samples")
-                    rows = result["rows"]
-                    for row, base in zip(rows, data["results"]["hybrid/flat"]["rows"], strict=True):
-                        check_order(cfg, mode, row, base)
-                    trace = [replay(index, cfg, q, r, expansion) for q, r in zip(questions, rows, strict=True)]
-                    for qid, item in zip(ids, trace, strict=True):
-                        item["indexed"] = mapping[qid]
-                    summary = pilot.summarize(rows, times, questions, cfg["k"])
-                    del summary["rows"]
-                    if summary != meta["results"][key] or dict(summary, rows=rows) != result:
-                        raise ValueError("paper measures differ")
-                    variants.append(dict(name=name + "/" + key, bundle_id=meta["bundle_id"], trace=trace,
-                                         documents=summary["documents"], latency=summary["end_to_end"]))
+                variants.extend(checked_variants(index, cfg, questions, name, data, meta, mapping))
     return dict(version=1, dataset="papers", split=cfg["split"], provisional=cfg["provisional"],
                 manifest_sha256=checksum(path), labels_sha256=cfg["labels_sha256"], papers=len(papers),
                 k=cfg["k"], cap=cfg["context_tokens"], losses=[len(losses[q]) for q in ids], variants=variants)

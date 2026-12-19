@@ -39,6 +39,15 @@ def _check_snapshot(key, state, members, meta):
         raise ValueError("stale collection, rebuild required")
 
 
+def chunk_settings(meta):
+    """Expose effective settings, including the original MiniLM-only chunker."""
+    settings = meta["source"]["boundaries"]
+    return dict(profile=settings.get("profile", "minilm"), limit=settings["limit"],
+                parent_limit=settings.get("parent_limit", 768), overlap=settings.get("overlap"),
+                boundary_model=settings.get("boundary_model", {}).get("key"), threshold=settings.get("threshold"),
+                boundary_inputs=meta["source"].get("boundary_inputs"))
+
+
 def active_path(library, key):
     state = library.collection(key)
     if state["status"] != "ready" or not state["active_digest"]:
@@ -73,9 +82,9 @@ def build(library, key, *, preset=None, model=None):
     previous = library.collection(key)
     preset = previous["preset"] if preset is None else preset
     model = previous["model"] if model is None else model
-    config = chunking.ChunkConfig(preset=preset)
     if model not in (*dense.PROFILES, "lexical"):
         raise ValueError("unsupported encoder")
+    config = chunking.ChunkConfig(preset=preset, profile="minilm" if model == "lexical" else model)
     previous_members = library.members(key)
     if not previous_members:
         raise ValueError("cannot build an empty collection")
@@ -92,7 +101,7 @@ def build(library, key, *, preset=None, model=None):
         # Keep a reusable snapshot until publication so identical rebuilds can verify it in place.
         library.cleanup(keep=(key, previous["active_digest"]) if cached else None)
         records = []
-        budget = chunking.TokenBudget.minilm(config.limit)
+        budget = config.budget()
         for member in library.members(key):
             doc = member["document_id"]
             inspection = cached.get(doc) or docling_parser.inspect_document(library, key, doc)
@@ -104,6 +113,8 @@ def build(library, key, *, preset=None, model=None):
             records.append((inspection, result, metadata))
         source = dict(dataset_id="u_" + key, name=state["name"], transform="private-pdf-v1", members=members,
                       fingerprint=state["fingerprint"], parser=parser, boundaries=config.boundaries(budget))
+        if preset == "semantic":
+            source["boundary_inputs"] = sum(group.unit_count for _, group, _ in records)
         with TemporaryDirectory(dir=library.staging, prefix=".build-") as tmp:
             stage = Path(tmp) / "lexical"
             meta = indexing.build_rows(stage, source, snapshot.private(records))

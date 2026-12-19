@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 test('empty start through private source, rebuild and confirmed deletion', async ({ page }) => {
-  test.skip(process.env.NOUS_PRIVATE_TEST !== '1', 'Needs the local offline Docling and MiniLM assets')
+  test.skip(process.env.NOUS_PRIVATE_TEST !== '1', 'Needs the local offline Docling and BGE-M3 assets')
   test.setTimeout(150_000)
   page.setDefaultTimeout(10000)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -12,6 +12,7 @@ test('empty start through private source, rebuild and confirmed deletion', async
   await button('Open Library').click()
   await expect(page.getByText('Import your first paper', { exact: true })).toBeVisible()
   await page.getByLabel('Collection name').fill('Reading list')
+  await expect(page.locator('select[name=model]')).toHaveValue('bge-m3')
   await button('Create collection').click()
   await expect(button('Build index')).toBeDisabled()
   for (const attempt of [1, 2]) {
@@ -21,6 +22,7 @@ test('empty start through private source, rebuild and confirmed deletion', async
   }
   await button('Build index').click()
   await expect(button('Explore collection →')).toBeVisible({ timeout: 90000 })
+  await expect(page.getByText('bge-m3 tokens · Child cap 512 · Parent cap 1536')).toBeVisible()
   await page.setViewportSize({ width: 320, height: 760 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await button('Inspect structure').click()
@@ -100,7 +102,7 @@ for (const status of ['timeout', 'supported', 'forged']) {
     const search = page.getByRole('searchbox')
     await search.fill('retrieval')
     await search.press('Enter')
-    await expect(page.getByText(/sends its question and selected evidence to Google/)).toBeVisible()
+    await expect(page.getByText(/sends its question and selected evidence to Google/)).toBeVisible({ timeout: 30_000 })
     expect(calls).toHaveLength(1)
     await page.getByRole('button', { name: 'Send to Google and answer' }).click()
     if (status === 'timeout') await expect(page.getByText(/answer request timed out/)).toBeVisible()

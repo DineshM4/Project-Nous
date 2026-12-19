@@ -230,7 +230,7 @@ Preset = Literal["fixed", "sliding", "structure", "semantic"]
 
 class CreateRequest(Contract):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-    model: Model = "minilm"
+    model: Model = catalog_db.DEFAULT_MODEL
     preset: Preset = "structure"
 
 
@@ -309,6 +309,8 @@ def search_router(bundles=None, library_root=None):
         result = dict(state, read_only=False, bundle_alias=alias, modes=entry.modes if entry else [],
                       dense_backends=backends(entry) if entry else [],
                       passage_count=entry.manifest["passage_count"] if entry else 0)
+        if entry:
+            result["chunking"] = collections.chunk_settings(entry.manifest)
         if details:
             members = library.members(key)
             if entry:

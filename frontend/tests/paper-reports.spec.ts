@@ -29,6 +29,9 @@ test('paper comparison stays local and rejects incompatible, unredacted or incon
   page.on('request', r => { if (r.method() === 'POST') posts.push(r.url()) })
   await page.getByText('Compare saved full-paper results').click()
   const section = page.locator('.paper-reports')
+  await expect(section).toContainText('Read-only archive')
+  await expect(section).toContainText('BGE-M3 is retired')
+  await expect(section).not.toContainText(/eval\.(native|pilot|check_papers)/)
   const open = (value: unknown) => page.getByLabel('Full-paper summary').setInputFiles({
     name: 'paper.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)),
   })

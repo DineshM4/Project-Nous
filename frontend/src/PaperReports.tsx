@@ -169,7 +169,7 @@ export function PaperReports() {
   }
   return <details className="paper-reports">
     <summary>Compare saved full-paper results</summary>
-    <p>Open a local summary from <code>python -m eval.check_papers</code> or <code>eval.native</code>. The file stays in this tab.</p>
+    <p>Read-only archive for Phase 7 and 7B summaries. BGE-M3 is retired. The file stays in this tab. Historical source revisions are <code>5bc0b48</code> (Phase 7) and <code>927c58b</code> (Phase 7B).</p>
     <input type="file" aria-label="Full-paper summary" accept=".json" onChange={e => load(e.target.files?.[0])} />
     {error && <p role="alert">Choose a checked full-paper summary up to 512 KiB, or a native comparison up to 3 MiB.</p>}
     {data && <Comparison data={data} />}

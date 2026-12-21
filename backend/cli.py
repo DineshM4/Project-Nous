@@ -128,7 +128,8 @@ def run_library(args):
         if args.action == "list":
             rows = library.collections()
             for row in rows:
-                if row["model"] in RETIRED_ENCODERS:
+                row["read_only"] = row["model"] in RETIRED_ENCODERS
+                if row["read_only"]:
                     row.update(status="retired", last_error=MIGRATION_REQUIRED)
             return rows
         if args.action == "create":
@@ -222,8 +223,17 @@ def main(argv=None):
     args = parse_args(argv)
     try:
         print(json.dumps(run(args), indent=2, ensure_ascii=False))
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, ImportError, AcquisitionError,
-            dense.EncoderUnavailable, qdrant_index.Unavailable, reranker.Unavailable) as error:
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, ImportError, AcquisitionError, MemoryError,
+            RuntimeError, IndexError) as error:
+        if args.command == "library":
+            from .collections import diagnosis
+
+            message = diagnosis(error)[1]
+            if isinstance(error, reranker.Unavailable):
+                message = "Check the pinned cross-encoder files or turn off reranking."
+            elif isinstance(error, (reranker.PairTooLong, dense.InputTooLong)):
+                message = "Shorten the query or disable reranking."
+            raise SystemExit(f"library failed: {message}") from None
         raise SystemExit(f"{args.command} failed: {error}") from error
 
 

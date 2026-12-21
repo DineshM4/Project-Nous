@@ -243,3 +243,25 @@ def test_cli_round_trip_and_preflight_before_parser(tmp_path, monkeypatch):
         command("inspect", key, row["document_id"])
     command("remove", key)
     assert not command("list")
+
+
+def test_restart_after_original_promotion_before_membership_commit(tmp_path):
+    with catalog(tmp_path) as library:
+        first = library.create("Existing")["id"]
+        member = import_pdf(library, first, "one.pdf", BytesIO(PDF))["member"]
+        key = library.create("Interrupted")["id"]
+        sha = member["sha256"]
+        # Simulate the durable state after link() but before committing the member.
+        with library.db:
+            library.db.execute("INSERT INTO pending_cleanup VALUES (?,?)", (key, sha))
+        staged = library.staging / ".intake-interrupted.part"
+        staged.write_bytes(PDF)
+        library.original(key, sha).hardlink_to(staged)
+    with catalog(tmp_path) as library:
+        assert not staged.exists() and not library.members(key)
+        assert library.collection(key)["status"] == "empty"
+        imported = import_pdf(library, key, "retry.pdf", BytesIO(PDF))
+        assert not imported["duplicate"] and len(library.members(key)) == 1
+        assert not library.db.execute("SELECT * FROM pending_cleanup").fetchall()
+        for owner in (first, key):
+            assert library.read_original(owner, member["document_id"]) == PDF

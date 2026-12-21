@@ -130,7 +130,7 @@ Expect the digest, five hits, 83 tokens and `None`. For a stale digest, refresh 
 
 ### Collection API
 
-Use `GET /collections` for library state, including unavailable built-ins and unbuilt private collections. Only allow edits when **both** `read_only=false` and `status!="retired"`. Retired private entries can still report `read_only=false`. A retired search or mutation returns 409. Keep originals and follow the [separate collection migration](../README.md#build-and-search-a-private-collection).
+Use `GET /collections` for library state, including unavailable built-ins and unbuilt private collections. Retired private collections report `read_only=true` and `status="retired"`. Their stored digest may remain visible. Only the search catalog advertises active builds. A retired search or mutation returns 409. Keep originals and follow the [separate collection migration](../README.md#build-and-search-a-private-collection).
 
 | Operation | Request and result |
 |---|---|
@@ -141,7 +141,29 @@ Use `GET /collections` for library state, including unavailable built-ins and un
 | Project | On a dense build, use `POST /collections/{key}/projection` with `{}` or include `"project":true` in the build request. If projection fails, check the catalog for the local build before retrying the projection. |
 | Remove | `DELETE /collections/{key}/documents/{doc}` invalidates the build and detaches a member. `DELETE /collections/{key}` removes the entire private collection. Back up originals first. |
 
-Builds are synchronous. A busy writer or active reader can cause 409. Wait for completion and check the collection before retrying. For a failed or interrupted build, check the original PDF, installed groups, model cache and available memory, then retry explicitly. If `cleanup_pending` is true, restore missing dependencies or Qdrant, stop the server and run `.venv/bin/python -m backend.cli library cleanup`. Never clear pending work by editing SQLite.
+### Collection recovery
+
+| Private state | Available operations |
+|---|---|
+| `empty` | Import or remove the collection. Add a document before building. |
+| `dirty` or `failed` | Review members and originals, inspect with Docling, import, remove or build. No search or projection. |
+| `building` | Wait and refresh. The synchronous writer can return 409 `busy` to other library requests. The alias stays out of search. |
+| `ready` | Explore advertised modes, inspect stored structure, rebuild or edit membership. Project only a verified dense build. |
+| `retired` | List members and open verified originals. Preserve the collection and migrate separately. |
+
+**Interrupted import or removal.** Restart with the same library and inspect membership. Startup discards abandoned staging files. Retry a missing import with the same bytes. Duplicate bytes reuse the member. A pending original left before membership committed is cleaned on the next new import or explicit cleanup. A removal can commit before cleanup fails. Check membership before retrying. For `cleanup_pending` or `cleanup_failed`, restore any needed local services, stop the app and run `.venv/bin/python -m backend.cli library cleanup`. Cleanup can delete detached originals and superseded owned builds. Keep independent backups. Never edit SQLite to clear pending work.
+
+**Failed build.** Restart converts interrupted builds to `failed`. The requested valid settings remain for **Retry build** or `POST /collections/{key}/build` with `{}`. A failure leaves no searchable replacement. The old digest is not reactivated. Staging a replacement defers cleanup and retains the previous verified directory through that build attempt. Later cleanup can reclaim inactive files. Check `last_error` and the HTTP error code before retrying.
+
+| Symptom | Next step |
+|---|---|
+| `invalid_document`, `too_large`, `download_failed` | Check the link or import an unencrypted text PDF up to 32 MiB and 100 pages. For a network failure, check connectivity or use a local copy. |
+| `intake_unavailable`, `assets_unavailable`, `encoder_unavailable` | Restore the [locked groups and pinned assets](../README.md#prepare-the-local-application), then restart. A verified dense index may still offer lexical search. A missing evidence counter leaves rankings only and sends no evidence. |
+| `memory_limit`, `parser_timeout`, `parser_failed` | Free memory, try a smaller document or inspect the PDF and Docling setup. Incomplete extraction cannot activate a build. |
+| `source_changed`, `stale_bundle`, `index_unavailable`, `evidence_unavailable` | Refresh the catalog and discard stale results. If the build stays unavailable, verify originals against backups and rebuild. Restart after replacing built-ins. Do not cite an unverified result. |
+| `projection_unavailable` or Qdrant search fails | Check whether the local build is ready. Select NumPy explicitly, or restore [Qdrant](#qdrant) and retry projection. Use repair only for a projection owned by that build. A requested Qdrant search never silently switches engines. |
+
+Use the request ID when reporting an error. Leave document contents, questions, paths and credentials out of diagnostics.
 
 ### Optional generation
 

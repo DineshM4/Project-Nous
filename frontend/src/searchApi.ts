@@ -12,7 +12,7 @@ async function json(path: string, init: RequestInit, messages: Record<string, st
     const problem = envelope.safeParse(body)
     if (problem.success) {
       const { code, request_id } = problem.data.error
-      const Failure = code === 'stale_bundle' ? StaleBundle : Error
+      const Failure = ['stale_bundle', 'retired_encoder'].includes(code) ? StaleBundle : Error
       throw new Failure((messages[code] ?? 'The request failed.') + ' Request ID: ' + request_id)
     }
     throw new Error('The service returned HTTP ' + response.status + '. Try again.')
@@ -217,6 +217,11 @@ function matches(run: Run, request: Run['config'], corpus: Bundle) {
   return validBranches(run) && validContext(run, corpus)
 }
 
+function sameSlices(a: z.infer<typeof slice>[], b: z.infer<typeof slice>[]) {
+  return a.length === b.length && a.every((s, i) => s.element_id === b[i].element_id &&
+    s.start === b[i].start && s.end === b[i].end)
+}
+
 function validContext(run: Run, corpus: Bundle) {
   const { config, context, results } = run
   const { decisions, evidence, supplied_ids, used_tokens, cap_tokens } = context
@@ -229,6 +234,7 @@ function validContext(run: Run, corpus: Bundle) {
     const d = decisions[i]
     if (h.rank !== i + 1 || d.rank !== h.rank || d.passage_id !== h.passage_id ||
         h.dataset_id !== run.dataset_id || (config.document_ids && !config.document_ids.includes(h.document_id)) ||
+        (h.locator.kind === 'pdf_slices' && !sameSlices(d.spans, h.locator.spans)) ||
         !validSource(h, corpus) || d.attempts[0].proposal !== 'core' || d.attempts[0].reason !== d.decision ||
         (!!d.evidence_id !== ['supplied', 'overlap'].includes(d.decision)) ||
         (d.decision === 'duplicate' ? !steps.has(d.duplicate_of ?? '') : d.duplicate_of !== null)) return false
@@ -243,8 +249,13 @@ function validContext(run: Run, corpus: Bundle) {
   const linked = new Set(selected)
   for (const e of evidence) {
     if (!validSource(e, corpus)) return false
+    if (e.locator.kind === 'pdf_page' && e.revision !== e.locator.revision) return false
+    if (e.locator.kind === 'pdf_slices' && (e.revision !== e.locator.revision ||
+        !sameSlices(e.spans, e.locator.spans))) return false
     for (const key of e.match_ids) {
       const d = steps.get(key)
+      const hit = d && results[d.rank - 1]
+      if (hit?.locator.kind === 'pdf_slices' && hit.locator.revision !== e.revision) return false
       if (!linked.delete(key) || d?.evidence_id !== e.id || results[d.rank - 1].document_id !== e.document_id ||
           !d.spans.every(s => e.spans.some(t => t.element_id === s.element_id && t.start <= s.start && s.end <= t.end))) return false
     }
@@ -279,6 +290,10 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
     service_unavailable: request.dense_backend?.startsWith('qdrant')
       ? 'Qdrant search is unavailable. Select NumPy or verify the collection.'
       : 'Search is unavailable. Check the index and retry.',
+    encoder_unavailable: 'Verify the local encoder files or choose lexical search.',
+    memory_limit: 'Free memory and retry the search.',
+    index_unavailable: 'The search index could not be read. Verify and restart.',
+    evidence_unavailable: 'Could not verify evidence. Check the index and rebuild.',
     retired_encoder: retiredMessage,
     stale_bundle: 'Collection changed. Refresh the catalog before searching.',
     input_too_long: 'The query exceeds the encoder token limit. Shorten it and retry.',
@@ -308,9 +323,14 @@ const collection = z.object({
     boundary_model: id.nullable(), threshold: z.number().nullable(),
   }).optional(),
   preset: id, model: id.nullable(), chunk_profile: id.nullish(), modes: z.array(mode), dense_backends: z.array(backend),
-}).refine(c => (c.status === 'retired' || (c.status === 'ready') === !!c.active_digest) && (c.read_only
-  ? c.bundle_alias === c.id && /^[\w-]+$/.test(c.id)
-  : /^[a-f0-9]{32}$/.test(c.id) && c.bundle_alias === 'u_' + c.id))
+}).refine(c => {
+  if (c.status !== 'retired' && (c.status === 'ready') !== !!c.active_digest) return false
+  if (c.bundle_alias === c.id) {
+    return c.read_only && /^[\w-]+$/.test(c.id) && ['ready', 'unavailable'].includes(c.status)
+  }
+  return /^[a-f0-9]{32}$/.test(c.id) && c.bundle_alias === 'u_' + c.id &&
+    c.status !== 'unavailable' && c.read_only === (c.status === 'retired')
+})
 const detail = z.object({ members: z.array(member) })
 const inspection = z.object({
   bundle_id: digest.nullable(),
@@ -330,6 +350,17 @@ export type Inspection = z.infer<typeof inspection>
 
 const libraryMessages = {
   retired_encoder: retiredMessage,
+  stale_bundle: 'Collection changed. Refresh the library and check the build.',
+  download_failed: 'Check the arXiv link and connection or import a local PDF.',
+  intake_unavailable: 'Install the intake or ingestion group before importing.',
+  assets_unavailable: 'Install the ingestion group and verify pinned Docling and tokenizer files.',
+  encoder_unavailable: 'Check the local-model group and pinned encoder files.',
+  memory_limit: 'Free memory or try a smaller PDF.',
+  parser_timeout: 'Extraction timed out. Try a smaller PDF.',
+  parser_failed: 'Extraction failed. Inspect the PDF and check Docling before retrying.',
+  projection_unavailable: 'Verify Qdrant and projection ownership, or use NumPy.',
+  source_changed: 'Verify the original PDF against a backup before retrying.',
+  cleanup_failed: 'Check membership and retry library cleanup with the server stopped.',
   busy: 'The library is busy. Retry when the current operation finishes.',
   forbidden: 'Use the local application origin.',
   invalid_request: 'Check the collection settings or arXiv link.',

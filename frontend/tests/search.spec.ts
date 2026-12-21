@@ -184,12 +184,13 @@ test('late responses cannot replace the most recent successful run', async ({ pa
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
-for (const fault of ['source', 'decision', 'membership', 'envelope', 'bundle', 'alias', 'candidate', 'omitted trial size']) {
+for (const fault of ['source', 'citation revision', 'decision', 'membership', 'envelope', 'bundle', 'alias', 'candidate', 'omitted trial size']) {
   test('reject a mismatched ' + fault, async ({ page }) => {
     if (fault === 'omitted trial size') await page.getByLabel('Token budget').fill('13')
     await page.route('**/search', async route => {
       const data = await (await route.fetch()).json()
       if (fault === 'omitted trial size') data.context.decisions[0].attempts[0].trial_tokens = 1
+      if (fault === 'citation revision') data.context.evidence[0].revision = 'wrong'
       if (fault === 'source') data.results[0].locator.source_link = 'https://example.org/wrong.pdf#page=1'
       if (fault === 'decision') data.context.decisions[0].passage_id = 'other'
       if (fault === 'membership') data.context.supplied_ids = []
@@ -471,4 +472,15 @@ test('removing the selected collection clears results without a new search', asy
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect(select).toHaveValue('other')
   await expect(page.locator('.hit, .run-query, .previous, .save-run')).toHaveCount(0)
+})
+
+test('clear the prior result and explain a stale response even before catalog changes', async ({ page }) => {
+  await submit(page, 'inference')
+  await expect(page.locator('.hit').first()).toBeVisible()
+  await page.route('**/search', r => r.fulfill({
+    status: 409, json: { error: { code: 'stale_bundle', request_id: 'changed' } },
+  }))
+  await page.getByRole('searchbox').press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Collection changed')
+  await expect(page.locator('.hit')).toHaveCount(0)
 })

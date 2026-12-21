@@ -619,6 +619,7 @@ def test_retired_collection_is_readable_and_never_reactivated_or_cleaned(private
         with TestClient(create_app({}, library_root=root)) as api:
             item = api.get(base).json()
             assert item["status"] == "retired" and item["model"] == retired and not item["modes"]
+            assert item["read_only"] and api.get("/collections").json()[0]["read_only"]
             assert "new collection" in item["last_error"] and item["active_digest"] == meta["bundle_id"]
             assert api.get("/search/catalog").json() == []
             assert api.get(f"{base}/documents/{doc}/source").content == original
@@ -722,3 +723,175 @@ def test_collection_fingerprint_pins_full_encoder(monkeypatch):
         with monkeypatch.context() as patch:
             patch.setitem(dense.PROFILES, "bge-base", dict(dense.BGE_BASE, **{field: "changed"}))
             assert original != collection_fingerprint("structure", "bge-base", "minilm", [])
+
+
+@pytest.mark.parametrize("failure,code", [
+    (ValueError("missing offline model SECRET"), "assets_unavailable"),
+    (ValueError("Missing pinned SECRET tokenizer.json"), "assets_unavailable"),
+    (dense.EncoderUnavailable("SECRET"), "encoder_unavailable"),
+    (ValueError("Docling memory limit on pages SECRET"), "memory_limit"),
+    (ValueError("Docling timed out on pages SECRET"), "parser_timeout"),
+    (ValueError("Docling failed on pages SECRET"), "parser_failed"),
+    (ValueError("partial extraction, retry before indexing"), "parser_failed"),
+])
+def test_build_diagnosis_and_retry(private, monkeypatch, failure, code):
+    root, key, doc = private
+    path = "/collections/" + key
+
+    def fail(*args):
+        raise failure
+
+    with TestClient(create_app({}, library_root=root)) as api:
+        assert api.get(path).json()["status"] == "dirty"
+        assert api.post(path + "/projection", json={}).status_code == 422
+        with monkeypatch.context() as patch:
+            patch.setattr(docling_parser, "inspect_document", fail)
+            response = api.post(path + "/build", json={})
+            assert response.status_code == 503 and "SECRET" not in response.text
+            problem = response.json()["error"]
+            assert problem["code"] == code
+            failed = api.get(path).json()
+            assert failed["status"] == "failed" and not failed["modes"]
+            assert failed["last_error"] == problem["message"]
+            assert api.post(path + "/projection", json={}).status_code == 422
+            assert api.get(path + "/documents/" + doc).json()["error"]["code"] == code
+        assert api.post(path + "/build", json={}).json()["status"] == "ready"
+
+
+def test_parser_change_failure_preserves_previous_files(private, monkeypatch):
+    root, key, doc = private
+    with catalog(root) as lib:
+        collections.build(lib, key)
+        original = lib.read_original(key, doc)
+        directory = collections.active_path(lib, key)
+        before = {p.name: checksum(p) for p in directory.iterdir()}
+        monkeypatch.setattr(docling_parser, "parser_identity", lambda: "changed")
+
+        def fail(*args):
+            raise MemoryError("SECRET")
+
+        monkeypatch.setattr(docling_parser, "inspect_document", fail)
+        with pytest.raises(MemoryError):
+            collections.build(lib, key)
+        assert lib.collection(key)["active_digest"] is None
+        assert lib.read_original(key, doc) == original
+        assert {p.name: checksum(p) for p in directory.iterdir()} == before
+
+
+def test_search_rechecks_snapshot_before_and_after_generation(private, monkeypatch):
+    root, key, _ = private
+    with catalog(root) as lib:
+        collections.build(lib, key)
+        marker = collections.active_path(lib, key) / "changed"
+    original = search.search_with_context
+
+    def change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        marker.touch()
+        return result
+
+    def generate(*args):
+        marker.touch()
+        return search.answers.Answer(status="missing_key")
+
+    body = query(key, generate=True)
+    with TestClient(create_app({}, library_root=root)) as api:
+        with monkeypatch.context() as patch:
+            patch.setattr(search, "search_with_context", change)
+            patch.setattr(search.answers, "generate", lambda *a: pytest.fail("stale evidence sent"))
+            assert api.post("/search", json=body).status_code == 409
+        marker.unlink()
+        monkeypatch.setattr(search.answers, "generate", generate)
+        response = api.post("/search", json=body)
+        assert response.status_code == 409 and response.json()["error"]["code"] == "stale_bundle"
+
+
+def test_evidence_failure_is_not_an_invalid_query(private, monkeypatch):
+    root, key, _ = private
+
+    def damaged(*args, **kwargs):
+        raise ValueError("ranked text differs from verified source")
+
+    with TestClient(create_app({}, library_root=root)) as api:
+        api.post("/collections/" + key + "/build", json={}).raise_for_status()
+        monkeypatch.setattr(search, "search_with_context", damaged)
+        response = api.post("/search", json=query(key))
+        assert response.status_code == 503 and response.json()["error"]["code"] == "evidence_unavailable"
+
+
+def test_projection_outage_retry_and_restart(private, monkeypatch):
+    root, key, _ = private
+    path = "/collections/" + key
+    with TestClient(create_app({}, library_root=root)) as api:
+        response = api.post(path + "/build", json={"model": "minilm", "project": True})
+        assert response.status_code == 503 and response.json()["error"]["code"] == "projection_unavailable"
+        first = api.get(path).json()
+        assert first["status"] == "ready" and first["dense_backends"] == ["numpy"]
+        assert api.post("/search", json=query(key, mode="dense", dense_backend="qdrant")).status_code == 503
+        assert api.post("/search", json=query(key, mode="dense")).status_code == 200
+
+        def verified(index):
+            index.qdrant_collection = qdrant_index.collection(index.manifest)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(qdrant_index, "build", lambda index, rebuild: verified(index))
+            patch.setattr(qdrant_index, "verify", verified)
+            retried = api.post(path + "/projection", json={}).json()
+            assert "qdrant" in retried["dense_backends"] and retried["bundle_id"] == first["active_digest"]
+    with TestClient(create_app({}, library_root=root)) as api:
+        assert api.get(path).json()["dense_backends"] == ["numpy"]
+        assert api.post("/search", json=query(key, mode="dense")).json()["bundle_id"] == first["active_digest"]
+
+
+def test_rejected_writes_keep_unchanged_alias(private, monkeypatch):
+    root, key, doc = private
+    path = "/collections/" + key
+
+    def denied(*args):
+        raise PermissionError("SECRET")
+
+    with TestClient(create_app({}, library_root=root)) as api:
+        original = api.post(path + "/build", json={}).json()["bundle_id"]
+        bad = api.post(path + "/documents", content=b"SECRET", headers={"Content-Type": "application/pdf"})
+        assert bad.status_code == 422 and "SECRET" not in bad.text
+        monkeypatch.setattr(Library, "remove", denied)
+        response = api.delete(path + "/documents/" + doc)
+        assert response.status_code == 503 and "SECRET" not in response.text
+        assert api.post("/search", json=query(key)).json()["bundle_id"] == original
+
+
+def test_private_cli_redacts_unknown_errors(private, monkeypatch):
+    root, key, _ = private
+
+    def denied(*args):
+        raise PermissionError("SECRET")
+
+    monkeypatch.setattr(docling_parser, "inspect_document", denied)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["library", "--root", str(root), "build", key])
+    assert "SECRET" not in str(exit_info.value) and "retry" in str(exit_info.value)
+
+
+def test_changed_index_blocks_projection_and_recovers_in_one_build(private):
+    root, key, _ = private
+    path = "/collections/" + key
+    with TestClient(create_app({}, library_root=root)) as api:
+        first = api.post(path + "/build", json={"model": "minilm"}).json()["bundle_id"]
+        (root / "builds" / key / first / "documents.npy").write_bytes(b"damaged")
+        assert api.post(path + "/projection", json={}).status_code == 409
+        assert api.get(path).json()["status"] == "failed"
+        assert api.post(path + "/build", json={}).json()["bundle_id"] == first
+        assert api.post("/search", json=query(key, mode="dense")).status_code == 200
+
+
+def test_missing_encoder_preserves_verified_lexical_access(private, monkeypatch):
+    root, key, _ = private
+    with catalog(root) as lib:
+        collections.build(lib, key, model="minilm")
+    monkeypatch.setattr(dense, "available", lambda spec: False)
+    with TestClient(create_app({}, library_root=root)) as api:
+        card = api.get("/collections/" + key).json()
+        assert card["modes"] == ["lexical"] and "encoder" in card["last_error"]
+        assert api.post("/search", json=query(key)).status_code == 200
+        response = api.post("/search", json=query(key, mode="dense"))
+        assert response.status_code == 503 and response.json()["error"]["code"] == "encoder_unavailable"

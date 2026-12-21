@@ -20,5 +20,6 @@ export default defineConfig({
     cwd: '..',
     command: 'uv run --locked python -m frontend.tests.library_server',
     url: 'http://127.0.0.1:8175',
+    gracefulShutdown: { signal: 'SIGINT' as const, timeout: 5000 },
   }] : [])],
 })

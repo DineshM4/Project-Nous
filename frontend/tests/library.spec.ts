@@ -1,17 +1,36 @@
 import { expect, test } from '@playwright/test'
 
+const origin = 'http://127.0.0.1:8175'
+
+// Only the disposable private server uses this port. A failed assertion may
+// leave the synchronous build running, so wait for its writer lock to clear.
+test.afterEach(async ({ request }, info) => {
+  if (process.env.NOUS_PRIVATE_TEST !== '1' || !info.tags.includes('@optional')) return
+  await expect.poll(async () => {
+    const response = await request.get(origin + '/collections')
+    if (response.status() === 409) return false
+    expect(response.ok()).toBeTruthy()
+    for (const row of await response.json()) {
+      if (row.name !== info.testId || row.read_only) continue
+      const removed = await request.delete(origin + '/collections/' + row.id)
+      if (removed.status() === 409) return false
+      expect(removed.ok()).toBeTruthy()
+    }
+    return true
+  }, { timeout: 100_000 }).toBe(true)
+})
+
 for (const model of ['minilm', 'bge-base']) test('private import, citations and rebuild with ' + model, { tag: '@optional' }, async ({ page }) => {
   test.skip(process.env.NOUS_PRIVATE_TEST !== '1', 'Needs the local offline Docling and encoder assets')
   test.setTimeout(150_000)
   page.setDefaultTimeout(10000)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
-  const origin = 'http://127.0.0.1:8175'
   const external: string[] = []
   page.on('request', r => { if (new URL(r.url()).origin !== origin) external.push(r.url()) })
   await page.goto(origin)
   await button('Open Library').click()
   await expect(page.getByText('Import your first paper', { exact: true })).toBeVisible()
-  await page.getByLabel('Collection name').fill('Reading list')
+  await page.getByLabel('Collection name').fill(test.info().testId)
   const encoder = page.locator('select[name=model]')
   await expect(encoder).toHaveValue('minilm')
   await encoder.selectOption(model)
@@ -54,6 +73,17 @@ for (const model of ['minilm', 'bge-base']) test('private import, citations and 
   await pdf.close()
   await button('Inspect in Lab →').click()
   await expect(page.locator('.hit').first()).toContainText(run.results[0].text)
+  await expect(page.locator('.run-details')).toContainText(run.request_id)
+  // A plausible but shifted private citation must never replace the verified run.
+  await page.route('**/search', async route => {
+    const data = await (await route.fetch()).json()
+    const span = data.context.evidence[0].locator.spans[0]
+    span.start++
+    span.end++
+    await route.fulfill({ json: data })
+  }, { times: 1 })
+  await page.getByRole('searchbox').press('Enter')
+  await expect(page.getByRole('alert')).toContainText('did not match')
   await expect(page.locator('.run-details')).toContainText(run.request_id)
   await button('Library').click()
   if (model === 'bge-base') await page.locator('form[name=build] select[name=chunk_profile]').selectOption(model)
@@ -139,7 +169,7 @@ for (const status of ['timeout', 'supported', 'forged']) {
 test('a retired collection keeps PDF access without a rebuild selector', async ({ page }) => {
   const id = 'a'.repeat(32)
   const doc = 'b'.repeat(64)
-  const old = { id, name: 'Older collection', bundle_alias: 'u_' + id, status: 'retired', read_only: false,
+  const old = { id, name: 'Older collection', bundle_alias: 'u_' + id, status: 'retired', read_only: true,
     model: 'qwen3', preset: 'structure', member_count: 1, passage_count: 0, active_digest: 'c'.repeat(64),
     modes: [], dense_backends: [], last_error: 'Retired encoder. Create a new collection.' }
   await page.route('**/collections', r => r.fulfill({ json: [old] }))
@@ -155,4 +185,48 @@ test('a retired collection keeps PDF access without a rebuild selector', async (
   await expect(page.getByRole('button', { name: /Remove|Rebuild|Build index|Import PDF|Explore collection/ })).toHaveCount(0)
   await expect(page.locator('select[name=model]')).toHaveCount(1)
   await expect(page.locator('select[name=model]')).toHaveValue('minilm')
+})
+
+test('private controls follow the current collection state', async ({ page }) => {
+  const id = 'a'.repeat(32)
+  const doc = 'b'.repeat(64)
+  let status = 'empty'
+  const card = () => ({
+    id, bundle_alias: 'u_' + id, status, name: 'Synthetic', read_only: false,
+    model: 'minilm', preset: 'structure', member_count: status === 'empty' ? 0 : 1,
+    passage_count: status === 'ready' ? 2 : 0, active_digest: status === 'ready' ? 'c'.repeat(64) : null,
+    modes: status === 'ready' ? ['lexical', 'dense', 'hybrid'] : [], dense_backends: status === 'ready' ? ['numpy'] : [],
+  })
+  await page.route('**/collections', r => r.fulfill({ json: [card()] }))
+  await page.route('**/collections/' + id, r => r.fulfill({ json: { ...card(), members: status === 'empty' ? [] : [
+    { document_id: doc, sha256: doc, source_kind: 'upload', reference: 'test.pdf', page_count: 1, size_bytes: 100,
+      acquired_at: '2026-01-01T00:00:00Z', revision: null },
+  ] } }))
+  await page.route('**/collections/' + id + '/build', r => {
+    status = 'failed'
+    return r.fulfill({ status: 503, json: { error: { code: 'memory_limit', request_id: 'test', message: 'SECRET' } } })
+  })
+  const button = (name: RegExp) => page.getByRole('button', { name })
+  await page.goto('/')
+  await button(/^Library$/).click()
+  await expect(button(/Build index/)).toBeDisabled()
+  await expect(button(/Inspect structure|Explore collection|Qdrant/)).toHaveCount(0)
+  status = 'dirty'
+  await button(/Refresh library/).click()
+  await expect(button(/Inspect structure/)).toBeVisible()
+  await expect(button(/Explore collection|Qdrant/)).toHaveCount(0)
+  await button(/Build index/).click()
+  await expect(page.getByRole('alert')).toContainText('Free memory')
+  await expect(page.getByRole('alert')).not.toContainText('SECRET')
+  await expect(button(/Retry build/)).toBeEnabled()
+  await expect(button(/Explore collection|Qdrant/)).toHaveCount(0)
+  status = 'building'
+  await button(/Refresh library/).click()
+  await expect(page.getByText(/Wait for the build/)).toBeVisible()
+  await expect(button(/Import PDF|Inspect structure|Build index|Remove|Explore collection|Qdrant/)).toHaveCount(0)
+  status = 'ready'
+  await button(/Refresh library/).click()
+  await expect(button(/Explore collection/)).toBeEnabled()
+  await expect(button(/Rebuild/)).toBeEnabled()
+  await expect(button(/Enable Qdrant/)).toBeEnabled()
 })

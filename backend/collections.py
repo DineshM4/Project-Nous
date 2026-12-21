@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ingestion import docling_parser, library as catalog
-from ingestion.contracts import digest
+from ingestion.contracts import MIGRATION_REQUIRED, digest
+from ingestion.ingest_papers import AcquisitionError
 from . import chunking, dense, indexing, qdrant_index, snapshot
 
 
@@ -70,15 +71,57 @@ def _reuse(library, key, state, members, parser):
             if old.manifest["source"]["parser"] == parser:
                 return {doc: snapshot.inspection(old.db, doc) for doc in members}
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-        # A damaged snapshot cannot supply trusted elements.
-        pass
+        # A damaged snapshot must not block a replacement at the same digest.
+        return None
     return {}
 
 
-def fail(library, key):
+def diagnosis(exc):
+    """Translate local failures to fixed public text. Never interpolate paths or parser output."""
+    reason = str(exc)
+    if reason == MIGRATION_REQUIRED:
+        return "retired_encoder", MIGRATION_REQUIRED
+    if reason == "library is busy":
+        return "busy", "Stop the other library process and retry."
+    if reason == "cannot build an empty collection":
+        return "invalid_request", "Import a document before building."
+    if reason in ("unknown private collection", "unknown private document"):
+        return "not_found", "Check the collection and document IDs with library list and library members."
+    if isinstance(exc, AcquisitionError):
+        if reason.startswith(("arXiv download", "PDF download timed out")):
+            return "download_failed", "Check the arXiv link and connection or import a local PDF."
+        if "exceeds size" in reason or "excessive declared" in reason:
+            return "too_large", "Choose a PDF up to 32 MiB."
+        return "invalid_document", "Check the link or choose an unencrypted text PDF with at most 100 pages."
+    if isinstance(exc, MemoryError) or isinstance(exc.__cause__, MemoryError) or reason.startswith(
+            ("insufficient available memory", "Docling memory limit")):
+        return "memory_limit", "Free memory or use a smaller PDF, then retry."
+    if reason.startswith("Docling timed out"):
+        return "parser_timeout", "Extraction timed out. Try a smaller PDF."
+    if isinstance(exc, ImportError) and exc.name in ("pypdfium2", "httpx"):
+        return "intake_unavailable", "Install the intake or ingestion group before importing."
+    if reason.startswith(("missing offline model", "incorrect cached file", "Missing pinned",
+                          "install the ingestion dependency")) or "tokenizer checksum mismatch" in reason:
+        return "assets_unavailable", "Install the ingestion group and verify pinned Docling and tokenizer files."
+    if isinstance(exc, dense.EncoderUnavailable):
+        return "encoder_unavailable", "Check the local-model group and pinned encoder files."
+    if isinstance(exc, qdrant_index.Unavailable):
+        return "projection_unavailable", "Check local Qdrant and projection ownership. Retry or use NumPy."
+    if reason.startswith(("stored original", "stored document")):
+        return "source_changed", "Verify the original PDF against a backup before retrying."
+    if "Docling" in reason or reason.startswith(("partial extraction", "unsupported extraction",
+                                               "incomplete page ranges", "non-contiguous page ranges",
+                                               "provenance outside reported physical pages")):
+        return "parser_failed", "Extraction failed. Inspect the PDF and check Docling before retrying."
+    if reason in ("collection is not ready", "stale collection, rebuild required"):
+        return "stale_bundle", "Check the originals and rebuild the collection before searching."
+    return "service_unavailable", "Check collection settings, originals and local dependencies, then retry."
+
+
+def fail(library, key, message):
     with library.db:
         library.db.execute("UPDATE collections SET status='failed',active_digest=NULL,last_error=? WHERE id=?",
-                           ("Build unavailable. Check the source and local dependencies, then retry.", key))
+                           (message, key))
 
 
 def build(library, key, *, preset=None, model=None, chunk_profile=None):
@@ -103,13 +146,12 @@ def build(library, key, *, preset=None, model=None, chunk_profile=None):
         state, members = inputs(library, key)
         parser = digest(docling_parser.parser_identity())
         cached = _reuse(library, key, previous, members, parser)
-        # Keep a reusable snapshot until publication so identical rebuilds can verify it in place.
-        library.cleanup(keep=(key, previous["active_digest"]) if cached else None)
+        keep = (key, previous["active_digest"]) if cached is not None else None
         records = []
         budget = config.budget()
         for member in library.members(key):
             doc = member["document_id"]
-            inspection = cached.get(doc) or docling_parser.inspect_document(library, key, doc)
+            inspection = (cached and cached.get(doc)) or docling_parser.inspect_document(library, key, doc)
             if any(w.startswith("partial_extraction:") for w in inspection.warnings):
                 raise ValueError("partial extraction, retry before indexing")
             result = chunking.chunk_document(inspection, config, budget=budget)
@@ -127,6 +169,9 @@ def build(library, key, *, preset=None, model=None, chunk_profile=None):
                 target = Path(tmp) / "dense"
                 meta = indexing.add_dense(stage, target, model)
                 stage = target
+            # Defer cleanup until staging succeeds. A parser change rules out reuse,
+            # but the previous verified directory still belongs to this collection.
+            library.cleanup(keep=keep)
             bundle = meta["bundle_id"]
             path = library.build_path(key, bundle)
             if path.exists() or path.is_symlink():
@@ -150,8 +195,8 @@ def build(library, key, *, preset=None, model=None, chunk_profile=None):
                 if updated.rowcount != 1:
                     raise ValueError("build superseded")
         return meta
-    except BaseException:
-        fail(library, key)
+    except BaseException as exc:
+        fail(library, key, diagnosis(exc)[1])
         raise
 
 

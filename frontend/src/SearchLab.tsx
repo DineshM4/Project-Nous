@@ -398,6 +398,7 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
     } catch (err) {
       if (!request.signal.aborted && err instanceof StaleBundle) {
         setRuns([])
+        setError(err.message)
         refresh()
         return
       }

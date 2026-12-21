@@ -2,11 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './searchApi'
 
 const benchmarks: Record<string, string> = { fixture: 'Synthetic papers', papers: 'Approved papers', scifact: 'BEIR SciFact' }
+const isPrivate = (c: Collection) => c.bundle_alias === 'u_' + c.id
+
 function selection(items: Collection[], alias: string) {
-  return items.find(item => item.bundle_alias === alias) ?? items.find(item => !item.read_only || item.status === 'ready')
+  return items.find(item => item.bundle_alias === alias) ?? items.find(item => isPrivate(item) || item.status === 'ready')
 }
 
-const title = (c: Collection) => c.read_only ? benchmarks[c.id] ?? c.name : c.name
+const title = (c: Collection) => isPrivate(c) ? c.name : benchmarks[c.id] ?? c.name
 const failure = (e: unknown) => e instanceof Error && e.name === 'Error' ? e.message : 'Could not read the library. Check the local service.'
 
 function Settings({ collection }: { collection?: Collection }) {
@@ -108,7 +110,7 @@ export function Library({ alias, select, explore }: {
     async function load() {
       const rows = await listCollections(signal)
       const current = selection(rows, alias)
-      const documents = current && !current.read_only ? await members(current, signal) : []
+      const documents = current && isPrivate(current) ? await members(current, signal) : []
       if (!signal.aborted) { setItems(rows); setDocs(documents) }
     }
     load().catch(e => { if (!signal.aborted) fail(failure(e)) })
@@ -153,10 +155,10 @@ export function Library({ alias, select, explore }: {
     <fieldset className="workspace shelf" disabled={!!pending}>
       <aside className="library">
         <h2>Your collections</h2>
-        {!pending && !items.some(i => !i.read_only) && <p className="hint">Create a collection to import your first PDF or arXiv paper.</p>}
+        {!pending && !items.some(isPrivate) && <p className="hint">Create a collection to import your first PDF or arXiv paper.</p>}
         {items.map(item => <button className="pick" aria-pressed={item === c} key={item.id}
           onClick={() => { if (item !== c) { progress('Loading…'); setItems([]); setDocs([]); select(item.bundle_alias); fail(''); notify('') } }}>
-          {title(item)}<span>{item.read_only ? 'Benchmark · read only' : 'Private'} · {item.status}</span>
+          {title(item)}<span>{isPrivate(item) ? 'Private' : 'Benchmark · read only'} · {item.status}</span>
         </button>)}
         <button className="save-run" onClick={() => { progress('Refreshing…'); setItems([]); fail(''); notify(''); refresh(v => v + 1) }}>Refresh library</button>
         <form name="create" className="method" onSubmit={submit}>
@@ -170,7 +172,7 @@ export function Library({ alias, select, explore }: {
           {c.status === 'ready' && <button className="run-search" onClick={() => explore(c.bundle_alias)}>Explore collection →</button>}
         </div>
         <div>
-          <p>{c.read_only ? 'Read-only benchmark' : 'Private'} · {c.status} · {c.member_count} documents · {c.passage_count} chunks</p>
+          <p>{isPrivate(c) ? 'Private' : 'Read-only benchmark'} · {c.status} · {c.member_count} documents · {c.passage_count} chunks</p>
           <p className="hint">{[c.preset, c.model, ...c.modes, ...c.dense_backends].filter(Boolean).join(' · ')}</p>
           {c.chunking && <p className="hint">
             {c.model !== 'lexical' && <>{c.model} embeddings · </>}
@@ -178,13 +180,14 @@ export function Library({ alias, select, explore }: {
             {c.chunking.overlap !== null && ' · Overlap ' + c.chunking.overlap}
             {c.chunking.boundary_model && ' · Boundaries ' + c.chunking.boundary_model + ' at ' + c.chunking.threshold}
           </p>}
+          {c.status === 'building' && <p>Wait for the build to finish, then refresh the library.</p>}
           {c.status === 'retired' && <p>Open each PDF below to save a copy. The original collection stays read-only.</p>}
           {c.active_digest && c.status !== 'retired' && <small>Active build {c.active_digest}</small>}
           {c.last_error && <p className="error">{c.last_error}</p>}
         </div>
-        {c.read_only && c.members?.map(p => <div key={p.id}>{p.title}<small>{p.id}</small></div>)}
-        {c.status === 'retired' && docs.map(doc => <Document key={doc.document_id} doc={doc} c={c} />)}
-        {!c.read_only && c.status !== 'retired' && <>
+        {!isPrivate(c) && c.members?.map(p => <div key={p.id}>{p.title}<small>{p.id}</small></div>)}
+        {isPrivate(c) && c.read_only && docs.map(doc => <Document key={doc.document_id} doc={doc} c={c} />)}
+        {!c.read_only && c.status !== 'building' && <>
           <h2>Import a paper</h2>
           <form name="upload" className="intake" onSubmit={submit}>
             <label>PDF · up to 32 MiB and 100 pages<input type="file" name="pdf" required accept="application/pdf" /></label>
@@ -202,7 +205,7 @@ export function Library({ alias, select, explore }: {
           </form>
           {c.active_digest && <small>Changes to the preset or encoder take effect after a rebuild.</small>}
           <div className="actions">
-            {c.active_digest && c.model !== 'lexical' && <>
+            {c.status === 'ready' && c.modes.includes('dense') && <>
               {!projected && <button onClick={() => apply('Verifying projection…', path + '/projection', {})}>Enable Qdrant</button>}
               <button onClick={() => {
                 if (window.confirm('Rebuild this collection’s owned Qdrant projection?')) {

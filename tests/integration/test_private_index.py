@@ -51,6 +51,7 @@ def _check_encoder(spec):
 
 
 @pytest.mark.skipif(os.getenv("NOUS_PRIVATE_TEST") != "1", reason="requires cached Docling and both embedding models")
+@pytest.mark.optional
 def test_private_round_trip(tmp_path):
     root = tmp_path / "library"
     with catalog(root) as lib:

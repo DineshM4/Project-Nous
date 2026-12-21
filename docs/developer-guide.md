@@ -4,6 +4,12 @@ Start with the [synthetic search](../README.md#quickstart). Keep the response op
 
 For installation, use the [local application setup](../README.md#prepare-the-local-application) and [dependency groups](reproduction.md#dependency-groups). The product targets one local user. The embedding migration is closed. The [recovery instructions](reproduction.md#four-encoder-archive) are for custodians of historical research.
 
+## Validation before review
+
+Use [lean CI](reproduction.md#lean-ci) to reproduce the [main branch checks](../.github/workflows/ci.yml). Add deterministic tests to the required suite by default. Keep offline integration tests alongside unit tests. Mark only cases that need additional assets or services with `@pytest.mark.optional` or Playwright’s `{ tag: '@optional' }`. Keep a clear prerequisite check for local runs and document it in [full local validation](reproduction.md#full-local-validation). A runtime skip in either required suite fails CI.
+
+[Shared synthetic fixtures](../tests/synthetic.py) build the three-PDF lexical index and a small word-level token counter. The [lean Playwright server](../frontend/tests/library_server.py) uses a temporary directory, clears provider keys and registers only the synthetic alias. Each browser test gets its own context. Keep browser state changes in page-scoped routes and avoid mutating the shared fixture. Use the full profile to check real tokenizer counts, model inference, private extraction or live projections. Keep private inputs, credentials and saved research traces out of the workflow.
+
 ## Architecture
 
 [The encoder registry](../backend/dense.py) supplies one CPU embedding path for indexing and search. Sentence Transformers loads one pinned encoder at a time. Both use normalized float32 vectors. Count special tokens, rendered text and any query instruction before inference and reject overflow.

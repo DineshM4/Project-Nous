@@ -141,6 +141,7 @@ def test_mmr_endpoints_and_rank_tie():
     assert retrieval.mmr_order(rows, matrix[1:2], hits, 0.) == ["a", "c", "b"]
 
 
+@pytest.mark.optional
 def test_real_counter_recounts_whole_escaped_envelope(lexical_bundle):
     try:
         tokenizer = token_windows.TokenBudget.for_model("minilm").tokenizer

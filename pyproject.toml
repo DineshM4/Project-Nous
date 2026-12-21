@@ -40,6 +40,7 @@ environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'", "sys
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["optional: needs an external service, cached asset, optional SDK or private archive"]
 pythonpath = ["."]
 
 [[tool.uv.index]]

@@ -89,6 +89,7 @@ def test_lexical_cli_api_packing_and_failures(toy_counter, lexical_bundle, monke
 
 
 @pytest.mark.skipif(os.getenv("NOUS_RERANK_TEST") != "1", reason="requires cached MiniLM cross-encoder")
+@pytest.mark.optional
 def test_pinned_cross_encoder_is_offline_and_returns_raw_logits():
     model = reranker.load()
     assert type(model.activation_fn).__name__ == "Identity"

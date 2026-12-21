@@ -22,6 +22,7 @@ def test_native_command_redirects_to_phase_7b_source():
     assert "Traceback" not in result.stderr
 
 
+@pytest.mark.optional
 def test_archived_regressions(tmp_path):
     git = ["git", "--no-replace-objects"]
     if not shutil.which("git") or subprocess.run(

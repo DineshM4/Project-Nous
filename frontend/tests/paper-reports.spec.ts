@@ -56,7 +56,7 @@ test('paper comparison stays local and rejects incompatible, unredacted or incon
   expect(posts).toEqual([])
 })
 
-test('compare checked reviewed splits and inspect insufficient controls', async ({page}) => {
+test('compare checked reviewed splits and inspect insufficient controls', { tag: '@optional' }, async ({page}) => {
   const root = process.env.NOUS_REVIEWED_REPORTS
   test.skip(!root, 'requires local checked development and reserved summaries')
   await page.goto('/')
@@ -78,7 +78,7 @@ test('compare checked reviewed splits and inspect insufficient controls', async 
   }
 })
 
-test('open the checked six-paper pilot at narrow width', async ({page}) => {
+test('open the checked six-paper pilot at narrow width', { tag: '@optional' }, async ({page}) => {
   const file = process.env.NOUS_PAPER_SUMMARY
   test.skip(!file, 'requires a local checked pilot summary')
   await page.goto('/')
@@ -97,7 +97,7 @@ test('open the checked six-paper pilot at narrow width', async ({page}) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('separate shared inputs, native pipelines and evidence budgets', async ({page}) => {
+test('separate shared inputs, native pipelines and evidence budgets', { tag: '@optional' }, async ({page}) => {
   const root = process.env.NOUS_NATIVE_REPORTS
   test.skip(!root, 'requires local Phase 7B summaries')
   await page.goto('/')

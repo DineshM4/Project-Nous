@@ -50,6 +50,7 @@ def test_reject_bad_hits_without_a_server(fault):
 
 
 @pytest.mark.skipif(os.getenv("NOUS_QDRANT_TEST") != "1", reason="requires local Qdrant and SciFact dense bundle")
+@pytest.mark.optional
 def test_projection(monkeypatch):
     from qdrant_client import models
 

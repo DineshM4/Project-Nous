@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-for (const model of ['minilm', 'bge-base']) test('private import, citations and rebuild with ' + model, async ({ page }) => {
+for (const model of ['minilm', 'bge-base']) test('private import, citations and rebuild with ' + model, { tag: '@optional' }, async ({ page }) => {
   test.skip(process.env.NOUS_PRIVATE_TEST !== '1', 'Needs the local offline Docling and encoder assets')
   test.setTimeout(150_000)
   page.setDefaultTimeout(10000)

@@ -31,7 +31,7 @@ test('inspect paired SciFact ranks locally and reject mismatched judgments', asy
   expect(posts).toEqual([])
 })
 
-test('open real independently checked v3 exports', async ({ page }) => {
+test('open real independently checked v3 exports', { tag: '@optional' }, async ({ page }) => {
   const dir = process.env.NOUS_SCIFACT_SUMMARIES
   test.skip(!dir, 'requires local dense and hybrid summaries')
   await page.goto('/')

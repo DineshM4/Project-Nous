@@ -25,22 +25,54 @@ Follow the [README quickstart](../README.md#quickstart) for the local applicatio
 
 ## Development
 
-To test the application, add `--group test` to the quickstart sync. For a lean test-only environment use just `--group test`. With credentials unset, run from the root.
+### Lean CI
+
+The [GitHub Actions workflow](../.github/workflows/ci.yml) runs on pushes to `main` and pull requests targeting `main`. One Ubuntu 24.04 job has a 15-minute limit and read-only repository access. The package caches use `uv.lock` and `frontend/package-lock.json`. No model cache, library, credentials, private archive, research exports or live services are required. The first installation needs network access to fetch tools, packages and Chromium.
+
+Run these checks from the repository root with uv 0.13.10 and Node 24. Use a separate test checkout if you want to keep an existing full environment. The locked sync selects only the base and test dependencies. Leave port 8174 free.
 
 ```sh
-uv sync --locked --group ingestion --group local-model --group test
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false
+uv sync --locked --python 3.13.5 --group test
+.venv/bin/python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE smoke USING fts5(text)'); print(sqlite3.sqlite_version)"
+.venv/bin/python -m pytest -q -rs --strict-markers -m "not optional" tests
+npm --prefix frontend ci
+npm --prefix frontend run build
+(cd frontend && ./node_modules/.bin/playwright install --no-shell chromium)
+(cd frontend && NOUS_LEAN=1 ./node_modules/.bin/playwright test --reporter=list)
+```
+
+On the Ubuntu runner, Playwright also uses `--with-deps` to install system libraries. Use full Chromium for PDF popup navigation. The headless shell can leave that popup at `about:blank`. The build runs TypeScript with unused local and parameter checks before Vite. The browser profile uses one worker, fresh browser contexts and a temporary server with a new lexical fixture and library. It ignores optional service flags. It substitutes a synthetic counter only in this test process. The five-match and first-match costs are 136 and 36 test tokens. The full profile retains the pinned MiniLM checks of 372 and 83.
+
+**Required tests should produce zero skips.** pytest deselects `optional` cases and Playwright excludes `@optional`. The remaining suite includes offline integration tests, mocked failures, citation and privacy checks, source navigation, comparisons and stale responses. CI writes temporary JUnit reports and fails on a missing or empty suite or any unexpected skip. Test failures, focused Playwright tests and build errors fail the job. The local commands above print results directly. To repeat the browser checks, append `--repeat-each=2` to the Playwright test command.
+
+### Full local validation
+
+Use a test checkout with synthetic inputs. Before enabling offline mode, cache the [selected model and parser assets](../README.md#prepare-the-local-application). Leave credentials unset. Include all desired groups together in the sync. For example, to run the ordinary suite plus available local checks, use the following commands.
+
+```sh
+uv sync --locked --python 3.13.5 --group test --group ingestion --group local-model
 .venv/bin/python -m pytest -q -rs tests
 ```
 
-For the synthetic private round trip, cache both [active encoders and Docling](../README.md#prepare-the-local-application) and run `NOUS_PRIVATE_TEST=1 .venv/bin/python -m pytest -q tests/integration/test_private_index.py`. Include `--group qdrant` and `NOUS_QDRANT_TEST=1` for both live projection widths when the local service is running. The [archive regression](#four-encoder-archive) skips without the private commit. SDK transport tests use mocks and skip without `provider`.
+Use `-m optional` to select just the optional pytest cases. Inspect the skip reasons. A skipped capability has not been validated.
 
-For browser checks, finish the [quickstart](../README.md#quickstart) and stop the server. Playwright rebuilds the UI and starts its own loopback server on port 8174 using the same library. Use a test checkout with synthetic inputs. Use installed Chrome as below, or run `(cd frontend && npx playwright install chromium)` once and omit `BROWSER_CHANNEL=chrome`.
+| Optional profile | Prerequisites and selection |
+|---|---|
+| Real counter and encoders | The [pinned counter](#offline-minilm-check) enables the exact envelope test. Cache both encoders and Docling for `NOUS_PRIVATE_TEST=1` and the synthetic private round trip. [Fixture vectors](#offline-minilm-check) enable dense and MMR browser tests. |
+| Cross-encoder | Cache the [reranker](#optional-minilm-reranking) and set `NOUS_RERANK_TEST=1`. |
+| Qdrant | Add `--group qdrant`, prepare [the service and SciFact dense bundle](#qdrant) and set `NOUS_QDRANT_TEST=1`. The private round trip can also check both vector widths. |
+| Provider transport | Add `--group provider` for the four SDK transport tests. Requests are mocked. No key is needed. |
+| Historical archive | The [private recovery procedure](#four-encoder-archive) enables the isolated synthetic regression wrapper. The legacy command redirect stays in the required suite. |
+| Additional browser coverage | Approved and SciFact indexes, a synthetic collection ID in `NOUS_PRIVATE_FIXTURE`, or separately prepared saved summaries enable the corresponding optional cases. Use only existing authorized summaries. |
+
+For the broader browser suite, finish the [quickstart](../README.md#quickstart) and stop the server. Leave `NOUS_LEAN` unset. Playwright rebuilds the UI and starts the ordinary app on port 8174 using that checkout’s library. The private round trip adds a disposable server on 8175. Keep uv on PATH and set `UV_NO_SYNC=1` to preserve installed groups. Use installed Chrome as below or set `BROWSER_CHANNEL=chromium` with the full Chromium installation above.
 
 ```sh
 UV_NO_SYNC=1 BROWSER_CHANNEL=chrome npm --prefix frontend test
 ```
 
-Keep `uv` on PATH and `UV_NO_SYNC=1` to preserve installed groups. Set `NOUS_PRIVATE_TEST=1` with both encoders and Docling to add a temporary library on port 8175. Optional cases require [fixture vectors](#offline-minilm-check), the reranker, verified Qdrant, additional datasets or saved exports. For hot reload, keep the app on port 8000 and run `npm --prefix frontend run dev` in a second terminal. [Vite](../frontend/vite.config.ts) proxies `/search`, `/collections` and fixture PDFs. Use the built UI on port 8000 for same-origin writes.
+For hot reload, keep the app on port 8000 and run `npm --prefix frontend run dev` in a second terminal. [Vite](../frontend/vite.config.ts) proxies `/search`, `/collections` and fixture PDFs. Use the built UI on port 8000 for same-origin writes.
 
 ## Search API
 

@@ -85,9 +85,11 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
 
   await verifyExport(page, first)
   expect(first.config).toMatchObject(walkthrough)
-  expect(first.context.used_tokens).toBe(372)
+  // The lean server uses the same synthetic counter as the backend unit tests.
+  const lean = process.env.NOUS_LEAN === '1'
+  expect(first.context.used_tokens).toBe(lean ? 136 : 372)
   const cap = first.context.decisions[0].attempts[0].trial_tokens!
-  expect(cap).toBe(83)
+  expect(cap).toBe(lean ? 36 : 83)
   await page.getByLabel('Token budget').fill(String(cap))
   await expect(page.locator('.results .previous')).toHaveCount(0)
   const next = await submit(page, query)
@@ -245,7 +247,7 @@ test('mode controls follow the catalog and reject a missing fusion contribution'
   await expect(page.getByLabel('Depth')).toHaveCount(0)
 })
 
-test('local reranking exports the full pool and rejects inconsistent rank changes', async ({ page }) => {
+test('local reranking exports the full pool and rejects inconsistent rank changes', { tag: '@optional' }, async ({ page }) => {
   test.skip(process.env.NOUS_RERANK_TEST !== '1', 'requires the pinned MiniLM cross-encoder')
   await page.getByRole('combobox', { name: 'Collection', exact: true }).selectOption('fixture')
   await page.getByLabel('Top k').fill('3')
@@ -263,7 +265,7 @@ test('local reranking exports the full pool and rejects inconsistent rank change
   await expect(page.getByRole('alert')).toContainText('did not match')
 })
 
-test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
+test('select live Qdrant exact, default search and NumPy', { tag: '@optional' }, async ({ page }) => {
   test.skip(process.env.NOUS_QDRANT_TEST !== '1', 'requires the verified local service')
   test.setTimeout(90000)
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('scifact')
@@ -282,7 +284,7 @@ test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
   }
 })
 
-test('run the offline MiniLM modes against the local fixture when installed', async ({ page }) => {
+test('run the offline MiniLM modes against the local fixture when installed', { tag: '@optional' }, async ({ page }) => {
   const catalog = await (await page.request.get('/search/catalog')).json()
   const dense = catalog.find((b: { bundle_alias: string }) => b.bundle_alias === 'fixture')
   test.skip(!dense?.modes.includes('hybrid'), 'Requires the optional MiniLM fixture and model profile')
@@ -325,7 +327,7 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('explore approved excerpts and SciFact records separately', async ({ page }) => {
+test('explore approved excerpts and SciFact records separately', { tag: '@optional' }, async ({ page }) => {
   const collection = page.getByRole('combobox', { name: 'Collection', exact: true })
   const entries = await (await page.request.get('/search/catalog')).json()
   const aliases = entries.map((b: { bundle_alias: string }) => b.bundle_alias)
@@ -358,7 +360,7 @@ test('explore approved excerpts and SciFact records separately', async ({ page }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('MMR reorders packing without changing matches', async ({ page }) => {
+test('MMR reorders packing without changing matches', { tag: '@optional' }, async ({ page }) => {
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('fixture')
   test.skip(!await page.getByLabel('MMR weight').count(), 'requires fixture vectors')
   await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('hybrid')
@@ -372,7 +374,7 @@ test('MMR reorders packing without changing matches', async ({ page }) => {
   await verifyExport(page, diverse)
 })
 
-test('an approved neighbor fits at the exact cap and disappears one token below', async ({ page }) => {
+test('an approved neighbor fits at the exact cap and disappears one token below', { tag: '@optional' }, async ({ page }) => {
   const entries = await (await page.request.get('/search/catalog')).json()
   test.skip(!entries.some((b: { bundle_alias: string; passage_count: number }) =>
     b.bundle_alias === 'papers' && b.passage_count > 57), 'requires the split approved-paper index')
@@ -398,7 +400,7 @@ test('an approved neighbor fits at the exact cap and disappears one token below'
   }))
 })
 
-test('open a private synthetic source and clear stale results after a rebuild', async ({ page }) => {
+test('open a private synthetic source and clear stale results after a rebuild', { tag: '@optional' }, async ({ page }) => {
   const key = process.env.NOUS_PRIVATE_FIXTURE
   test.skip(!key, 'Requires the synthetic PDF built as a private collection')
   const select = page.getByRole('combobox', { name: 'Collection' })

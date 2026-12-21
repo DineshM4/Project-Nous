@@ -93,6 +93,7 @@ def test_one_shot_citations(client, monkeypatch, case, caplog):
 
 
 @pytest.mark.parametrize("status", [200, 429, 503, "CONTINUATION"])
+@pytest.mark.optional
 def test_sdk_transport_never_retries(client, monkeypatch, status):
     pytest.importorskip("google.genai")
     import httpx

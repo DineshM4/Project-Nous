@@ -15,7 +15,7 @@ def test_private_catalog(tmp_path):
     with catalog(root) as library:
         assert library.collections() == []
         first = library.create(" Reading ")
-        second = library.create("Reading", "fixed", "bge-m3")
+        second = library.create("Reading", "fixed", "bge-base")
         assert first["name"] == second["name"] == "Reading"
         assert first["id"] != second["id"]
         assert first["fingerprint"] != second["fingerprint"]

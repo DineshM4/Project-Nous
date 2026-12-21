@@ -16,7 +16,7 @@ from backend.app import create_app
 from ingestion import docling_parser
 from ingestion.contracts import Element, ElementLocation, Inspection, Section, checksum, digest
 from ingestion.ingest_papers import import_pdf
-from ingestion.library import Library, catalog
+from ingestion.library import Library, catalog, fingerprint as collection_fingerprint
 
 
 def _inspection(member, *texts):
@@ -46,8 +46,7 @@ def private(tmp_path, monkeypatch, toy_counter):
     inspection = _inspection(member, "retrieval " * 230 + "timing")
     tok = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
-    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tok)
-    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: tok)
+    monkeypatch.setattr(token_windows, "_file_tokenizer", lambda *args: tok)
     monkeypatch.setattr(docling_parser, "parser_identity", lambda: "pinned")
     monkeypatch.setattr(docling_parser, "inspect_document", lambda *args: inspection)
     monkeypatch.setattr(dense, "available", lambda spec: True)
@@ -84,7 +83,7 @@ def test_activate_restart_rechunk_remove(private, monkeypatch):
     with TestClient(create_app({}, library_root=root)) as api:
         assert api.get("/search/catalog").json()[0]["bundle_id"] == first["bundle_id"]
         ids = []
-        for model in ("minilm", "bge-m3"):
+        for model in dense.PROFILES:
             data = api.post(path + "/build", json=dict(model=model)).json()
             assert data["bundle_id"] != first["bundle_id"]
             assert api.post("/search", json=query(key, expected_bundle_id=first["bundle_id"])).status_code == 409
@@ -92,7 +91,7 @@ def test_activate_restart_rechunk_remove(private, monkeypatch):
             assert result["encoder"]["key"] == model
             ids.append({h["passage_id"] for h in result["results"]})
         assert ids[0] == {h["passage_id"] for h in hits}
-        assert ids[1] and ids[1].isdisjoint(ids[0])
+        assert len(set.union(*ids)) == sum(map(len, ids))
         assert api.post(path + "/projection", json={}).status_code == 503
         assert api.get("/search/catalog").json()[0]["dense_backends"] == ["numpy"]
         assert api.post("/search", json=query(key, mode="dense")).status_code == 200
@@ -183,19 +182,21 @@ def test_cannot_retire_in_use_snapshot(private, monkeypatch):
         assert api.delete(path).status_code == 200
 
 
-@pytest.mark.parametrize("damage", ["revision", "tokenizer_revision", "width", "swap", "nan", "norm"])
+@pytest.mark.parametrize("damage", ["revision", "tokenizer_revision", "width", "pooling", "query_prompt", "same-width", "swap", "nan", "norm"])
 def test_bad_matrix_or_profile_cannot_activate(private, damage, monkeypatch):
     root, key, _ = private
     with catalog(root) as lib:
         inspection = _inspection(lib.members(key)[0], "retrieval " * 530 + "timing")
         monkeypatch.setattr(docling_parser, "inspect_document", lambda *args: inspection)
-        meta = collections.build(lib, key, model="bge-m3")
+        meta = collections.build(lib, key, model="bge-base")
         path = collections.active_path(lib, key)
     info = meta["dense"]
     matrix = path / "documents.npy"
     values = np.load(matrix)
-    assert values.shape == (2, 1024)
-    if damage in info["encoder"]:
+    assert values.shape == (2, 768)
+    if damage == "same-width":
+        info["encoder"] = dict(dense.MINILM, width=768)
+    elif damage in info["encoder"]:
         info["encoder"][damage] = 384 if damage == "width" else "changed"
     else:
         if damage == "swap":
@@ -211,11 +212,11 @@ def test_bad_matrix_or_profile_cannot_activate(private, damage, monkeypatch):
         pass
 
 
-@pytest.mark.parametrize("spec", [dense.MINILM, dense.BGE])
+@pytest.mark.parametrize("spec", dense.PROFILES.values(), ids=dense.PROFILES)
 def test_input_guards_and_width(monkeypatch, spec):
     limit = spec["max_wordpieces"]
     model = SimpleNamespace(tokenizer=lambda *a, **kw: {"input_ids": [[0] * (limit + 1)]})
-    monkeypatch.setattr(dense, "_load", lambda contract: model)
+    monkeypatch.setattr(dense, "_load", lambda key: model)
     for query_input in (True, False):
         with pytest.raises(dense.InputTooLong, match=str(limit)):
             dense.encode(["long"], query=query_input, contract=spec)
@@ -295,8 +296,8 @@ def test_invalid_source_graph_rejected_even_before_checksums(private, damage):
 def test_failed_rebuild_persists_requested_settings_across_restart(private, monkeypatch, failure):
     root, key, doc = private
     endpoint = f"/collections/{key}/build"
-    desired = dict(preset="sliding", model="bge-m3")
-    fingerprint = digest(["sliding", "bge-m3", [doc]])
+    desired = dict(preset="sliding", model="bge-base")
+    fingerprint = collection_fingerprint("sliding", "bge-base", "bge-base", [doc])
 
     def fail(*args, **kwargs):
         raise ValueError("private failure detail")
@@ -329,7 +330,7 @@ def test_failed_rebuild_persists_requested_settings_across_restart(private, monk
     with TestClient(create_app({}, library_root=root)) as api:
         ready = api.post(endpoint, json={}).json()
         assert ready["bundle_id"] != old
-        assert api.get("/search/catalog").json()[0]["encoder"] == "bge-m3"
+        assert api.get("/search/catalog").json()[0]["encoder"] == "bge-base"
         assert api.post("/search", json=query(key, expected_bundle_id=old)).status_code == 409
     with catalog(root) as lib, indexing.open_index(collections.active_path(lib, key)) as index:
         assert index.manifest["source"]["boundaries"]["preset"] == "sliding"
@@ -348,7 +349,7 @@ def test_rebuild_commits_desired_state_before_preflight(private, monkeypatch):
                 assert not lib.db.in_transaction
                 state = lib.collection(key)
                 assert state["status"] == "building" and state["active_digest"] is None
-                assert state["fingerprint"] == digest(["structure", "lexical", [doc]])
+                assert state["fingerprint"] == collection_fingerprint("structure", "lexical", "minilm", [doc])
                 raise KeyboardInterrupt
 
             patch.setattr(docling_parser, "parser_identity", stop)
@@ -409,7 +410,7 @@ def test_private_filtered_hybrid_cli_and_api_preserve_ordered_sources(private, m
         selected.elements[1].locations.append(ElementLocation(page=2, precision="page"))
         docs = {doc: selected, other["document_id"]: _inspection(other, "retrieval retrieval")}
         monkeypatch.setattr(docling_parser, "inspect_document", lambda _lib, _key, document_id: docs[document_id])
-        meta = collections.build(lib, key, model="bge-m3")
+        meta = collections.build(lib, key, model="bge-base")
 
     args = cli.parse_args(["library", "--root", str(root), "search", key, "--query", "retrieval",
                            "--document-id", doc, "--mode", "hybrid", "--top-k", "1",
@@ -536,30 +537,188 @@ def test_shared_passages_preserve_ids_across_encoders(private, tmp_path):
             assert meta["dense"]["encoder"] == dense.PROFILES[model]
 
 
-def test_bge_defaults_and_explicit_lightweight_collection(tmp_path):
-    assert cli.parse_args(["library", "create", "New"]).model == "bge-m3"
-    assert search.CreateRequest(name="New").model == "bge-m3"
+def test_active_encoder_choices_and_default(tmp_path):
+    assert dense.PROFILES.keys() == token_windows.CHUNK_PROFILES.keys() == {"minilm", "bge-base"}
+    assert cli.parse_args(["library", "create", "New"]).model == "minilm"
+    assert search.CreateRequest(name="New").model == "minilm"
     with catalog(tmp_path / "library") as lib:
-        original = lib.create("Light", model="minilm")
-        assert lib.create("New")["model"] == "bge-m3"
-        assert lib.collection(original["id"])["model"] == "minilm"
+        original = lib.create("Balanced", model="bge-base")
+        assert lib.create("New")["model"] == "minilm"
+        assert lib.collection(original["id"])["model"] == "bge-base"
 
 
 def test_bge_failure_never_substitutes_minilm(private, monkeypatch):
     root, key, _ = private
 
-    def missing():
+    def missing(*args):
         raise ValueError("missing BGE assets")
 
     with catalog(root) as lib:
         collections.build(lib, key, model="minilm")
         with monkeypatch.context() as mock:
-            mock.setattr(token_windows, "bge_tokenizer", missing)
+            mock.setattr(token_windows, "_file_tokenizer", missing)
             with pytest.raises(ValueError, match="missing BGE"):
-                collections.build(lib, key, model="bge-m3")
-        assert lib.collection(key)["model"] == "bge-m3"
+                collections.build(lib, key, model="bge-base")
+        assert lib.collection(key)["model"] == "bge-base"
         assert lib.collection(key)["status"] == "failed"
         meta = collections.build(lib, key)
-        assert collections.chunk_settings(meta)["profile"] == "bge-m3"
-        assert collections.chunk_settings(meta)["limit"] == 512
-        assert meta["dense"]["encoder"] == dense.BGE
+        assert collections.chunk_settings(meta)["profile"] == "bge-base"
+        assert collections.chunk_settings(meta)["limit"] == 384
+        assert meta["dense"]["encoder"] == dense.BGE_BASE
+
+
+@pytest.mark.parametrize("key,width,limit,pooling,prompt", [
+    ("minilm", 384, 256, "mean", ""),
+    ("bge-base", 768, 512, "cls", "Represent this sentence for searching relevant passages: "),
+])
+def test_encoder_inputs(monkeypatch, key, width, limit, pooling, prompt):
+    spec = dense.PROFILES[key]
+    assert (spec["width"], spec["max_wordpieces"], spec["pooling"]) == (width, limit, pooling)
+    assert cli.parse_args(["library", "build", "id", "--model", key]).model == key
+    assert search.CreateRequest(name="test", model=key).model == key
+    calls = []
+
+    def tokenize(texts, **options):
+        assert options["add_special_tokens"] and not options["truncation"] and not options["padding"]
+        calls.append(texts)
+        return {"input_ids": [[0] * (len(t) + 2) for t in texts]}
+
+    def encode(texts, **options):
+        assert options["normalize_embeddings"] and options["convert_to_numpy"]
+        assert calls[-1] == [options["prompt"] + t for t in texts]
+        return np.eye(len(texts), width, dtype=np.float32)
+
+    model = SimpleNamespace(tokenizer=tokenize, encode_query=encode, encode_document=encode)
+    monkeypatch.setattr(dense, "_load", lambda key: model)
+    for query, instruction in [(True, prompt), (False, "")]:
+        text = "x" * (limit - 2 - len(instruction))
+        matrix, truncated = dense.encode([text], query=query, contract=spec)
+        assert calls[-1] == [instruction + text]
+        assert matrix.shape == (1, width) and truncated == 0
+        with pytest.raises(dense.InputTooLong):
+            dense.encode([text, text + "x"], query=query, contract=spec)
+
+@pytest.mark.parametrize("retired", ["bge-m3", "qwen3"])
+def test_retired_collection_is_readable_and_never_reactivated_or_cleaned(private, retired):
+    root, key, doc = private
+    base = "/collections/" + key
+    with catalog(root) as lib:
+        meta = collections.build(lib, key, model="minilm")
+        path = collections.active_path(lib, key)
+        # Simulate a pre-profile catalog and an owned legacy projection.
+        with lib.db:
+            lib.db.execute("ALTER TABLE collections DROP COLUMN chunk_profile")
+            lib.db.execute("UPDATE collections SET model=? WHERE id=?", (retired, key))
+            lib.db.execute("UPDATE owned_builds SET projection_model=?", (retired,))
+        before = lib.collection(key)
+        original = lib.read_original(key, doc)
+        hashes = {f: checksum(f) for f in path.iterdir()}
+    listed, = cli.run(cli.parse_args(["library", "--root", str(root), "list"]))
+    assert listed["status"] == "retired" and "new collection" in listed["last_error"]
+    for _ in range(2):
+        with TestClient(create_app({}, library_root=root)) as api:
+            item = api.get(base).json()
+            assert item["status"] == "retired" and item["model"] == retired and not item["modes"]
+            assert "new collection" in item["last_error"] and item["active_digest"] == meta["bundle_id"]
+            assert api.get("/search/catalog").json() == []
+            assert api.get(f"{base}/documents/{doc}/source").content == original
+            assert api.post("/collections", json=dict(name="Old", model=retired)).status_code == 422
+            assert api.post(base+"/build", json=dict(model=retired)).status_code == 422
+            for response in (api.post("/search", json=query(key)), api.post(base+"/build", json={}),
+                             api.post(base+"/build", json=dict(model="minilm")),
+                             api.post(base+"/projection", json={}), api.delete(base)):
+                assert response.status_code == 409 and response.json()["error"]["code"] == "retired_encoder"
+    with catalog(root) as lib:
+        with pytest.raises(ValueError, match="Retired encoder"):
+            collections.build(lib, key, model="bge-base")
+        collections.cleanup(lib)
+        assert lib.collection(key) == dict(before, chunk_profile=None)
+        assert lib.read_original(key, doc) == original
+        assert hashes == {f: checksum(f) for f in path.iterdir()}
+    with pytest.raises(ValueError, match="Retired encoder"):
+        dense.profile({"key": retired})
+    with pytest.raises(SystemExit):
+        cli.parse_args(["library", "create", "old", "--model", retired])
+
+
+@pytest.mark.parametrize("field", ["model", "revision", "file_sha256", "prompt"])
+def test_shared_tokenizer_mismatch_rejected(private, field):
+    root, key, _ = private
+    with catalog(root) as lib:
+        meta = collections.build(lib, key, preset="structure", model="bge-base")
+        path = collections.active_path(lib, key)
+    tokenizer = meta["source"]["boundaries"]["tokenizer"]
+    assert tokenizer["model"] == dense.MINILM["model"]
+    assert meta["dense"]["encoder"] == dense.BGE_BASE
+    tokenizer[field] = "changed"
+    del meta["bundle_id"]
+    meta["bundle_id"] = digest(meta)
+    (path / "bundle.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="incompatible tokenizer profile"), indexing.open_index(path):
+        pass
+
+
+def test_shared_and_native_profile_identity_and_rebuild(private):
+    root, key, _ = private
+    with catalog(root) as lib:
+        shared = collections.build(lib, key, preset="structure", model="bge-base")
+        assert collections.chunk_settings(shared)["limit"] == 224
+        native = collections.build(lib, key, chunk_profile="bge-base")
+        assert collections.chunk_settings(native)["limit"] == 384
+        assert shared["source"]["fingerprint"] != native["source"]["fingerprint"]
+        assert shared["bundle_id"] != native["bundle_id"]
+        assert shared["dense"]["encoder"] == native["dense"]["encoder"] == dense.BGE_BASE
+    with TestClient(create_app({}, library_root=root)) as api:
+        url = "/collections/" + key + "/build"
+        assert api.post(url, json={}).json()["bundle_id"] == native["bundle_id"]
+        assert api.post(url, json=dict(model="minilm", chunk_profile="bge-base")).status_code == 422
+        assert api.post("/search", json=query(key, expected_bundle_id=native["bundle_id"])).status_code == 200
+        assert api.post(url, json=dict(chunk_profile="minilm")).json()["bundle_id"] == shared["bundle_id"]
+
+
+def test_legacy_balanced_catalog_retains_native_profile(private):
+    root, key, doc = private
+    with catalog(root) as lib:
+        with lib.db:
+            lib.db.execute("""UPDATE collections SET preset='structure',model='bge-base',
+                              chunk_profile=NULL,fingerprint=? WHERE id=?""",
+                           (digest(["structure", "bge-base", [doc]]), key))
+        meta = collections.build(lib, key)
+        assert collections.chunk_settings(meta)["profile"] == "bge-base"
+        assert meta["dense"]["encoder"] == dense.BGE_BASE
+
+@pytest.mark.parametrize("key", ["bge-m3", "qwen3"])
+def test_retired_bundle_is_rejected_without_lexical_fallback(private, key):
+    root, cid, _ = private
+    with catalog(root) as lib:
+        meta = collections.build(lib, cid, model="minilm")
+        path = collections.active_path(lib, cid)
+    meta["dense"]["encoder"]["key"] = key
+    del meta["bundle_id"]
+    meta["bundle_id"] = digest(meta)
+    (path / "bundle.json").write_text(json.dumps(meta))
+    with pytest.raises(dense.RetiredEncoder), indexing.open_index(path):
+        pass
+    with TestClient(create_app({"legacy": path})) as api:
+        assert api.get("/search/catalog").json() == []
+        response = api.post("/search", json=dict(bundle_alias="legacy", mode="hybrid", query="retrieval"))
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "retired_encoder"
+
+
+@pytest.mark.parametrize("model,profile,expected", [
+    ("minilm", "minilm", "a6a802b7b7a83cbb831afba8e6772a0caf0b002c544bb5066f7ce0e8de5554ce"),
+    ("bge-base", "minilm", "d884ac432a97dc324c6bd8751ee1786c75cf5ff3ef352168af7809b3623a8654"),
+    ("bge-base", "bge-base", "8fcd92c80191f6835568f176aa8c31735f8cd969cdff3133f7b8ac4560e0d068"),
+])
+def test_phase_three_catalog_identity(model, profile, expected):
+    # Captured from empty structural collections before cleanup, independent of the new code.
+    assert collection_fingerprint("structure", model, profile, []) == expected
+
+
+def test_collection_fingerprint_pins_full_encoder(monkeypatch):
+    original = collection_fingerprint("structure", "bge-base", "minilm", [])
+    for field in ["revision", "tokenizer_revision", "width", "query_prompt", "document_prompt", "pooling"]:
+        with monkeypatch.context() as patch:
+            patch.setitem(dense.PROFILES, "bge-base", dict(dense.BGE_BASE, **{field: "changed"}))
+            assert original != collection_fingerprint("structure", "bge-base", "minilm", [])

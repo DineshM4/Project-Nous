@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
-test('empty start through private source, rebuild and confirmed deletion', async ({ page }) => {
-  test.skip(process.env.NOUS_PRIVATE_TEST !== '1', 'Needs the local offline Docling and BGE-M3 assets')
+for (const model of ['minilm', 'bge-base']) test('private import, citations and rebuild with ' + model, async ({ page }) => {
+  test.skip(process.env.NOUS_PRIVATE_TEST !== '1', 'Needs the local offline Docling and encoder assets')
   test.setTimeout(150_000)
   page.setDefaultTimeout(10000)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -12,7 +12,10 @@ test('empty start through private source, rebuild and confirmed deletion', async
   await button('Open Library').click()
   await expect(page.getByText('Import your first paper', { exact: true })).toBeVisible()
   await page.getByLabel('Collection name').fill('Reading list')
-  await expect(page.locator('select[name=model]')).toHaveValue('bge-m3')
+  const encoder = page.locator('select[name=model]')
+  await expect(encoder).toHaveValue('minilm')
+  await encoder.selectOption(model)
+  if (model === 'bge-base') await expect(page.locator('select[name=chunk_profile]')).toHaveValue('minilm')
   await button('Create collection').click()
   await expect(button('Build index')).toBeDisabled()
   for (const attempt of [1, 2]) {
@@ -22,7 +25,7 @@ test('empty start through private source, rebuild and confirmed deletion', async
   }
   await button('Build index').click()
   await expect(button('Explore collection →')).toBeVisible({ timeout: 90000 })
-  await expect(page.getByText('bge-m3 tokens · Child cap 512 · Parent cap 1536')).toBeVisible()
+  await expect(page.getByText(model + ' embeddings · minilm tokenizer · Child cap 224 · Parent cap 768')).toBeVisible()
   await page.setViewportSize({ width: 320, height: 760 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await button('Inspect structure').click()
@@ -35,6 +38,7 @@ test('empty start through private source, rebuild and confirmed deletion', async
   const response = page.waitForResponse('**/search')
   await button('Search').click()
   const run = await (await response).json()
+  expect(run.encoder.key).toBe(model)
   expect(run.config).toMatchObject({ k: 5, context_tokens: 1024, mode: 'hybrid', dense_backend: 'numpy',
     document_ids: [run.results[0].document_id] })
   const link = page.getByRole('link', { name: /Open private PDF at page/ }).first()
@@ -52,10 +56,12 @@ test('empty start through private source, rebuild and confirmed deletion', async
   await expect(page.locator('.hit').first()).toContainText(run.results[0].text)
   await expect(page.locator('.run-details')).toContainText(run.request_id)
   await button('Library').click()
-  await page.locator('form[name=build] select[name=preset]').selectOption('sliding')
+  if (model === 'bge-base') await page.locator('form[name=build] select[name=chunk_profile]').selectOption(model)
+  else await page.locator('form[name=build] select[name=preset]').selectOption('sliding')
   await button('Rebuild').click()
   await expect(button('Explore collection →')).toBeVisible({ timeout: 30000 })
   await expect(page.getByText(/Active build/)).not.toContainText(run.bundle_id)
+  if (model === 'bge-base') await expect(page.getByText('bge-base embeddings · bge-base tokenizer · Child cap 384 · Parent cap 1152')).toBeVisible()
   const stale = await page.request.post(origin + '/search', { data: run.config })
   expect(stale.status()).toBe(409)
   page.once('dialog', dialog => dialog.dismiss())
@@ -77,6 +83,16 @@ test('built-in collections are read-only in Library', async ({ page }) => {
   await expect(page.getByRole('searchbox')).toBeVisible()
   await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect(page.getByText(/Read-only benchmark/)).toBeVisible()
+  const encoder = page.locator('select[name=model]')
+  await expect(encoder.locator('option')).toHaveText(['Lightweight (MiniLM)', 'Balanced (BGE-base)'])
+  for (const key of ['minilm', 'bge-base']) {
+    await encoder.selectOption(key)
+    await expect(encoder).toHaveValue(key)
+  }
+  await page.getByLabel('Lexical only').check()
+  await expect(encoder).toBeDisabled()
+  await page.getByLabel('Lexical only').uncheck()
+  await expect(encoder).toHaveValue('bge-base')
   await expect(page.getByRole('button', { name: /Remove|Rebuild|Import PDF/ })).toHaveCount(0)
 })
 
@@ -119,3 +135,24 @@ for (const status of ['timeout', 'supported', 'forged']) {
     expect(calls).toEqual([expect.objectContaining({ generate: false }), { ...(calls[0] as object), generate: true }])
   })
 }
+
+test('a retired collection keeps PDF access without a rebuild selector', async ({ page }) => {
+  const id = 'a'.repeat(32)
+  const doc = 'b'.repeat(64)
+  const old = { id, name: 'Older collection', bundle_alias: 'u_' + id, status: 'retired', read_only: false,
+    model: 'qwen3', preset: 'structure', member_count: 1, passage_count: 0, active_digest: 'c'.repeat(64),
+    modes: [], dense_backends: [], last_error: 'Retired encoder. Create a new collection.' }
+  await page.route('**/collections', r => r.fulfill({ json: [old] }))
+  await page.route('**/collections/' + id, r => r.fulfill({ json: { ...old, members: [
+    { document_id: doc, sha256: doc, source_kind: 'upload', reference: 'old.pdf', page_count: 1, size_bytes: 100,
+      acquired_at: '2026-01-01T00:00:00Z', revision: null },
+  ] } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
+  await expect(page.getByText('Retired encoder. Create a new collection.')).toBeVisible()
+  await expect(page.getByRole('link', { name: /Open PDF/ })).toHaveAttribute('href',
+    '/collections/' + id + '/documents/' + doc + '/source')
+  await expect(page.getByRole('button', { name: /Remove|Rebuild|Build index|Import PDF|Explore collection/ })).toHaveCount(0)
+  await expect(page.locator('select[name=model]')).toHaveCount(1)
+  await expect(page.locator('select[name=model]')).toHaveValue('minilm')
+})

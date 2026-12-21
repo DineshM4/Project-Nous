@@ -78,16 +78,22 @@ def verify(doc, result, tokenizer, limit):
         assert all(c.text in text for c in family)
 
 
-def test_saved_padding_and_truncation(tokenizer, tmp_path, monkeypatch):
+@pytest.mark.parametrize("profile", ["minilm", "bge-base"])
+def test_saved_padding_and_truncation(tokenizer, tmp_path, monkeypatch, profile):
     tokenizer.enable_padding(length=128)
     tokenizer.enable_truncation(max_length=128)
     path = tmp_path / "tokenizer.json"
     tokenizer.save(str(path))
     monkeypatch.setattr(token_windows, "try_to_load_from_cache", lambda *a, **k: str(path))
+    spec = dense.PROFILES[profile]
     with pytest.raises(ValueError, match="checksum"):
-        token_windows.minilm_tokenizer()
-    monkeypatch.setattr(token_windows, "TOKENIZER_SHA256", sha256(path.read_bytes()).hexdigest())
-    budget = TokenBudget(token_windows.minilm_tokenizer(), 224)
+        TokenBudget.for_model(profile)
+    checksum = sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setitem(spec["files"], "tokenizer.json", checksum)
+    budget = TokenBudget.for_model(profile, 224)
+    assert budget.identity["model"] == spec["model"]
+    assert budget.identity["revision"] == spec["tokenizer_revision"]
+    assert budget.identity["file_sha256"] == checksum
     assert [budget.count("word " * n) for n in (1, 222, 450)] == [3, 224, 452]
     assert len(list(budget.windows("word " * 450))) == 3
 
@@ -245,7 +251,7 @@ def test_cli_preview_preserves_catalog(tmp_path, tokenizer, monkeypatch):
         collection = library.create("Test", "fixed", "minilm")
     doc = document("a b c d e")
     monkeypatch.setattr(docling_parser, "inspect_document", lambda *args: doc)
-    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tokenizer)
+    monkeypatch.setattr(token_windows, "_file_tokenizer", lambda spec: tokenizer)
     command = ["library", "--root", str(tmp_path), "chunks", collection["id"], "document", "--limit", "6"]
     result = run(parse_args(command))
     assert [c["text"] for c in result["children"]] == ["a b c d ", "e"]
@@ -256,11 +262,12 @@ def test_cli_preview_preserves_catalog(tmp_path, tokenizer, monkeypatch):
         assert library.collection(collection["id"]) == collection
 
 
-@pytest.mark.parametrize("profile,cap,overlap", [("minilm", 224, 32), ("bge-m3", 512, 64)])
+@pytest.mark.parametrize("profile,cap,overlap", [
+    ("minilm", 224, 32), ("bge-base", 384, 48),
+])
 @pytest.mark.parametrize("preset", PRESETS)
 def test_native_profiles(monkeypatch, tokenizer, profile, cap, overlap, preset):
-    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tokenizer)
-    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: tokenizer)
+    monkeypatch.setattr(token_windows, "_file_tokenizer", lambda *args: tokenizer)
     models = []
 
     def encode(texts, *, query, contract):
@@ -284,15 +291,22 @@ def test_native_profiles(monkeypatch, tokenizer, profile, cap, overlap, preset):
 
 
 def test_independent_semantic_model_and_parent_cap(monkeypatch, tokenizer):
-    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tokenizer)
-    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: tokenizer)
+    monkeypatch.setattr(token_windows, "_file_tokenizer", lambda *args: tokenizer)
     calls = fake_vectors(monkeypatch)
-    cfg = ChunkConfig(profile="bge-m3", preset="semantic", boundary_model="minilm")
+    cfg = ChunkConfig(profile="bge-base", preset="semantic", boundary_model="minilm")
     result = chunk_document(document("x " * 700), cfg)
     assert result.boundaries["boundary_model"] == dense.MINILM
     assert max(len(s.split()) for s in calls[0]) <= 254
-    assert all(c.token_count <= 512 for c in result.children)
+    assert all(c.token_count <= 384 for c in result.children)
     with pytest.raises(ValueError):
-        ChunkConfig(profile="bge-m3", limit=8193)
+        ChunkConfig(profile="bge-base", limit=513)
     with pytest.raises(ValueError):
-        ChunkConfig(profile="bge-m3", parent_limit=511)
+        ChunkConfig(profile="bge-base", parent_limit=383)
+
+
+def test_wordpiece_windows_keep_unicode_and_whitespace_tail():
+    tok = Tokenizer(models.WordPiece(vocab={"[UNK]": 0, "ab": 1, "##cd": 2}))
+    tok.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    budget = TokenBudget(tok, 2)
+    text = "abcd β 😀  "
+    assert [text[a:b] for a, b in budget.windows(text)] == ["abcd ", "β 😀  "]

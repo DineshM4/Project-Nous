@@ -8,14 +8,45 @@ import shutil
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
+from typing import get_args
 from uuid import uuid4
 
-from .contracts import ROOT, PdfPin, digest
+from .contracts import ROOT, CollectionModel, MIGRATION_REQUIRED, RETIRED_ENCODERS, PdfPin, Preset, digest
 from .ingest_papers import MAX_PDF_BYTES
 
 
 DEFAULT_ROOT = ROOT / "work/library"
-DEFAULT_MODEL = "bge-m3"
+DEFAULT_MODEL = "minilm"
+
+
+def check_writable(state):
+    if state["model"] in RETIRED_ENCODERS:
+        raise ValueError(MIGRATION_REQUIRED)
+
+
+def resolve_profile(model, preset, profile=None, *, previous=None):
+    """Keep existing boundaries on rebuild. New structural builds share short chunks."""
+    if model not in get_args(CollectionModel) or preset not in get_args(Preset):
+        raise ValueError("invalid collection settings")
+    native = "minilm" if model == "lexical" else model
+    if profile is None:
+        if previous and (model, preset) == (previous["model"], previous["preset"]):
+            # A pre-profile catalog used native boundaries, including for BGE-base.
+            profile = previous["chunk_profile"] or native
+        else:
+            return "minilm" if preset == "structure" else native
+    if profile != native and not (preset == "structure" and profile == "minilm"):
+        raise ValueError("incompatible chunk profile")
+    return profile
+
+
+def fingerprint(preset, model, profile, ids):
+    if profile is None:
+        return digest([preset, model, ids])  # original catalog identity, checked against its own manifest
+    from backend import chunking, dense
+
+    cfg = chunking.ChunkConfig(preset=preset, profile=resolve_profile(model, preset, profile))
+    return digest([preset, model, dense.PROFILES.get(model), cfg.model_dump(), dense.PROFILES[profile], ids])
 
 
 def directory(path: Path) -> Path:
@@ -48,7 +79,7 @@ def catalog(root: Path = DEFAULT_ROOT):
                     preset TEXT NOT NULL, model TEXT NOT NULL,
                     fingerprint TEXT NOT NULL,
                     status TEXT NOT NULL CHECK(status IN ('empty','dirty','building','failed','ready')),
-                    active_digest TEXT, last_error TEXT
+                    active_digest TEXT, last_error TEXT, chunk_profile TEXT
                 ) STRICT;
                 CREATE TABLE IF NOT EXISTS members (
                     collection_id TEXT REFERENCES collections(id) ON DELETE CASCADE,
@@ -62,12 +93,17 @@ def catalog(root: Path = DEFAULT_ROOT):
                     collection_id TEXT, bundle_id TEXT, projection_model TEXT,
                     PRIMARY KEY(collection_id, bundle_id)
                 ) STRICT;
-                UPDATE collections SET status='failed', active_digest=NULL, last_error='Interrupted build. Retry.'
-                    WHERE status='building';
                 CREATE TABLE IF NOT EXISTS pending_cleanup (
                     collection_id TEXT, sha256 TEXT, PRIMARY KEY(collection_id, sha256)
                 ) STRICT;
             """)
+            if "chunk_profile" not in {r["name"] for r in db.execute("PRAGMA table_info(collections)")}:
+                with db:
+                    db.execute("ALTER TABLE collections ADD COLUMN chunk_profile TEXT")
+            with db:
+                db.execute("""UPDATE collections SET status='failed', active_digest=NULL,
+                              last_error='Interrupted build. Retry.'
+                              WHERE status='building' AND model NOT IN (?,?)""", RETIRED_ENCODERS)
             # A killed writer may have missed its temporary file's context manager.
             staging = directory(root / ".staging")
             for leftover in staging.glob(".intake-*.part"):
@@ -98,16 +134,16 @@ class Library:
             raise ValueError("unknown private collection")
         return dict(row)
 
-    def create(self, name: str, preset="structure", model=DEFAULT_MODEL):
+    def create(self, name: str, preset="structure", model=DEFAULT_MODEL, chunk_profile=None):
         name = name.strip()
         if not name or len(name) > 120 or not name.isprintable():
             raise ValueError("invalid collection name")
-        if preset not in ("fixed", "sliding", "structure", "semantic") or model not in ("minilm", "bge-m3", "lexical"):
-            raise ValueError("invalid collection settings")
+        profile = resolve_profile(model, preset, chunk_profile)
         key = uuid4().hex
         with self.db:
-            self.db.execute("INSERT INTO collections VALUES (?,?,?,?,?,'empty',NULL,NULL)",
-                            (key, name, preset, model, digest([preset, model, []])))
+            self.db.execute("""INSERT INTO collections (id,name,preset,model,chunk_profile,fingerprint,status)
+                             VALUES (?,?,?,?,?,?,'empty')""",
+                            (key, name, preset, model, profile, fingerprint(preset, model, profile, [])))
         return self.collection(key)
 
     def members(self, key):
@@ -131,9 +167,9 @@ class Library:
     def _invalidate(self, key):
         config = self.collection(key)
         ids = [row["document_id"] for row in self.members(key)]
-        fingerprint = digest([config["preset"], config["model"], ids])
+        value = fingerprint(config["preset"], config["model"], config["chunk_profile"], ids)
         self.db.execute("""UPDATE collections SET fingerprint=?, status=?, active_digest=NULL,
-                           last_error=NULL WHERE id=?""", (fingerprint, "dirty" if ids else "empty", key))
+                           last_error=NULL WHERE id=?""", (value, "dirty" if ids else "empty", key))
 
     def build_path(self, key, bundle):
         if not re.fullmatch("[0-9a-f]{32}", key) or not re.fullmatch("[0-9a-f]{64}", bundle):
@@ -141,6 +177,7 @@ class Library:
         return directory(directory(self.root / "builds") / key) / bundle
 
     def remove(self, key, document_id=None):
+        check_writable(self.collection(key))
         targets = self.members(key) if document_id is None else [self.member(key, document_id)]
         with self.db:
             self.db.executemany("INSERT INTO pending_cleanup VALUES (?,?)",
@@ -153,11 +190,12 @@ class Library:
         self.cleanup()
 
     def retired(self):
+        # A retired encoder is never a signal to delete a local bundle or its projection.
         return self.db.execute("""
-            SELECT b.* FROM owned_builds b LEFT JOIN collections c
-            ON b.collection_id=c.id AND b.bundle_id=c.active_digest
-            WHERE c.id IS NULL
-        """).fetchall()
+            SELECT b.* FROM owned_builds b LEFT JOIN collections c ON b.collection_id=c.id
+            WHERE (c.id IS NULL OR (b.bundle_id IS NOT c.active_digest AND c.model NOT IN (?,?)))
+              AND (b.projection_model IS NULL OR b.projection_model NOT IN (?,?))
+        """, RETIRED_ENCODERS * 2).fetchall()
 
     def cleanup(self, *, keep=None):
         for key, sha in self.db.execute("SELECT * FROM pending_cleanup").fetchall():
@@ -197,6 +235,7 @@ class Library:
 
     def add(self, key, temporary: Path, pin: PdfPin, reference, resolved_url=None, revision=None):
         """Commit only validated originals. A pending row covers a crash during promotion."""
+        check_writable(self.collection(key))
         existing = self.db.execute("SELECT * FROM members WHERE collection_id=? AND sha256=?",
                                    (key, pin.sha256)).fetchone()
         if existing:

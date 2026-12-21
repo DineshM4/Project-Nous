@@ -112,7 +112,7 @@ def test_invalid_counter_cannot_poison_later_requests(monkeypatch):
 
     tok = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
-    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: tok)
+    monkeypatch.setattr(token_windows, "_file_tokenizer", lambda spec: tok)
     context.counter.cache_clear()
     with pytest.raises(ValueError, match="envelope count"):
         context.counter()
@@ -143,13 +143,11 @@ def test_mmr_endpoints_and_rank_tie():
 
 def test_real_counter_recounts_whole_escaped_envelope(lexical_bundle):
     try:
-        tokenizer = token_windows.minilm_tokenizer()
+        tokenizer = token_windows.TokenBudget.for_model("minilm").tokenizer
     except ValueError as exc:
         if "Missing pinned" in str(exc):
             pytest.skip("requires cached MiniLM tokenizer")
         raise
-    tokenizer.no_padding()
-    tokenizer.no_truncation()
     with indexing.open_index(lexical_bundle) as index:
         query = "training inference plain text passages"
         wide = context.search_with_context(index, query, top_k=5)

@@ -387,7 +387,7 @@ def test_rrf_equal_fractions_break_ties_by_passage_id():
     assert 0 < near[0][1] - near[1][1] < 2e-9
 
 
-@pytest.mark.parametrize("model", ["minilm", "bge-m3"])
+@pytest.mark.parametrize("model", ["minilm", "bge-base"])
 def test_filtered_rank_change_and_final_hydration(tmp_path, monkeypatch, model):
     from hashlib import sha256
     from unittest.mock import Mock
@@ -577,21 +577,20 @@ def test_native_and_shared_scifact_windows(tmp_path, monkeypatch, toy_counter):
     source = dict(dataset_id=scifact.DATASET, archive_sha256=scifact.ARCHIVE_SHA256)
     lexical = tmp_path / "lexical"
     indexing.build_lexical(lexical, source, docs, passages)
-    monkeypatch.setattr(token_windows, "minilm_tokenizer", lambda: toy_counter)
-    monkeypatch.setattr(token_windows, "bge_tokenizer", lambda: toy_counter)
+    monkeypatch.setattr(token_windows, "_file_tokenizer", lambda *args: toy_counter)
     monkeypatch.setattr(dense, "encode", lambda texts, *, query, contract:
                         (np.eye(len(texts), contract["width"], dtype=np.float32), 0))
     baseline = indexing.add_dense(lexical, tmp_path / "mini")
-    control = indexing.add_dense(lexical, tmp_path / "shared", "bge-m3", window_profile="minilm")
+    control = indexing.add_dense(lexical, tmp_path / "shared", "bge-base")
     assert baseline["chunks_sha256"] == control["chunks_sha256"]
     assert control["dense"]["native_windows"]["limit"] == 224
     manifest = tmp_path / "shared/bundle.json"
     original = checksum(manifest)
     with pytest.raises(ValueError, match="different window"):
-        indexing.add_dense(lexical, tmp_path / "shared", "bge-m3")
+        indexing.add_dense(lexical, tmp_path / "shared", "bge-base", window_profile="bge-base")
     assert checksum(manifest) == original
-    native = indexing.add_dense(lexical, tmp_path / "native", "bge-m3")
-    assert native["dense"]["native_windows"]["limit"] == 512
+    native = indexing.add_dense(lexical, tmp_path / "native", "bge-base", window_profile="bge-base")
+    assert native["dense"]["native_windows"]["limit"] == 384
     with indexing.open_index(tmp_path / "native") as index:
-        assert index.dense.vectors.shape == (2, 1024)
+        assert index.dense.vectors.shape == (2, 768)
         assert "".join(row[0] for row in index.db.execute("SELECT text FROM chunks ORDER BY ordinal")) == passages[0]["text"]

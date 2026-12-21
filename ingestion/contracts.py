@@ -25,6 +25,14 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 NonnegativeInt = Annotated[int, Field(strict=True, ge=0)]
+EncoderKey = Literal["minilm", "bge-base"]
+CollectionModel = Literal[EncoderKey, "lexical"]
+Preset = Literal["fixed", "sliding", "structure", "semantic"]
+RETIRED_ENCODERS = ("bge-m3", "qwen3")
+MIGRATION_REQUIRED = (
+    "Retired encoder. Keep the original index. Create a new collection with MiniLM or BGE-base, "
+    "import the original PDFs and build a fresh index."
+)
 ReusePermission = Literal["pending", "allowed", "excluded"]
 ARXIV_REVISION = re.compile(r"\d{4}\.\d{4,5}v[1-9]\d*")
 

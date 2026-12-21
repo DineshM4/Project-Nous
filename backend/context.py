@@ -23,7 +23,7 @@ MAX_CONTEXT_TOKENS = 32768
 @cache
 def counter():
     # Reuse only the tokenizer and its untruncated count method, never the embedding window limit.
-    budget = token_windows.TokenBudget.minilm(224)
+    budget = token_windows.TokenBudget.for_model("minilm")
     if budget.count(serialize([])) != MIN_CONTEXT_TOKENS:
         raise ValueError("MiniLM envelope count mismatch")
     return budget
@@ -64,7 +64,7 @@ class Evidence(Contract):
 class SearchContext(Contract):
     status: Literal["packed", "counter_unavailable"]
     count_rule: Literal["minilm-json-specials-v1"] = "minilm-json-specials-v1"
-    counter_revision: str = dense.MINILM["revision"]
+    counter_revision: str = dense.MINILM["tokenizer_revision"]
     counter_sha256: str = token_windows.TOKENIZER_SHA256
     cap_tokens: int
     used_tokens: int | None

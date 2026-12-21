@@ -146,7 +146,7 @@ def open_index(directory):
                 raise ValueError("invalid lexical FTS5 index") from exc
         rows = None
         if matrix is not None:
-            if dense.alignment(ids, matrix) != meta["dense"]["alignment_sha256"]:
+            if dense.alignment(ids, matrix, meta["dense"]["encoder"]) != meta["dense"]["alignment_sha256"]:
                 raise ValueError("vector row alignment mismatch")
             rows = dense.DenseRows(matrix, ids, {key: i for i, key in enumerate(ids)}, document_ids)
         yield SearchIndex(db, meta, rows)
@@ -226,6 +226,10 @@ def add_dense(source, output, model="minilm", *, window_profile=None):
     """Derive bounded native children when necessary. Preserve whole-record lexical controls."""
     from .token_windows import TokenBudget
 
+    if model not in dense.PROFILES:
+        raise ValueError("Unsupported encoder. Build a fresh index with minilm or bge-base.")
+    if window_profile not in (None, "minilm", model):
+        raise ValueError("incompatible window profile")
     spec = dense.PROFILES[model]
     output = Path(output)
     with open_index(source) as index:
@@ -234,7 +238,7 @@ def add_dense(source, output, model="minilm", *, window_profile=None):
         dataset = index.manifest["source"]["dataset_id"]
         windows = None
         if dataset in (ingest_papers.PAPERS, scifact.DATASET):
-            budget = TokenBudget.for_model(window_profile or model)
+            budget = TokenBudget.for_model(window_profile or "minilm")
             windows = {"tokenizer": budget.identity, "limit": budget.limit}
         elif window_profile is not None:
             raise ValueError("window profile applies only to native paper and SciFact records")
@@ -280,7 +284,7 @@ def _encode(index, source, output, spec, base, windows=None):
         np.save(path, matrix, allow_pickle=False)
         meta["dense"] = {"encoder": spec, "matrix_sha256": checksum(path), "base": base,
                          "records_sha256": meta["records_sha256"], "row_map_sha256": meta["row_map_sha256"],
-                         "chunks_sha256": meta["chunks_sha256"], "alignment_sha256": dense.alignment(ids, matrix),
+                         "chunks_sha256": meta["chunks_sha256"], "alignment_sha256": dense.alignment(ids, matrix, spec),
                          "truncated_documents": 0}
         if windows:
             meta["dense"]["native_windows"] = windows

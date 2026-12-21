@@ -5,6 +5,11 @@ from ingestion.ingest_papers import FIXTURE
 from ingestion.normalize import pdf_records
 
 
+# These synthetic tests import the frozen runners, which construct retired profiles
+# at import time. test_archive.py runs all three in the pinned four-encoder checkout.
+collect_ignore = ["test_paper_reports.py", "test_evidence_supplement.py", "test_evidence_held_out.py"]
+
+
 @pytest.fixture
 def lexical_bundle(tmp_path):
     target = tmp_path / "lexical"

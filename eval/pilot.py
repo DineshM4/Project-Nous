@@ -83,7 +83,7 @@ def extract(config, cache):
             (cache / (name + ".json")).write_text(inspection.model_dump_json(), encoding="utf-8")
 
 
-def build(papers, preset, cfg, target, *, settings=None, unit_cache=None):
+def build(papers, preset, cfg, target, *, settings=None, unit_cache=None, dataset_id=None):
     if settings is None:
         settings = chunking.ChunkConfig(preset=preset, limit=cfg["limit"],
                                         threshold=cfg["semantic_threshold"] if preset == "semantic" else None)
@@ -95,7 +95,7 @@ def build(papers, preset, cfg, target, *, settings=None, unit_cache=None):
         records.append((paper, chunks, dict(title=paper.title or name, attribution=name,
                                             license="See pinned manifest", reuse="Private evaluation")))
     chunk_ms = (perf_counter() - start) * 1000
-    source = dict(dataset_id="paper-evaluation" if len(papers) == 6 else "development-pilot", transform="private-pdf-v1",
+    source = dict(dataset_id=dataset_id or ("paper-evaluation" if len(papers) == 6 else "development-pilot"), transform="private-pdf-v1",
                   members={d.document_id: d.sha256 for d in papers.values()}, boundaries=records[0][1].boundaries)
     if preset == "semantic":
         source["boundary_inputs"] = sum(g.unit_count for _, g, _ in records)
@@ -119,7 +119,7 @@ def mapped_groups(index, questions):
     return {q.id: spans.coverage(q.required_groups, blocks)["groups"] for q in questions}
 
 
-def assess(index, question, ranked, expansion, cap):
+def assess(index, question, ranked, expansion, cap, *, detailed=False):
     hits = ranked["results"]
     start = perf_counter()
     sources = Sources(index, [h["passage_id"] for h in hits], expansion)
@@ -129,7 +129,7 @@ def assess(index, question, ranked, expansion, cap):
     elapsed = (perf_counter() - start) * 1000
     blocks = [(e.spans, sha256(e.text.encode()).hexdigest()) for e in packed.evidence]
     matches = [(d.spans, hit["content_sha256"]) for d, hit in zip(packed.decisions, hits, strict=True)]
-    return dict(before=spans.coverage(question.required_groups, matches),
+    row = dict(before=spans.coverage(question.required_groups, matches),
                 documents=[h["document_id"] for h in hits],
                 additions=[dict(evidence_id=e.id, spans=[vars(s) for s in e.context_only])
                            for e in packed.evidence if e.context_only],
@@ -137,23 +137,26 @@ def assess(index, question, ranked, expansion, cap):
                 selected=packed.supplied_ids, decisions=[d.decision for d in packed.decisions],
                 after=spans.coverage(question.required_groups, blocks), tokens=packed.used_tokens,
                 evidence_ids=[e.id for e in packed.evidence], packing_ms=elapsed)
+    if detailed:
+        row["attempts"] = [[a.model_dump(mode="json") for a in d.attempts] for d in packed.decisions]
+    return row
 
 
-def measure(index, cfg, questions, variants, *, budgets=None):
+def measure(index, cfg, questions, variants, *, budgets=None, policies=None, warmups=10, passes=3):
     """Rotate methods. Replay all expansions against each unchanged ordered child ranking."""
     seen, samples, errors = {}, [], []
     branches, hybrid_ranks = {}, {}
     expansions = {name: ("flat", "neighbors", "parent") if name == "hybrid" else ("flat",) for name in variants}
     def plans(variant):
         for cap in budgets or [cfg["context_tokens"]]:
-            for expansion in expansions[variant]:
+            for expansion in policies or expansions[variant]:
                 label = f"{expansion}/{cap}" if budgets else expansion
                 yield label, expansion, cap
 
     k = cfg["k"]
-    for turn in range(4):
+    for turn in range(passes + 1):
         offset = turn % len(variants)
-        for question in questions if turn else questions[:10]:
+        for question in questions if turn else questions[:warmups]:
             for variant in variants[offset:] + variants[:offset]:
                 mode = variant if variant in retrieval.MODES else "hybrid"
                 options = dict(mode=mode, top_k=k, rerank=variant == "rerank",
@@ -166,6 +169,8 @@ def measure(index, cfg, questions, variants, *, budgets=None):
                     rank_ms = (perf_counter() - start) * 1000
                     trace = dict(ranks=[h["passage_id"] for h in ranked["results"]], branches=ranked["branches"],
                                  mmr=ranked["mmr"], reranker=ranked["reranker"])
+                    if policies is not None:
+                        trace["scores"] = [h["score"] for h in ranked["results"]]
                     if ranked["query_truncated"]:
                         raise ValueError("truncated query")
                     if mode == "hybrid" and branches.setdefault(question.id, trace["branches"]) != trace["branches"]:
@@ -178,7 +183,7 @@ def measure(index, cfg, questions, variants, *, budgets=None):
                         if hybrid_ranks.setdefault(question.id, original) != original:
                             raise ValueError("hybrid cutoff changed before selection")
                     for expansion, policy, cap in plans(variant):
-                        row = assess(index, question, ranked, policy, cap)
+                        row = assess(index, question, ranked, policy, cap, detailed=policies is not None)
                         packing_ms = row.pop("packing_ms")
                         if not turn:
                             continue
@@ -191,6 +196,8 @@ def measure(index, cfg, questions, variants, *, budgets=None):
                                             stages=ranked.get("timings_ms", {})))
                 except Exception as exc:
                     errors.append(dict(variant=variant, qid=question.id, turn=turn, error=type(exc).__name__))
+                    if policies is not None:
+                        errors[-1]["detail"] = str(exc)
     results = {}
     for variant in variants:
         for expansion, _, _ in plans(variant):

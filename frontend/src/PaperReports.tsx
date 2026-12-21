@@ -71,7 +71,6 @@ const report = z.discriminatedUnion('version', [original, native]).refine(({vers
       v.trace.every((r, i) => r.before.groups.length === groups[i] &&
         r.tokens <= (version === 2 && v.name.endsWith('/2048') ? 2048 : 1024)))
 })
-type Variant = z.infer<typeof variant>
 type Stage = z.infer<typeof stage>
 const pct = (n: number | null) => n === null ? 'n/a' : (100 * n).toFixed(1) + '%'
 const average = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length

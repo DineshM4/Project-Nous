@@ -137,19 +137,18 @@ def verify(rows, source, windows=None):
     bounds = source.get("boundaries", {})
     if windows or bounds.get("version") == 2:
         from . import dense
-        from .token_windows import CHILD_LIMIT
+        from .token_windows import CHUNK_PROFILES, tokenizer_identity
 
         settings = windows or bounds
         tokenizer = settings["tokenizer"]
-        profile = next((k for k, v in dense.PROFILES.items() if tokenizer["model"] == v["model"]), None)
-        spec = dense.PROFILES.get(profile)
-        if (not spec or tokenizer["revision"] != spec["tokenizer_revision"]
-                or tokenizer["file_sha256"] != spec["files"]["tokenizer.json"]
-                or tokenizer["prompt"] != spec["document_prompt"]
-                or not 0 < settings["limit"] <= spec["max_wordpieces"]):
+        if not isinstance(tokenizer, dict):
             raise ValueError("incompatible tokenizer profile")
+        spec = next((s for s in dense.PROFILES.values() if tokenizer_identity(s).items() <= tokenizer.items()), None)
+        if not spec or not 0 < settings["limit"] <= spec["max_wordpieces"]:
+            raise ValueError("incompatible tokenizer profile")
+        profile = spec["key"]
         if windows:
-            if private or windows["limit"] != CHILD_LIMIT[profile]:
+            if private or windows["limit"] != CHUNK_PROFILES[profile].limit:
                 raise ValueError("incompatible native windows")
         else:
             parent_limit = bounds["parent_limit"]

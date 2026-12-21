@@ -10,15 +10,30 @@ const title = (c: Collection) => c.read_only ? benchmarks[c.id] ?? c.name : c.na
 const failure = (e: unknown) => e instanceof Error && e.name === 'Error' ? e.message : 'Could not read the library. Check the local service.'
 
 function Settings({ collection }: { collection?: Collection }) {
-  return <div className="limits">
-    <label>Preset<select name="preset" defaultValue={collection?.preset ?? 'structure'}>
-      {['structure', 'fixed', 'sliding', 'semantic'].map(p => <option key={p}>{p}</option>)}
-    </select></label>
-    <label>Encoder<select name="model" defaultValue={collection?.model ?? 'bge-m3'}>
-      <option value="minilm">MiniLM</option><option value="bge-m3">BGE-M3</option>
-      <option value="lexical">Lexical only</option>
-    </select></label>
-  </div>
+  const [lexical, setLexical] = useState(collection?.model === 'lexical')
+  const [model, setModel] = useState(collection?.model === 'bge-base' ? 'bge-base' : 'minilm')
+  const [preset, setPreset] = useState(collection?.preset ?? 'structure')
+  // Older Balanced collections without an explicit profile used native boundaries.
+  const profile = collection?.model === 'bge-base' && collection.preset === 'structure'
+    ? collection.chunk_profile ?? 'bge-base' : 'minilm'
+  return <>
+    <div className="limits">
+      <label>Preset<select name="preset" value={preset} onChange={e => setPreset(e.target.value)}>
+        {['structure', 'fixed', 'sliding', 'semantic'].map(p => <option key={p}>{p}</option>)}
+      </select></label>
+      <label>Encoder<select name="model" value={model} disabled={lexical} onChange={e => setModel(e.target.value)}>
+        <option value="minilm">Lightweight (MiniLM)</option>
+        <option value="bge-base">Balanced (BGE-base)</option>
+      </select></label>
+    </div>
+    {!lexical && model === 'bge-base' && preset === 'structure' &&
+      <label>Chunk profile<select name="chunk_profile" defaultValue={profile}>
+        <option value="minilm">Shared · 224 tokens</option>
+        <option value="bge-base">Native · 384 tokens</option>
+      </select></label>}
+    <label className="lexical-only"><input type="checkbox" name="lexical" checked={lexical}
+      onChange={e => setLexical(e.target.checked)} /> Lexical only</label>
+  </>
 }
 
 function Structure({ data }: { data: Inspection }) {
@@ -42,7 +57,7 @@ function Structure({ data }: { data: Inspection }) {
   </section>
 }
 
-function Document({ c, doc, remove }: { c: Collection; doc: Member; remove: () => void }) {
+function Document({ c, doc, remove }: { c: Collection; doc: Member; remove?: () => void }) {
   const [open, show] = useState(false)
   const [data, set] = useState<Inspection>()
   const [error, fail] = useState('')
@@ -60,15 +75,18 @@ function Document({ c, doc, remove }: { c: Collection; doc: Member; remove: () =
     {doc.warnings?.map(w => <p key={w}>{w}</p>)}
     <div className="actions">
       <a target="_blank" rel="noreferrer" href={'/collections/' + c.id + '/documents/' + doc.document_id + '/source'}>Open PDF ↗</a>
-      <button onClick={() => { show(!open); fail(''); set(undefined) }}>{open ? 'Close structure' : 'Inspect structure'}</button>
-      <button className="danger" onClick={remove}>Remove document</button>
+      {remove && <>
+        <button onClick={() => { show(!open); fail(''); set(undefined) }}>{open ? 'Close structure' : 'Inspect structure'}</button>
+        <button className="danger" onClick={remove}>Remove document</button>
+      </>}
     </div>
     {open && (error ? <p role="alert">{error}</p> : data ? <Structure data={data} /> : <p role="status">Reading structure…</p>)}
   </article>
 }
 
 function settings(form: FormData) {
-  return { model: form.get('model'), preset: form.get('preset') }
+  return { model: form.has('lexical') ? 'lexical' : form.get('model'), preset: form.get('preset'),
+    chunk_profile: form.get('chunk_profile') }
 }
 
 export function Library({ alias, select, explore }: {
@@ -116,7 +134,12 @@ export function Library({ alias, select, explore }: {
     const form = new FormData(e.currentTarget)
     switch (e.currentTarget.getAttribute('name')) {
       case 'create': return apply('Creating…', '', { name: form.get('name'), ...settings(form) })
-      case 'build': return apply('Extracting and indexing papers…', path + '/build', settings(form))
+      case 'build': {
+        const build = settings(form)
+        if (c && build.model !== c.model &&
+            !window.confirm('Rebuild this collection with the selected encoder and replace its current index?')) return
+        return apply('Extracting and indexing papers…', path + '/build', build)
+      }
       case 'upload': return apply('Checking PDF…', path + '/documents', form.get('pdf') as File)
       case 'arxiv': return apply('Fetching from arXiv…', path + '/documents', { arxiv: String(form.get('arxiv')).trim() })
     }
@@ -150,17 +173,18 @@ export function Library({ alias, select, explore }: {
           <p>{c.read_only ? 'Read-only benchmark' : 'Private'} · {c.status} · {c.member_count} documents · {c.passage_count} chunks</p>
           <p className="hint">{[c.preset, c.model, ...c.modes, ...c.dense_backends].filter(Boolean).join(' · ')}</p>
           {c.chunking && <p className="hint">
-            {c.chunking.profile} tokens · Child cap {c.chunking.limit} · Parent cap {c.chunking.parent_limit}
+            {c.model !== 'lexical' && <>{c.model} embeddings · </>}
+            {c.chunking.profile} tokenizer · Child cap {c.chunking.limit} · Parent cap {c.chunking.parent_limit}
             {c.chunking.overlap !== null && ' · Overlap ' + c.chunking.overlap}
             {c.chunking.boundary_model && ' · Boundaries ' + c.chunking.boundary_model + ' at ' + c.chunking.threshold}
           </p>}
-          {c.model === 'bge-m3' && c.chunking?.profile === 'minilm' &&
-            <p>Rebuild to switch this index to BGE-M3 tokenization.</p>}
-          {c.active_digest && <small>Active build {c.active_digest}</small>}
+          {c.status === 'retired' && <p>Open each PDF below to save a copy. The original collection stays read-only.</p>}
+          {c.active_digest && c.status !== 'retired' && <small>Active build {c.active_digest}</small>}
           {c.last_error && <p className="error">{c.last_error}</p>}
         </div>
         {c.read_only && c.members?.map(p => <div key={p.id}>{p.title}<small>{p.id}</small></div>)}
-        {!c.read_only && <>
+        {c.status === 'retired' && docs.map(doc => <Document key={doc.document_id} doc={doc} c={c} />)}
+        {!c.read_only && c.status !== 'retired' && <>
           <h2>Import a paper</h2>
           <form name="upload" className="intake" onSubmit={submit}>
             <label>PDF · up to 32 MiB and 100 pages<input type="file" name="pdf" required accept="application/pdf" /></label>
@@ -172,8 +196,8 @@ export function Library({ alias, select, explore }: {
           </form>
           {docs.map(doc => <Document key={doc.document_id} doc={doc} c={c}
             remove={() => apply('Remove ' + doc.reference + '?', path + '/documents/' + doc.document_id)} />)}
-          <form name="build" className="method intake" onSubmit={submit}>
-            <Settings key={c.id + c.model + c.preset} collection={c} />
+          <form name="build" className="method" onSubmit={submit}>
+            <Settings key={c.id + c.model + c.preset + c.chunk_profile} collection={c} />
             <button className="run-search" disabled={!c.member_count}>{c.status === 'failed' ? 'Retry build' : c.active_digest ? 'Rebuild' : 'Build index'}</button>
           </form>
           {c.active_digest && <small>Changes to the preset or encoder take effect after a rebuild.</small>}

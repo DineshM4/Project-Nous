@@ -268,6 +268,8 @@ function validContext(run: Run, corpus: Bundle) {
   return !linked.size && used === used_tokens && JSON.stringify({ blocks }) === context.serialized
 }
 
+const retiredMessage = 'This encoder is retired. Create a new collection and import your PDFs.'
+
 export async function search(corpus: Bundle, request: Run['config'], signal: AbortSignal) {
   const parsed = result.safeParse(await json('/search', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
@@ -277,6 +279,7 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
     service_unavailable: request.dense_backend?.startsWith('qdrant')
       ? 'Qdrant search is unavailable. Select NumPy or verify the collection.'
       : 'Search is unavailable. Check the index and retry.',
+    retired_encoder: retiredMessage,
     stale_bundle: 'Collection changed. Refresh the catalog before searching.',
     input_too_long: 'The query exceeds the encoder token limit. Shorten it and retry.',
     pair_too_long: 'A query and passage exceed 512 tokens together. Shorten the query or disable reranking.',
@@ -298,14 +301,14 @@ const member = z.object({
 })
 const collection = z.object({
   id, name: id, bundle_alias: id, read_only: z.boolean(),
-  status: z.enum(['ready', 'empty', 'dirty', 'building', 'failed', 'unavailable']),
+  status: z.enum(['ready', 'empty', 'dirty', 'building', 'failed', 'unavailable', 'retired']),
   member_count: offset, passage_count: offset, active_digest: digest.nullable(), last_error: id.nullish(),
   chunking: z.object({
     profile: id, limit: positive, parent_limit: positive, overlap: offset.nullable(),
     boundary_model: id.nullable(), threshold: z.number().nullable(),
   }).optional(),
-  preset: id, model: id.nullable(), modes: z.array(mode), dense_backends: z.array(backend),
-}).refine(c => (c.status === 'ready') === !!c.active_digest && (c.read_only
+  preset: id, model: id.nullable(), chunk_profile: id.nullish(), modes: z.array(mode), dense_backends: z.array(backend),
+}).refine(c => (c.status === 'retired' || (c.status === 'ready') === !!c.active_digest) && (c.read_only
   ? c.bundle_alias === c.id && /^[\w-]+$/.test(c.id)
   : /^[a-f0-9]{32}$/.test(c.id) && c.bundle_alias === 'u_' + c.id))
 const detail = z.object({ members: z.array(member) })
@@ -326,6 +329,7 @@ export type Member = z.infer<typeof member>
 export type Inspection = z.infer<typeof inspection>
 
 const libraryMessages = {
+  retired_encoder: retiredMessage,
   busy: 'The library is busy. Retry when the current operation finishes.',
   forbidden: 'Use the local application origin.',
   invalid_request: 'Check the collection settings or arXiv link.',

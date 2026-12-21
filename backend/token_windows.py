@@ -3,6 +3,7 @@
 from bisect import bisect_left, bisect_right
 from hashlib import sha256
 from pathlib import Path
+from typing import NamedTuple
 
 import tokenizers
 from huggingface_hub import try_to_load_from_cache
@@ -11,34 +12,37 @@ from tokenizers import Tokenizer
 from . import dense
 
 
-TOKENIZER_SHA256 = "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+TOKENIZER_SHA256 = dense.MINILM["files"]["tokenizer.json"]
 
 
-def minilm_tokenizer() -> Tokenizer:
+class ChunkProfile(NamedTuple):
+    limit: int
+    parent_limit: int
+    overlap: int
+
+
+# These select tokenizer boundaries independently of the encoder that emits vectors.
+CHUNK_PROFILES = {
+    "minilm": ChunkProfile(limit=224, parent_limit=768, overlap=32),
+    "bge-base": ChunkProfile(limit=384, parent_limit=1152, overlap=48),
+}
+
+
+def tokenizer_identity(spec):
+    """Pinned fields shared by bundle writers and offline readers."""
+    return dict(model=spec["model"], revision=spec["tokenizer_revision"],
+                file_sha256=spec["files"]["tokenizer.json"], prompt=spec["document_prompt"])
+
+
+def _file_tokenizer(spec) -> Tokenizer:
     """Open just the checked tokenizer file, without importing inference or downloading."""
-    path = try_to_load_from_cache(dense.MINILM["model"], "tokenizer.json", revision=dense.MINILM["revision"])
+    path = try_to_load_from_cache(spec["model"], "tokenizer.json", revision=spec["tokenizer_revision"])
     if not isinstance(path, str):
-        raise ValueError("Missing pinned MiniLM tokenizer.json. See the offline MiniLM setup.")
+        raise ValueError(f"Missing pinned {spec['model']} tokenizer.json. See the offline model setup.")
     data = Path(path).read_bytes()
-    if sha256(data).hexdigest() != TOKENIZER_SHA256:
-        raise ValueError("MiniLM tokenizer checksum mismatch")
+    if sha256(data).hexdigest() != spec["files"]["tokenizer.json"]:
+        raise ValueError(f"{spec['model']} tokenizer checksum mismatch")
     return Tokenizer.from_buffer(data)
-
-
-# Boundary defaults are independent from the immutable vector contracts.
-CHILD_LIMIT = {"minilm": 224, "bge-m3": 512}
-
-
-def bge_tokenizer():
-    """Load the same XLM-R conversion used by inference, without loading model weights."""
-    from transformers import XLMRobertaTokenizer
-
-    spec = dense.BGE
-    for name in ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "sentencepiece.bpe.model"):
-        path = try_to_load_from_cache(spec["model"], name, revision=spec["tokenizer_revision"])
-        if not isinstance(path, str) or sha256(Path(path).read_bytes()).hexdigest() != spec["files"][name]:
-            raise ValueError(f"Missing or incompatible pinned BGE-M3 {name}")
-    return XLMRobertaTokenizer.from_pretrained(Path(path).parent, local_files_only=True).backend_tokenizer
 
 
 class TokenBudget:
@@ -62,21 +66,14 @@ class TokenBudget:
         }
 
     @classmethod
-    def minilm(cls, limit: int):
-        budget = cls(minilm_tokenizer(), limit, dense.MINILM["document_prompt"])
-        budget.identity.update(model=dense.MINILM["model"], revision=dense.MINILM["revision"], file_sha256=TOKENIZER_SHA256)
-        return budget
-
-    @classmethod
     def for_model(cls, profile, limit=None):
-        if limit is None:
-            limit = CHILD_LIMIT[profile]
-        if profile == "minilm":
-            return cls.minilm(limit)
+        if profile not in CHUNK_PROFILES:
+            raise ValueError("unsupported tokenizer profile")
         spec = dense.PROFILES[profile]
-        budget = cls(bge_tokenizer(), limit, spec["document_prompt"], profile=profile)
-        budget.identity.update(model=spec["model"], revision=spec["tokenizer_revision"],
-                               file_sha256=spec["files"]["tokenizer.json"])
+        if limit is None:
+            limit = CHUNK_PROFILES[profile].limit
+        budget = cls(_file_tokenizer(spec), limit, spec["document_prompt"], profile=profile)
+        budget.identity.update(tokenizer_identity(spec))
         return budget
 
     def count(self, text: str) -> int:
@@ -104,7 +101,7 @@ class TokenBudget:
         for i, (left, end) in enumerate(offsets):
             if not 0 <= left < end <= len(text):
                 raise ValueError("invalid tokenizer offsets")
-            if i and left >= right:
+            if i and right <= left:
                 positions.append(i)
                 cuts.append(left)
             right = max(right, end)

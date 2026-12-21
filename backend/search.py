@@ -24,7 +24,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import Field, StringConstraints
 
 from ingestion import docling_parser, ingest_papers, scifact, library as catalog_db
-from ingestion.contracts import ROOT, Contract, Digest, PaperLocation, PrivateLocation, RecordLocation, Text
+from ingestion.contracts import (ROOT, CollectionModel, Contract, Digest, EncoderKey, MIGRATION_REQUIRED,
+                                 PaperLocation, Preset, PrivateLocation, RETIRED_ENCODERS, RecordLocation, Text)
 
 from . import answers, collections, dense, qdrant_index, reranker, retrieval, snapshot
 from .context import (DEFAULT_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS, Expansion,
@@ -224,13 +225,10 @@ def register(directory, dataset=None, expect_dense=None, *, library=None, key=No
         return entry
 
 
-Model = Literal["minilm", "bge-m3", "lexical"]
-Preset = Literal["fixed", "sliding", "structure", "semantic"]
-
-
 class CreateRequest(Contract):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-    model: Model = catalog_db.DEFAULT_MODEL
+    model: CollectionModel = catalog_db.DEFAULT_MODEL
+    chunk_profile: EncoderKey | None = None
     preset: Preset = "structure"
 
 
@@ -239,7 +237,8 @@ class ArxivRequest(Contract):
 
 
 class BuildRequest(Contract):
-    model: Model | None = None
+    model: CollectionModel | None = None
+    chunk_profile: EncoderKey | None = None
     preset: Preset | None = None
     project: bool = Field(default=False, strict=True)
 
@@ -263,6 +262,7 @@ def search_router(bundles=None, library_root=None):
     guard = Lock()
     writer = Lock()
     library = None
+    retired = set()
     failures = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, ImportError, dense.EncoderUnavailable)
 
     def activate(key):
@@ -274,6 +274,7 @@ def search_router(bundles=None, library_root=None):
     async def lifespan(api):
         nonlocal library
         verified.clear()
+        retired.clear()
         for alias, (dataset, preferred, fallback) in paths.items():
             for directory in (preferred, fallback):
                 if directory is None or not directory.exists():
@@ -281,14 +282,22 @@ def search_router(bundles=None, library_root=None):
                 try:
                     verified[alias] = register(directory, dataset, directory == preferred)
                     break
+                except dense.RetiredEncoder:
+                    retired.add(alias)
+                    logging.warning("Skipping %s. %s", alias, MIGRATION_REQUIRED)
+                    break
                 except failures as exc:
                     logging.warning("Skipping %s for %s (%s)", directory.name, alias, type(exc).__name__)
         owner = catalog_db.catalog(library_root) if library_root else nullcontext()
         with owner as library:
             for state in library.collections() if library else ():
-                if state["status"] == "ready":
+                if state["model"] in RETIRED_ENCODERS:
+                    retired.add("u_" + state["id"])
+                elif state["status"] == "ready":
                     try:
                         activate(state["id"])
+                    except dense.RetiredEncoder:
+                        retired.add("u_" + state["id"])
                     except failures:
                         collections.fail(library, state["id"])
             try:
@@ -303,6 +312,8 @@ def search_router(bundles=None, library_root=None):
         key = state["id"]
         alias = "u_" + key
         entry = verified.get(alias)
+        if alias in retired:
+            state = dict(state, status="retired", last_error=MIGRATION_REQUIRED)
         if state["status"] == "ready" and (not entry or not entry.ready()):
             state = dict(state, status="failed", active_digest=None, last_error="Build changed. Rebuild to verify.")
             entry = None
@@ -327,6 +338,7 @@ def search_router(bundles=None, library_root=None):
         entry = verified.get(key)
         ready = entry and entry.ready()
         return dict(id=key, bundle_alias=key, read_only=True, name=key, status="ready" if ready else "unavailable",
+                    last_error=MIGRATION_REQUIRED if key in retired else None,
                     preset="native", model=entry.manifest.get("dense", {}).get("encoder", {}).get("key", "lexical")
                     if ready else None, member_count=entry.manifest["document_count"] if ready else 0,
                     passage_count=entry.manifest["passage_count"] if ready else 0,
@@ -368,6 +380,10 @@ def search_router(bundles=None, library_root=None):
             if action == "create":
                 if not options.name.isprintable():
                     return error(request, "invalid_request", 422, "Use a printable collection name.")
+                try:
+                    catalog_db.resolve_profile(options.model, options.preset, options.chunk_profile)
+                except ValueError:
+                    return error(request, "invalid_request", 422, "Choose a compatible chunk profile.")
                 return summary(library.create(**options.model_dump()), details=True)
             try:
                 state = library.collection(key)
@@ -379,6 +395,14 @@ def search_router(bundles=None, library_root=None):
                 return summary(state, details=True)
             if action == "source":
                 return pdf_response(library.read_original(key, options))
+            if alias in retired:
+                return error(request, "retired_encoder", 409, MIGRATION_REQUIRED)
+            if action == "build":
+                try:
+                    catalog_db.resolve_profile(options.model or state["model"], options.preset or state["preset"],
+                                               options.chunk_profile, previous=state)
+                except ValueError:
+                    return error(request, "invalid_request", 422, "Choose a compatible chunk profile.")
             if action == "inspect":
                 return inspect_member(request, state, options)
             if action == "build" and state["status"] == "empty":
@@ -405,7 +429,8 @@ def search_router(bundles=None, library_root=None):
                 library.remove(key, options)
                 return {"removed": options or key, "cleanup_pending": collections.retire(library)}
             if action == "build":
-                collections.build(library, key, model=options.model, preset=options.preset)
+                collections.build(library, key, model=options.model, preset=options.preset,
+                                  chunk_profile=options.chunk_profile)
             if action == "project" or options.project:
                 try:
                     collections.project(library, key, repair=action == "project" and options.repair)
@@ -540,6 +565,8 @@ def search_router(bundles=None, library_root=None):
             finally:
                 with guard:
                     readers[alias] -= 1
+        if alias in retired:
+            return error(request, "retired_encoder", 409, MIGRATION_REQUIRED)
         if alias.startswith("u_") or config.expected_bundle_id is not None:
             return error(request, "stale_bundle", 409, "Refresh the catalog and retry.")
         if alias not in paths:

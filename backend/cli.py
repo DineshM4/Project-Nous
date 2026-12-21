@@ -4,11 +4,12 @@ import argparse
 import json
 import sqlite3
 from pathlib import Path
+from typing import get_args
 from uuid import uuid4
 
 from ingestion import scifact
-from ingestion.library import DEFAULT_MODEL
-from ingestion.contracts import ROOT
+from ingestion.contracts import ROOT, MIGRATION_REQUIRED, RETIRED_ENCODERS, CollectionModel, Preset
+from ingestion.library import DEFAULT_MODEL, DEFAULT_ROOT
 from ingestion.ingest_papers import FIXTURE, PAPERS, AcquisitionError, acquire_papers, pdf_manifest
 
 from . import dense, indexing, qdrant_index, reranker, retrieval
@@ -29,24 +30,28 @@ def _ranking_options(search, default_k):
     search.add_argument("--document-id", action="append", dest="document_ids", help="repeat for more documents")
 
 
+def _collection_options(parser, *, create=False):
+    parser.add_argument("--preset", choices=get_args(Preset), default="structure" if create else None)
+    parser.add_argument("--chunk-profile", choices=dense.PROFILES)
+    parser.add_argument("--model", choices=get_args(CollectionModel), default=DEFAULT_MODEL if create else None)
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog="python -m backend.cli", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     library = commands.add_parser("library", help="manage private papers and inspect extraction before building")
-    library.add_argument("--root", type=Path, default=ROOT / "work/library")
+    library.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     actions = library.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
     actions.add_parser("cleanup", help="retry removal of detached originals, indexes and projections")
     create = actions.add_parser("create")
     create.add_argument("name")
-    create.add_argument("--preset", default="structure")
-    create.add_argument("--model", choices=("lexical", *dense.PROFILES), default=DEFAULT_MODEL)
+    _collection_options(create, create=True)
     for action in ("build", "project", "search", "members", "import", "inspect", "chunks", "remove"):
         sub = actions.add_parser(action)
         sub.add_argument("collection")
         if action == "build":
-            sub.add_argument("--model", choices=("lexical", "minilm", "bge-m3"))
-            sub.add_argument("--preset", choices=("fixed", "sliding", "structure", "semantic"))
+            _collection_options(sub)
         if action == "project":
             sub.add_argument("--repair", action="store_true")
         if action == "search":
@@ -58,9 +63,9 @@ def parse_args(argv):
         if action in ("inspect", "chunks"):
             sub.add_argument("document")
         if action == "chunks":
-            sub.add_argument("--preset", choices=("fixed", "sliding", "structure", "semantic"))
-            sub.add_argument("--profile", choices=("minilm", "bge-m3"))
-            sub.add_argument("--boundary-model", choices=("minilm", "bge-m3"))
+            sub.add_argument("--preset", choices=get_args(Preset))
+            sub.add_argument("--profile", choices=dense.PROFILES)
+            sub.add_argument("--boundary-model", choices=dense.PROFILES)
             sub.add_argument("--limit", type=int)
             sub.add_argument("--parent-limit", type=int)
             sub.add_argument("--overlap", type=int)
@@ -78,9 +83,9 @@ def parse_args(argv):
     build.add_argument("--input", type=Path, help="pinned SciFact zip or extracted directory")
     build.add_argument("--out", type=Path, required=True)
 
-    extend = commands.add_parser("add-dense", help="extend a lexical index with aligned MiniLM or BGE-M3 vectors")
-    extend.add_argument("--window-profile", choices=("minilm", "bge-m3"))
-    extend.add_argument("--model", choices=("minilm", "bge-m3"), default="minilm")
+    extend = commands.add_parser("add-dense", help="extend a lexical index with aligned local encoder vectors")
+    extend.add_argument("--window-profile", choices=dense.PROFILES)
+    extend.add_argument("--model", choices=dense.PROFILES, default=DEFAULT_MODEL)
     extend.add_argument("--from-bundle", type=Path, required=True)
     extend.add_argument("--out", type=Path, required=True)
 
@@ -100,13 +105,16 @@ def parse_args(argv):
 
 def run_library(args):
     from ingestion.ingest_papers import import_arxiv, import_pdf
-    from ingestion.library import catalog
+    from ingestion.library import catalog, check_writable, resolve_profile
 
     from . import collections
 
     with catalog(args.root) as library:
+        if args.action in ("build", "project", "search", "import", "remove", "inspect", "chunks"):
+            check_writable(library.collection(args.collection))
         if args.action == "build":
-            meta = collections.build(library, args.collection, preset=args.preset, model=args.model)
+            meta = collections.build(library, args.collection, preset=args.preset, model=args.model,
+                                     chunk_profile=args.chunk_profile)
             return {"bundle_alias": meta["source"]["dataset_id"], "bundle_id": meta["bundle_id"],
                     "model": meta.get("dense", {}).get("encoder", {}).get("key", "lexical"),
                     "chunking": collections.chunk_settings(meta),
@@ -118,9 +126,13 @@ def run_library(args):
                 collections.verify_active(library, args.collection, index.manifest)
                 return run_search(index, args)
         if args.action == "list":
-            return library.collections()
+            rows = library.collections()
+            for row in rows:
+                if row["model"] in RETIRED_ENCODERS:
+                    row.update(status="retired", last_error=MIGRATION_REQUIRED)
+            return rows
         if args.action == "create":
-            return library.create(args.name, args.preset, args.model)
+            return library.create(args.name, args.preset, args.model, args.chunk_profile)
         if args.action == "cleanup":
             collections.cleanup(library)
             return {"cleanup": "complete"}
@@ -154,7 +166,7 @@ def run_library(args):
         from .chunking import ChunkConfig, chunk_document
 
         state = library.collection(args.collection)
-        profile = args.profile or ("minilm" if state["model"] == "lexical" else state["model"])
+        profile = args.profile or resolve_profile(state["model"], args.preset or state["preset"], previous=state)
         limits = {k: v for k, v in vars(args).items() if k in ("limit", "parent_limit") and v is not None}
         config = ChunkConfig(preset=args.preset or state["preset"], profile=profile, **limits,
                              boundary_model=args.boundary_model, overlap=args.overlap, minimum=args.minimum,

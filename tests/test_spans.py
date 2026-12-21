@@ -97,7 +97,8 @@ def test_pilot_failure_denominator_and_warmup(monkeypatch):
             raise TimeoutError()
         return dict(results=[], branches={}, mmr=None, reranker=None, query_truncated=False)
 
-    def pack(*args):
+    def pack(*args, detailed=False):
+        assert not detailed
         metric = spans.coverage(questions[0].required_groups, [([Slice("a", 0, 1)], "x")])
         return dict(before=metric, after=metric, tokens=10, packing_ms=0.1)
 
@@ -218,3 +219,27 @@ def test_reserved_requires_matching_reviewed_development_and_disjoint_questions(
     ir.write_json(path, dict(dev, status="failed"))
     with pytest.raises(ValueError, match="development settings"):
         pilot.check_development(path, report)
+
+
+def test_factorial_packing_reuses_ranks(lexical_bundle, toy_counter, monkeypatch):
+    from backend import indexing
+    from eval import pilot
+
+    calls = []
+    search = pilot.retrieval.search
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs["mode"])
+        return search(*args, **kwargs)
+
+    monkeypatch.setattr(pilot.retrieval, "search", counted)
+    with indexing.open_index(lexical_bundle) as index:
+        query, = index.db.execute("SELECT text FROM chunks LIMIT 1").fetchone()
+        control = SimpleNamespace(id="ctrl", question=query[:80], required_groups=[])
+        results, samples, errors = pilot.measure(index, dict(k=5), [control], ["lexical"],
+            policies=["flat", "parent"], budgets=[1024, 2048], warmups=1, passes=3)
+    assert not errors and len(calls) == 4 and len(samples) == 12
+    assert set(results) == {f"lexical/{p}/{b}" for p in ("flat", "parent") for b in (1024, 2048)}
+    rows = [v["rows"][0] for v in results.values()]
+    assert all(r["ranks"] == rows[0]["ranks"] and r["attempts"] for r in rows)
+    assert all(r["after"]["group_recall"] is None for r in rows)

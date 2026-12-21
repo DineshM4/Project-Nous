@@ -5,28 +5,22 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import pairwise
 from time import perf_counter
-from typing import Literal
 
 import numpy as np
 from pydantic import ConfigDict, Field, model_validator
 
-from ingestion.contracts import Contract, Element, Inspection, digest
+from ingestion.contracts import Contract, Element, EncoderKey, Inspection, Preset, digest
 from . import dense
-from .token_windows import CHILD_LIMIT, TokenBudget
-
-Profile = Literal["minilm", "bge-m3"]
-PARENT_LIMIT = {"minilm": 768, "bge-m3": 1536}
-OVERLAP = {"minilm": 32, "bge-m3": 64}
-THRESHOLD = {"minilm": 0.65, "bge-m3": 0.55}
+from .token_windows import CHUNK_PROFILES, TokenBudget
 
 
 class ChunkConfig(Contract):
     model_config = ConfigDict(strict=True, allow_inf_nan=False, frozen=True)
-    preset: Literal["fixed", "sliding", "structure", "semantic"] = "structure"
-    profile: Profile = "minilm"
-    limit: int = Field(default_factory=lambda d: CHILD_LIMIT[d["profile"]], gt=0)
-    parent_limit: int = Field(default_factory=lambda d: PARENT_LIMIT[d["profile"]], gt=0, le=8192)
-    boundary_model: Profile | None = None
+    preset: Preset = "structure"
+    profile: EncoderKey = "minilm"
+    limit: int = Field(default_factory=lambda d: CHUNK_PROFILES[d["profile"]].limit, gt=0)
+    parent_limit: int = Field(default_factory=lambda d: CHUNK_PROFILES[d["profile"]].parent_limit, gt=0, le=8192)
+    boundary_model: EncoderKey | None = None
     overlap: int | None = Field(default=None, ge=0)
     minimum: int | None = Field(default=None, ge=0)
     threshold: float | None = Field(default=None, ge=-1, le=1)
@@ -52,7 +46,7 @@ class ChunkConfig(Contract):
                     "overhead": budget.limit - budget.capacity, "renderer": "newline-v1", "preset": self.preset,
                     "limit": self.limit, "tokenizer": budget.identity}
         if self.preset == "sliding":
-            overlap = OVERLAP[self.profile] if self.overlap is None else self.overlap
+            overlap = CHUNK_PROFILES[self.profile].overlap if self.overlap is None else self.overlap
             if overlap >= budget.capacity:
                 raise ValueError("sliding overlap must be below usable capacity")
             settings["overlap"] = overlap
@@ -65,7 +59,7 @@ class ChunkConfig(Contract):
             if minimum > budget.capacity:
                 raise ValueError("semantic minimum exceeds usable capacity")
             model = self.boundary_model or self.profile
-            settings.update(minimum=minimum, threshold=THRESHOLD[model] if self.threshold is None else self.threshold,
+            settings.update(minimum=minimum, threshold=0.65 if self.threshold is None else self.threshold,
                             boundary_model=dense.PROFILES[model])
         elif self.minimum is not None or self.threshold is not None:
             raise ValueError("minimum and threshold apply only to semantic chunks")

@@ -63,7 +63,7 @@ flowchart LR
 | `POST /search` and CLI `search` | Lexical | 10 | Flat |
 | CLI `library search` | Lexical | 5 | Flat |
 
-Explore can transfer a completed run into Lab. The inspector compares the last two successful runs on the same build. A changed alias or build clears that comparison. Compare different segmentations offline by source intervals.
+Explore can transfer a completed run into Lab. The inspector compares the last two successful runs on the same build. A changed alias or build clears that comparison. Compare different segmentations [offline by source intervals](#compare-chunk-profiles-by-source-interval).
 
 The ranker reads an immutable snapshot. Rebuild after changing the corpus. Dense and hybrid queries use the encoder bound to the verified index. SciFact ranking metrics stop before packing. Scientific evidence coverage can change with the context budget.
 
@@ -112,6 +112,33 @@ For `POST /search`, `SearchRequest` validates the JSON and `run_search` resolves
 `run_search` returns the alias under `config.bundle_alias`, the snapshot digest under `bundle_id` and a request ID for diagnostics. The frontend checks the request and catalog in `matches`, rank continuity, candidate membership and the presence of fusion contributions in `validBranches`, and the sources and serialized selection in `validContext` and `validSource`. Only the backend calculates scores and breaks ties. `Inspector` ignores aborted responses. Follow `context.decisions[].evidence_id` to a supplied block. `context.supplied_ids` holds passage IDs. The pinned MiniLM tokenizer counts the entire compact JSON envelope, including escaping and special tokens. A missing counter gives ranking-only output.
 
 **Data leaving the application.** Lab's redacted export retains settings, identifiers, timings and counts. Full export contains the question, source details, retrieved text and any answer. Saved report comparisons run in the browser. Opening approved links or importing from arXiv requires a network request. Only an explicit `generate=true` search can ask [answers.py](../backend/answers.py) to send the question and final packed evidence to Gemini. [Generation setup](reproduction.md#optional-generation) covers consent, credentials and failure statuses. The server checks citations against this run's evidence IDs. An ID match cannot establish support for a claim.
+
+### Diagnose a missing fact
+
+Use [the synthetic Lab walkthrough](reproduction.md#five-minute-lab-walkthrough) with one known relevant passage. The [inspector](../frontend/src/SearchLab.tsx) joins IDs already present in the response. It does not rescore candidates or infer relevance.
+
+| Observation | Interpretation |
+|---|---|
+| Absent from all returned `branches` | Check eligibility, query and depth. Absence alone cannot distinguish a filter from a low score beyond the branch cutoff. |
+| Hybrid candidate absent from `results`, reranking off | The fused ordering excluded it at k. A branch rank is local to that list. |
+| Reranking on | Look for the candidate in `reranker.movements`. A hybrid branch candidate missing from the movements missed the pool. For a pool member compare `before_rank` with `after_rank`. Positions beyond k do not enter packing. |
+| Final hit without `evidence_id` | Inspect the core attempt. Over-budget, duplicate and missing counter have different remedies. A rejected expansion can still leave its core selected. A missing match link alone says nothing about similar text elsewhere in the context. |
+| Selected match | Follow `evidence_id` to a supplied block. Several matches can share one block. Only IDs named by `answer.claims[].evidence_ids` are cited. Verify each claim against the text separately. |
+
+### Compare chunk profiles by source interval
+
+Lab compares the last two successful runs by passage ID within one collection and build. Reloading, leaving Lab, switching collections, replacing the build or changing the advertised modes or backends can reset that history. Changing chunk settings can change passage IDs even where the text matches. Compare saved intervals offline. The saved-report viewers do not import these traces.
+
+**Worked development example.** The saved development supplement’s shared and native Balanced runs use the same BGE-base encoder, hybrid retrieval, k 5, flat packing and 1,024 tokens. The table reproduces one element from the first row of `results["hybrid/flat/1024"].rows` in the `evidence-embeddings-v1` files `base-shared-traces.json` and `base-native-traces.json`. The reported ranks and trials come from those saved runs. No archive is needed to follow the arithmetic.
+
+| Profile | Ranked passage ID prefix | Interval on element `4b3f6bb82f…` | Whole envelope before → trial | Decision |
+|---|---|---|---|---|
+| Shared, 224-token cap | #4 · `3b02f71c6a…` | [999, 1588) | 681 → 903 | Supplied |
+| Native, 384-token cap | #5 · `bee5bd3ca2…` | [0, 1588) | 730 → 1,134 | Over budget |
+
+1. Match the same development row, document, original revision, extraction and element using full IDs. The prefixes above are just labels. In the saved builds, join `ranks` to `chunk_spans` by passage ID within each build. Verify the corresponding document inspection before comparing offsets.
+2. Intersect half-open ranges on that element. The common length is `min(1588, 1588) − max(999, 0) = 589` Unicode code points. Both rankings include that entire suffix. Native also includes 999 earlier characters on this element. Ignore inserted newlines and keep other elements separate.
+3. Repeat for the union of **supplied** intervals per element. Only shared supplies this suffix. Native’s attempt leaves usage at 730. Trial totals count the complete JSON including other elements and special tokens. Both saved rows still covered their required evidence groups. This local difference alone cannot establish answer quality or isolate an encoder effect.
 
 ## Embedding decision and historical reports
 

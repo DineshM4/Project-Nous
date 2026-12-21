@@ -68,7 +68,8 @@ const engines = { numpy: 'NumPy exact', 'qdrant-exact': 'Qdrant exact', qdrant: 
 type Engine = keyof typeof engines
 const modeNames = { lexical: 'Lexical · BM25', dense: 'Dense · Cosine', hybrid: 'Hybrid RRF' }
 
-function Passage({ hit, trace, previous, comparing, branches, before }: {
+function Passage({ hit, trace, previous, comparing, branches, before, block }: {
+  block: number
   branches: Run['branches']
   before?: number
   hit: Hit; trace: Decision; previous?: Decision; comparing: boolean
@@ -98,12 +99,12 @@ function Passage({ hit, trace, previous, comparing, branches, before }: {
     <p className="excerpt">{hit.locator.kind === 'dataset_record' && hit.title && hit.text.startsWith(hit.title + '\n')
       ? hit.text.slice(hit.title.length).trimStart() : hit.text}</p>
     {trace.attempts.map(a => <p className="reason" key={a.proposal}>
-      {a.proposal} · {a.reason.replaceAll('_', ' ')}
+      {a.proposal === 'core' ? 'Packing · core' : a.proposal} · {a.reason.replaceAll('_', ' ')}
       {a.tokens_before !== null && ' · ' + a.tokens_before + ' tokens before'}
       {a.trial_tokens !== null && ' · ' + a.trial_tokens + ' tokens if added'}
     </p>)}
     {trace.duplicate_of && <small>Same text as {trace.duplicate_of}</small>}
-    {trace.evidence_id && <small>Evidence {trace.evidence_id}</small>}
+    {trace.evidence_id && <small>Supplied in block [{block}] · Evidence {trace.evidence_id}</small>}
     <Source hit={hit} />
   </li>
 }
@@ -120,7 +121,25 @@ function saveRun(run: Run, full = false) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
 
-function Summary({ run }: { run: Run }) {
+// Follow the recorded IDs. Branch rank alone cannot establish a fused rank.
+function candidateOutcomes(run: Run) {
+  const outcomes = new Map<string, string>()
+  if (run.config.mode === 'hybrid') {
+    const excluded = run.reranker ? 'Outside the reranking pool after fusion' : 'Below top ' + run.config.k + ' after fusion'
+    for (const rows of Object.values(run.branches)) {
+      for (const row of rows) outcomes.set(row.passage_id, excluded)
+    }
+  }
+  for (const m of run.reranker?.movements ?? []) {
+    outcomes.set(m.passage_id, 'Reranked #' + m.after_rank + ' · below top ' + run.config.k)
+  }
+  for (const d of run.context.decisions) {
+    outcomes.set(d.passage_id, 'Final #' + d.rank + ' · ' + membership(d))
+  }
+  return outcomes
+}
+
+function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, string> }) {
   const c = run.config
   return <>
     <p className="run-query">“{c.query}”</p>
@@ -137,22 +156,32 @@ function Summary({ run }: { run: Run }) {
       </div>}
     <details className="run-details">
       <summary>Run details</summary>
+      <p><strong>Candidate retrieval</strong> · {outcomes.size} distinct {outcomes.size === 1 ? 'passage' : 'passages'} across the returned lists.
+        {' '}A paper filter applies before retrieval.</p>
+      {c.mode === 'hybrid' && <p><strong>Fusion</strong> · RRF adds 1 / ({c.rrf_constant} + rank) for each
+        list containing a passage. A missing entry contributes zero.</p>}
+      {Object.entries(run.branches).map(([name, rows]) => <details key={name}>
+        <summary>{name === 'lexical' ? 'BM25' : 'Cosine'} candidates · {rows.length}</summary>
+        {rows.map(h => <small key={h.passage_id}>#{h.rank} · {h.score} {h.contribution !== null && '· RRF +' + h.contribution}
+          {' · '}{outcomes.get(h.passage_id)} · {h.passage_id}</small>)}
+      </details>)}
+      {run.reranker ? <>
+        <p><strong>Reranking</strong> · MiniLM rescores the first {run.reranker.movements.length} candidates before the cutoff.</p>
+        <p>Pool rank → reranked position · raw MiniLM logit</p>
+        <small>{run.reranker.model} · {run.reranker.revision}</small>
+        {run.reranker.movements.map(m => <small key={m.passage_id}>
+          #{m.before_rank} → #{m.after_rank} · {m.score.toFixed(4)} · {m.after_rank > c.k ? 'Below cutoff' : 'Kept'} · {m.passage_id}
+        </small>)}
+      </> : <p><strong>Reranking</strong> · Off</p>}
+      <p><strong>Final ranking</strong> · Top {c.k} kept {run.results.length} {run.results.length === 1 ? 'passage' : 'passages'}.
+        Only final matches enter packing.</p>
+      <p><strong>Packing</strong> · {c.expansion === 'flat' ? 'Matches only' : c.expansion === 'parent' ? 'Parent with fallback' : 'Adjacent passages'}.
+        The budget covers the entire JSON envelope and special tokens.
+        {run.mmr && ' MMR changes the order of packing attempts while preserving ranks.'}</p>
       <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
       <p>{Object.entries(run.timings_ms).map(([stage, ms]) => stage + ' ' + ms.toFixed(2) + ' ms').join(' · ')}</p>
       {run.encoder && <small>{run.encoder.model} · {run.encoder.revision}</small>}
-      {run.reranker && <>
-        <small>{run.reranker.model} · {run.reranker.revision}</small>
-        <p>Original rank → final rank · raw MiniLM logit</p>
-        {run.reranker.movements.map(m => <small key={m.passage_id}>
-          #{m.before_rank} → #{m.after_rank} · {m.score.toFixed(4)} · {m.passage_id}
-        </small>)}
-      </>}
       {run.qdrant && <small>Collection {run.qdrant.collection} · {run.qdrant.exact ? 'Exact' : 'ef ' + run.qdrant.ef}</small>}
-      {Object.entries(run.branches).map(([name, rows]) => <details key={name}>
-        <summary>{name} candidates · {rows.length}</summary>
-        {rows.map(h => <small key={h.passage_id}>#{h.rank} · {h.score} {h.contribution !== null && '· RRF +' + h.contribution} · {h.passage_id}</small>)}
-      </details>)}
-      <p>Expansion · {c.expansion} · MiniLM counts the full JSON and special tokens.</p>
       <small>Counter revision {run.context.counter_revision}</small>
       {run.mmr && <p>MMR λ {c.mmr_lambda} · Packing order {run.mmr.map(id =>
         '#' + run.results.find(h => h.passage_id === id)!.rank).join(', ')}</p>}
@@ -172,10 +201,14 @@ function Summary({ run }: { run: Run }) {
 function Evidence({ run }: { run: Run }) {
   return run.context.evidence.map((e, i) => {
     const hits = e.match_ids.map(id => run.results.find(h => h.passage_id === id)!)
+    const citedBy = run.answer?.claims.flatMap((claim, index) => claim.evidence_ids.includes(e.id) ? [index + 1] : [])
     const first = hits[0]
     const title = typeof first.attribution === 'string' ? first.title : first.attribution.title
     return <article key={e.id} id={'evidence-' + e.id}>
       <strong>[{i + 1}] {title ?? e.document_id}</strong>
+      {!!run.answer?.claims.length && <p className="hint">{citedBy?.length
+        ? 'Cited by ' + (citedBy.length === 1 ? 'claim ' : 'claims ') + citedBy.join(', ')
+        : 'Supplied but uncited'}</p>}
       {e.section_paths.map((path, j) => <p className="hint" key={j}>{path.join(' › ')}</p>)}
       {hits.map(h => <div key={h.passage_id}>
         <p className="hint">Matched passage #{h.rank}</p>
@@ -206,8 +239,8 @@ function Answer({ run }: { run: Run }) {
   }[status]
   return <section className="examples answer">
     <h2>{message}</h2>
-    {claims.length > 0 && <p className="hint">Citation IDs were checked. Read the passages to verify each claim.</p>}
-    {claims.map((claim, i) => <p key={i}>{claim.text} {claim.evidence_ids.map(id =>
+    {claims.length > 0 && <p className="hint">Citation IDs match supplied blocks. Read each block to check whether it supports the claim.</p>}
+    {claims.map((claim, i) => <p key={i}><strong>Claim {i + 1}</strong> · {claim.text} {claim.evidence_ids.map(id =>
       <a key={id} href={'#evidence-' + id}>[{run.context.evidence.findIndex(e => e.id === id) + 1}] </a>)}</p>)}
     {estimated_input_tokens !== null && <small>{model} · {input_tokens ?? estimated_input_tokens} {
       input_tokens === null ? 'estimated ' : ''}input tokens{output_tokens !== null && ' · ' + output_tokens + ' output tokens'}</small>}
@@ -230,6 +263,7 @@ function ExploreResult({ run, inspect }: { run: Run; inspect: (run: Run) => void
 }
 
 function Ranking({ run, previous }: { run: Run; previous?: Run }) {
+  const outcomes = candidateOutcomes(run)
   const old = new Map(previous?.context.decisions.map(d => [d.passage_id, d]))
   const ids = new Set(run.results.map(h => h.passage_id))
   const dropped = previous?.context.decisions.filter(d => !ids.has(d.passage_id)) ?? []
@@ -237,26 +271,36 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
     <div className="results-title"><h2>Ranked passages</h2><span>{run.retrieval_ms.toFixed(2)} ms retrieval</span></div>
     {previous && <details className="previous">
       <summary>Previous run · {previous.context.cap_tokens} tokens · {previous.context.supplied_ids.length} selected</summary>
+      <p className="hint">Same build only. Lab matches passage IDs across the last two successful runs.
+        Changing collections or rebuilding with a new digest clears the comparison.</p>
       <p>Changed settings · {Object.entries(run.config)
         .filter(([key, value]) => JSON.stringify(previous.config[key as keyof Run['config']]) !== JSON.stringify(value))
         .map(([key]) => key.replaceAll('_', ' ')).join(', ') || 'None'}</p>
-      <Summary run={previous} />
+      <Summary run={previous} outcomes={candidateOutcomes(previous)} />
       <ol>{previous.results.map((h, i) =>
         <li key={i}>{membership(previous.context.decisions[i])} · {h.document_id}<small>{h.passage_id}</small></li>)}</ol>
     </details>}
-    <Summary run={run} />
+    <Summary run={run} outcomes={outcomes} />
     {dropped.length > 0 && <details className="dropped">
       <summary>{dropped.length} left the ranking</summary>
-      {dropped.map(d => <small key={d.rank}>Previously #{d.rank} · {membership(d)} · {d.passage_id}</small>)}
+      {dropped.map(d => <div key={d.rank}>
+        <p className="hint">Previously #{d.rank} · {membership(d)} → {outcomes.get(d.passage_id) ?? 'Absent from current candidate lists'}</p>
+        <p>{previous?.results[d.rank - 1].text}</p>
+        <small>{d.passage_id}</small>
+      </div>)}
     </details>}
     {!run.results.length ? <p className="notice">No matching passages. Try different terms or a wider scope.</p> :
       run.context.used_tokens !== null && !run.context.supplied_ids.length && <p className="notice">No passages selected. Increase the token budget to fit a passage.</p>}
-    {run.context.evidence.length > 0 && <details className="evidence">
+    <Answer run={run} />
+    {run.context.evidence.length > 0 && <details className="evidence" open={!!run.answer?.claims.length}>
       <summary>Supplied evidence · {run.context.evidence.length} blocks · {run.config.expansion}</summary>
+      <p className="hint">Selected passages can share a block. Bracketed numbers identify blocks in this run.
+        A claim can cite a block only if it was supplied.</p>
       <Evidence run={run} />
     </details>}
     <ol className="hits">{run.results.map((hit, i) =>
       <Passage key={hit.rank} branches={run.branches} hit={hit} trace={run.context.decisions[i]}
+        block={run.context.evidence.findIndex(e => e.id === run.context.decisions[i].evidence_id) + 1}
         before={run.reranker?.movements[i].before_rank}
         previous={old.get(hit.passage_id)} comparing={!!previous} />)}</ol>
   </>
@@ -544,7 +588,7 @@ export function SearchLab({ alias, select, explore, initial, inspect, library }:
   return <main className="lab">
     <h1>{explore ? 'Explore' : 'Retrieval Lab'}</h1>
     <p className="intro">{explore ? 'Ask a question, read the evidence and follow it back to the source.' :
-      'Compare rankings, inspect sources and see which passages fit your context budget.'}</p>
+      'Follow candidates through Run details, then check which ranked passages fit the evidence budget.'}</p>
     {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={refresh}>Retry</button> · <button onClick={library}>Open Library</button></div>
       : corpus ? <Inspector key={[corpus.bundle_alias, corpus.bundle_id, ...corpus.modes, ...corpus.dense_backends].join('/')}
           initial={seed?.bundle_id === corpus.bundle_id && seed.config.bundle_alias === alias ? seed : undefined}

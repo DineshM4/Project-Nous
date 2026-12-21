@@ -72,6 +72,8 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   const first = await submit(page, query)
   await expect(hits).toHaveCount(5)
   expect(first.context.supplied_ids).toHaveLength(5)
+  await expect(hits.nth(2)).toContainText('Alpha retrieves passages of one hundred words.')
+  await expect(hits.nth(2)).toContainText('Supplied in block [3]')
   await page.getByText('Supplied evidence · 5 blocks').click()
   await expect(page.locator('.evidence article')).toHaveCount(5)
   await expect(page.locator('.evidence article').first()).toContainText(first.results[0].text)
@@ -94,6 +96,13 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(page.locator('.results .previous')).toHaveCount(0)
   const next = await submit(page, query)
   await expect(page.getByText(/Previous run · 1024 tokens/)).toBeVisible()
+  await page.locator('.previous > summary').click()
+  await expect(page.locator('.previous')).toContainText('Same build only')
+  await page.locator('.previous > summary').click()
+  await expect(hits.nth(2)).toContainText('Packing · core · over budget')
+  if (!lean) await expect(hits.nth(2)).toContainText('155 tokens if added')
+  await expect(page.locator('.results > .run-details')).toContainText('Final #3 · Omitted')
+  await expect(page.locator('.dropped')).toHaveCount(0)
   await verifyExport(page, next)
   expect(next.bundle_id).toBe(first.bundle_id)
   expect(next.results).toEqual(first.results)
@@ -115,7 +124,9 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   expect(filtered.results.every(h => h.document_id === 'synthetic-alpha-v1')).toBe(true)
   expect(filtered.results[0].passage_id).toBe(first.results[2].passage_id)
   await expect(hits.first()).toContainText('Rank 3 → 1')
-  await expect(page.getByText('3 left the ranking')).toBeVisible()
+  await page.getByText('3 left the ranking').click()
+  await expect(page.locator('.dropped')).toContainText('Absent from current candidate lists')
+  await expect(page.locator('.dropped')).not.toContainText('after fusion')
   const alpha = hits.first().getByRole('link', { name: /Open PDF at page 1/ })
   const alphaPath = '/tests/fixtures/search/synthetic-alpha-v1.pdf#page=1'
   await expect(alpha).toHaveAttribute('href', alphaPath)
@@ -248,6 +259,46 @@ test('mode controls follow the catalog and reject a missing fusion contribution'
   await expect(page.getByLabel('Depth')).toHaveCount(0)
 })
 
+test('attribute a candidate outside the fused cutoff without a packing decision', async ({ page }) => {
+  const entries = await (await page.request.get('/search/catalog')).json()
+  const fixture = entries.find((b: { bundle_alias: string }) => b.bundle_alias === 'fixture')
+  await page.route('**/search/catalog', route => route.fulfill({ json: [
+    { ...fixture, dense_backends: ['numpy'], modes: ['lexical', 'dense', 'hybrid'] },
+  ] }))
+  const baseline = await (await page.request.post('/search', { data: walkthrough })).json() as Run
+  const alpha = baseline.results[2]
+  await page.route('**/search', async route => {
+    const body = route.request().postDataJSON()
+    const run = await (await route.fetch({ postData: {
+      bundle_alias: 'fixture', query: body.query, k: body.k, context_tokens: body.context_tokens,
+    } })).json()
+    // Both synthetic branches agree on the five recorded candidates. Keep the real packing trace for each k.
+    const rows = baseline.branches.lexical!.map(h => ({ ...h, contribution: 1 / (body.rrf_constant + h.rank) }))
+    run.config = body
+    run.branches = { lexical: rows, dense: rows }
+    for (const hit of run.results) hit.score = 2 * rows[hit.rank - 1].contribution
+    run.encoder = { model: 'synthetic', revision: 'test', snapshot_sha256: '1'.repeat(64), max_wordpieces: 256 }
+    await route.fulfill({ json: run })
+  })
+  await page.reload()
+  await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('hybrid')
+  await submit(page, walkthrough.query)
+  await page.getByLabel('Top k').fill('2')
+  const run = await submit(page, walkthrough.query)
+  expect(run.context.decisions.map(d => d.passage_id)).not.toContain(alpha.passage_id)
+  const details = page.locator('.results > .run-details')
+  await details.locator(':scope > summary').click()
+  await expect(details).toContainText('5 distinct passages')
+  await expect(details).toContainText('RRF adds 1 / (60 + rank)')
+  await details.getByText('BM25 candidates · 5').click()
+  await expect(details.locator('small').filter({ hasText: alpha.passage_id }).first()).toContainText('Below top 2 after fusion')
+  await expect(page.locator('.hit')).toHaveCount(2)
+  await expect(page.locator('.hits')).not.toContainText('over budget')
+  await page.getByText('3 left the ranking').click()
+  await expect(page.locator('.dropped')).toContainText('Previously #3 · Selected → Below top 2 after fusion')
+  await expect(page.locator('.dropped')).toContainText(alpha.text)
+})
+
 test('local reranking exports the full pool and rejects inconsistent rank changes', { tag: '@optional' }, async ({ page }) => {
   test.skip(process.env.NOUS_RERANK_TEST !== '1', 'requires the pinned MiniLM cross-encoder')
   await page.getByRole('combobox', { name: 'Collection', exact: true }).selectOption('fixture')
@@ -257,6 +308,10 @@ test('local reranking exports the full pool and rejects inconsistent rank change
   expect(run.reranker!.movements.length).toBeGreaterThan(3)
   expect(run.reranker!.movements.some(m => m.before_rank > 3 && m.after_rank <= 3)).toBeTruthy()
   await expect(page.locator('.hit').first()).toContainText('Logit')
+  const details = page.locator('.results > .run-details')
+  await expect(details).toContainText('Reranked #4 · below top 3')
+  await expect(details).toContainText('Below cutoff')
+  await expect(details).not.toContainText('after fusion')
   await verifyExport(page, run)
   await page.route('**/search', async route => {
     run.reranker!.movements[0].displacement++
@@ -300,6 +355,20 @@ test('run the offline MiniLM modes against the local fixture when installed', { 
   await verifyExport(page, hybrid)
   expect(hybrid.branches.dense?.slice(0, 5).map(h => h.passage_id)).toEqual(exact.results.map(h => h.passage_id))
   await expect(page.locator('.components').first()).toContainText('RRF +')
+
+  // Real fixture vectors verify the cutoff example beyond the synthetic branch test.
+  if (dense.encoder === 'minilm') {
+    const wide = await submit(page, walkthrough.query)
+    const alpha = wide.results[2]
+    expect(alpha.text).toBe('Alpha retrieves passages of one hundred words.')
+    await page.getByLabel('Top k').fill('2')
+    const narrow = await submit(page, walkthrough.query)
+    expect(narrow.branches).toEqual(wide.branches)
+    expect(narrow.branches.lexical![2].passage_id).toBe(alpha.passage_id)
+    expect(narrow.branches.dense![4].passage_id).toBe(alpha.passage_id)
+    await expect(page.locator('.dropped')).toContainText('Previously #3 · Selected → Below top 2 after fusion')
+    await expect(page.locator('.dropped')).toContainText(alpha.text)
+  }
 })
 
 test('keyboard guide, collection coverage and example search fit a narrow screen', async ({ page }) => {
@@ -307,6 +376,8 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   await page.keyboard.press('Tab')
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText('same build')
+  await expect(page.getByRole('dialog')).toContainText('100 passages')
   await page.keyboard.press('Escape')
   for (const name of ['Library', 'Explore', 'Lab']) {
     await page.keyboard.press('Tab')

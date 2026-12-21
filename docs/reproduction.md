@@ -472,12 +472,24 @@ In the [historical run](#historical-replay), judged document `14717500` scored `
 
 ### Five-minute Lab walkthrough
 
-Use the [quickstart](../README.md#quickstart) with synthetic data in a test checkout. No research downloads, Docker or credentials are needed.
+Follow the [quickstart](../README.md#quickstart) with the pinned MiniLM tokenizer. Leave generation off. Use **Lab → Synthetic papers**, **All papers**, **Lexical**, **Matches only**, reranking off and MMR off. Keep the [fixture query](../experiments/fixture-context.json) `training inference plain text passages` fixed. The fact to find is **how many words an Alpha passage contains**.
 
-1. **Lab.** Select Synthetic papers, lexical, k 5, flat expansion and 1,024 tokens. Search `training inference plain text passages`. Open page 2 and save the redacted trace.
-2. **Change one setting.** Set the budget to 83. Compare the five ranks with the previous run. Only the first match fits. The second trial costs 152 tokens.
-3. **Library.** Create a disposable collection, keep Structure and Lightweight, import [synthetic.pdf](../tests/fixtures/corpus/synthetic.pdf) and choose **Build index**. Inspect the structure and open the collection in Explore.
-4. **Explore.** Ask `retrieval timing`. Open a cited page and select **Inspect in Lab** to review the same run. Leave generation off. For a stale request check, save the alias and digest, rebuild this test collection with a different preset and submit the old `expected_bundle_id`. Expect 409. Refresh the catalog before retrying.
+| Run | Top k | Tokens | What to inspect |
+|---|---:|---:|---|
+| Find the fact | 5 | 1,024 | Five ranked and selected, 372 tokens used. Rank 3 links to supplied block [3]. Open the [Alpha PDF](../tests/fixtures/search/synthetic-alpha-v1.pdf) on page 1 and check “Alpha retrieves passages of one hundred words.” |
+| Limit packing | 5 | 83 | **Previous run** shows unchanged ranks. Rank 1 fits exactly. Trials for ranks 2 and 3 would use 152 and 155 tokens respectively. Neither commits. Rank 3 says **Omitted** and has no evidence link. |
+| Restore the budget | 5 | 1,024 | Rank 3 returns to the supplied blocks. This also restores the baseline before changing k. |
+| Limit ranking | 2 | 1,024 | Expand **3 left the ranking**. The Alpha fact was previously #3. A plain lexical request returns only its first k candidates. The shorter trace alone cannot establish the order beyond k. There is no packing attempt for the missing passage. |
+
+**Observe a candidate lost at fusion.** With [MiniLM fixture vectors](#offline-minilm-check) prepared and the app restarted, choose **Hybrid RRF**, **NumPy exact**, depth 20 and constant 60. Run at k 5 and then k 2 with 1,024 tokens. Under **Run details**, expand **BM25 candidates** and **Cosine candidates**. Passage `bd1c75bc…` is third and fifth respectively in both runs. Its RRF score is `1/63 + 1/65 ≈ 0.031258`. It ranks third at k 5. At k 2, **Below top 2 after fusion** identifies the loss. Raising the budget only affects the final two matches.
+
+**Separate reranking from packing.** If the [local cross-encoder](#optional-minilm-reranking) is cached, return to lexical at k 3 and toggle reranking on. Check the pool movements in **Run details**. A passage may enter the pool and finish below the cutoff. A hybrid branch candidate may also miss the pool entirely. Only final matches receive packing decisions. The MMR option changes packing order.
+
+**Check citation support without generation.** Return to the first run’s settings. Imagine the claim “Alpha retrieves 100 passages [3].” Its reference resolves to a supplied block, but that block gives the word count per passage. It gives no passage count. The claim “Each Alpha passage has 100 words [3]” is supported. Block numbers are local to this response. For the actual ID, follow the selected hit’s `evidence_id` to **Supplied evidence → Evidence mapping**. The [mocked browser test](../frontend/tests/library.spec.ts) exercises the unsupported claim without calling a provider.
+
+**Compare carefully.** Lab matches passage IDs from two successful runs in the same inspector. Check **Changed settings** and the bundle digest. Changing the paper filter changes eligibility. For example, choose Alpha in the first lexical run to move the third passage to first. A new collection or build clears the comparison. For different chunk profiles, follow the [saved interval example](developer-guide.md#compare-chunk-profiles-by-source-interval). **Save run JSON (redacted)** exports settings and counts. Full exports include private text and traces. Keep them local.
+
+**Optional private source check.** In a disposable Library collection, keep Structure and Lightweight, import [synthetic.pdf](../tests/fixtures/corpus/synthetic.pdf) and choose **Build index**. Inspect the structure, open Explore and ask `retrieval timing`. Open a source page and select **Inspect in Lab** to review that run. To check stale requests, save the alias and digest, rebuild the test collection with a different preset and submit the old `expected_bundle_id`. Expect 409. Refresh the catalog before retrying.
 
 ## Qdrant
 

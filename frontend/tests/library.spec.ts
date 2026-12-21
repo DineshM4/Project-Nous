@@ -138,28 +138,36 @@ for (const status of ['timeout', 'supported', 'forged']) {
       const data = await (await route.fetch({ postData: { ...body, generate: false } })).json()
       if (body.generate) {
         data.config.generate = true
-        const id = status === 'forged' ? 'a'.repeat(64) : data.context.evidence[0].id
+        const alpha = data.context.evidence.find((e: { text: string }) => e.text.includes('one hundred words'))
+        const id = status === 'forged' ? 'a'.repeat(64) : alpha.id
         data.answer = { status: status === 'forged' ? 'supported' : status,
-          claims: status === 'timeout' ? [] : [{ text: 'A cited claim', evidence_ids: [id] }],
+          claims: status === 'timeout' ? [] : [{ text: 'Alpha retrieves 100 passages.', evidence_ids: [id] }],
           model: 'mock', prompt_version: 'test', estimated_input_tokens: 400, input_tokens: null, output_tokens: null }
       }
       await route.fulfill({ json: data })
     })
     const search = page.getByRole('searchbox')
-    await search.fill('retrieval')
+    await search.fill('training inference plain text passages')
     await search.press('Enter')
     await expect(page.getByText(/sends its question and selected evidence to Google/)).toBeVisible({ timeout: 30_000 })
     expect(calls).toHaveLength(1)
     await page.getByRole('button', { name: 'Send to Google and answer' }).click()
     if (status === 'timeout') await expect(page.getByText(/answer request timed out/)).toBeVisible()
     if (status === 'supported') {
-      const citation = page.getByRole('link', { name: '[1]' })
+      await expect(page.locator('.answer')).toContainText('Alpha retrieves 100 passages.')
+      await expect(page.locator('.answer')).toContainText('check whether it supports the claim')
+      const citation = page.locator('.answer a')
       await citation.click()
-      await expect(page.locator('article:target')).toHaveCount(1)
+      await expect(page.locator('article:target')).toContainText('one hundred words')
+      await expect(page.locator('article:target')).toContainText('Cited by claim 1')
+      await expect(page.getByText('Supplied but uncited').first()).toBeVisible()
+      await page.getByRole('button', { name: 'Inspect in Lab →' }).click()
+      await expect(page.locator('.answer')).toContainText('Alpha retrieves 100 passages.')
+      await expect(page.locator('.evidence article').filter({ hasText: 'Cited by claim 1' })).toContainText('one hundred words')
     }
     if (status === 'forged') {
       await expect(page.getByRole('alert')).toContainText('did not match')
-      await expect(page.getByText('A cited claim')).toHaveCount(0)
+      await expect(page.getByText('Alpha retrieves 100 passages.', { exact: false })).toHaveCount(0)
     }
     await expect(page.locator('.evidence article').first()).toBeVisible()
     expect(calls).toEqual([expect.objectContaining({ generate: false }), { ...(calls[0] as object), generate: true }])

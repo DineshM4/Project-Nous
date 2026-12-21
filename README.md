@@ -81,10 +81,13 @@ Open [Nous](http://127.0.0.1:8000/). Lab starts with lexical retrieval. The fixt
 
 ### See the difference between ranking and packing
 
-1. Select **Synthetic papers** and search for **training inference plain text passages** with **Top k** set to 5 and **Token budget** set to 1024. Leave expansion and reranking off. All five matches fit in 372 tokens.
-2. Open the first result on PDF page 2. Check its revision, native spans and text hash under **Source details**. Under **Run details**, select **Save run JSON (redacted)** for settings and counts.
-3. Change only the budget to **83** and select **Run again**. The first passage fits exactly. Adding the second would take 152 tokens. Compare **Previous run** to see that every rank and score stayed the same.
-4. Under **Paper**, choose the Alpha paper and run again. The passage previously ranked third moves to first. The filter changes which passages can compete for a rank. A larger token budget can only change the selection after ranking.
+Use the [five-minute Lab walkthrough](docs/reproduction.md#five-minute-lab-walkthrough) to trace one fact through the pipeline. Leave generation off.
+
+1. In **Synthetic papers**, search `training inference plain text passages` with lexical retrieval, all papers, Top k **5**, **Matches only**, reranking off and **1,024** tokens. All five matches fit in 372 tokens. Rank 3 says Alpha retrieves passages of 100 words. Check page 1 and find **Supplied in block [3]**.
+2. Change only the budget to **83**. The first match fits exactly. Rank 3 remains, but its trial needs 155 tokens. **Previous run** shows the same ranking. This is a packing failure.
+3. Restore **1,024** and run again. Then change only **Top k** to **2**. Alpha’s passage leaves the ranking. With [MiniLM fixture vectors](docs/reproduction.md#offline-minilm-check), repeat the 5 → 2 comparison in Hybrid RRF to see the same candidate in both lists below the fused cutoff. Extra tokens cannot bring it back.
+
+Lab compares two runs on one build. See the [worked interval comparison](docs/developer-guide.md#compare-chunk-profiles-by-source-interval) for a saved example across builds.
 
 ## Inspect a private paper from the CLI
 

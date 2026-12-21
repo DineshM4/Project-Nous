@@ -30,12 +30,20 @@ function Header({ view, go }: { view: View; go: (view: View) => void }) {
     <dialog aria-labelledby="guide" ref={guide}>
       <form method="dialog"><button aria-label="Close guide">×</button></form>
       <h2 id="guide">Compare two runs</h2>
-      <h3>1. Rank passages</h3>
-      <p>Try an example query. Lexical search uses BM25 to rank matching terms. Dense search uses cosine similarity to find related meanings. Hybrid RRF combines the two lists by rank.</p>
-      <h3>2. Change one setting</h3>
-      <p>Lower the token budget and run again. Ranks stay fixed while the supplied evidence can change. A paper filter changes which passages can compete in the first place.</p>
-      <h3>3. Check the evidence</h3>
-      <p>Review movement since the previous run, then inspect a source page or record. Run details include timings and a redacted JSON export. Full exports include your question and paper text. Keep them private.</p>
+      <p>Lab compares passage IDs from the last two successful runs on the same build. Change one setting at a time.</p>
+      <h3>1. Find the passage</h3>
+      <p>In Synthetic papers, use lexical search for “training inference plain text passages” with Top k 5 and 1,024 tokens.
+        Find Alpha’s passage length at rank 3. Check the PDF.</p>
+      <h3>2. Locate the cutoff</h3>
+      <p>Lower Top k to 2. Alpha’s passage drops out before packing. For a closer look with fixture vectors,
+        compare Hybrid RRF at k 5 and k 2. Open Run details to see the passage in both candidate lists.</p>
+      <h3>3. Check the budget</h3>
+      <p>Return to lexical at k 5. With the pinned tokenizer, lower only the budget to 83. Rank 3 stays in the list but its core no longer fits.
+        Compare Previous run and Supplied evidence.</p>
+      <h3>4. Check the claim</h3>
+      <p>Alpha retrieves passages of 100 words. A claim that Alpha retrieves 100 passages could cite the right block
+        and still get the fact wrong.</p>
+      <p>Use Run details for a redacted export. Keep full exports private.</p>
     </dialog>
   </header>
 }

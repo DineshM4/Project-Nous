@@ -2,11 +2,11 @@
 
 Nous is a local search workbench for scientific papers. When a passage goes missing, you can trace what happened. Did the search miss it, did a competing result rank higher, or did it exceed the context budget? Change one setting and compare the two runs in the browser.
 
-[Quickstart](#quickstart) · [Five-minute walkthrough](docs/reproduction.md#five-minute-lab-walkthrough) · [Developer guide](docs/developer-guide.md) · [Reproduce the benchmarks](docs/reproduction.md) · [Results](#results)
+[Quickstart](#quickstart) · [Five-minute walkthrough](docs/reproduction.md#five-minute-lab-walkthrough) · [Developer guide](docs/developer-guide.md) · [Operating and reproduction notes](docs/reproduction.md) · [Results](#results)
 
 ## How it works
 
-An offline builder turns pinned PDFs or SciFact records into an immutable SQLite index with source locations and text hashes. MiniLM or BGE-base can add an aligned vector matrix. FastAPI, the CLI and the benchmark all call [the same ranker](backend/retrieval.py).
+Library imports private PDFs and builds a local index on request. Offline builders handle pinned excerpts, synthetic PDFs and SciFact records. All use immutable SQLite v3 snapshots with source locations and text hashes. MiniLM or BGE-base can add an aligned vector matrix. FastAPI, the CLI and the benchmark all call [the same ranker](backend/retrieval.py).
 
 - **Rank.** Use SQLite FTS5 BM25 for literal terms or exact cosine similarity over normalized vectors. Hybrid search combines ranks with reciprocal rank fusion (RRF). The trace shows the raw scores, ranks and contribution of each branch.
 - **Pack.** The [context packer](backend/context.py) tries the ranked matches before adding any surrounding text. It merges overlapping source ranges and counts the complete evidence JSON with a pinned MiniLM tokenizer.
@@ -14,63 +14,92 @@ An offline builder turns pinned PDFs or SciFact records into an immutable SQLite
 
 ## Quickstart
 
-Use Python 3.13 with SQLite FTS5, uv 0.13.10 and, for the browser, Node 24 with npm. Run from the repository root in a POSIX shell. The first install needs network access unless the locked packages are cached. The three synthetic PDFs ship with the repository.
+Use **Python 3.13 with SQLite FTS5, uv 0.13.10 and Node 24 with npm**. Run from the repository root in a POSIX shell. The reference platform is Apple silicon macOS. Check `uv --version` and `node --version` on your PATH before syncing. Use one server on loopback. There are no user accounts.
+
+This path prepares Lab, Explore and Library with the included synthetic PDFs, local Docling extraction and the default Lightweight encoder. It needs package registries and Hugging Face on first use unless cached. Leave generation credentials unset. Docker, Qdrant, BGE-base, the reranker, research datasets and the private archive are optional.
+
+**Upgrading?** First [check the six built-in paths](docs/reproduction.md#migrating-to-schema-v3) and [preserve retired collections](#build-and-search-a-private-collection). Keep verified v3 indexes. Never replace an original, relabel old vectors or edit a manifest to force compatibility.
+
+### Prepare the local application
+
+```sh
+uv sync --locked --group ingestion --group local-model
+.venv/bin/python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE smoke USING fts5(text)'); print(sqlite3.sqlite_version)"
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+Keep all desired groups in **one** locked sync. A later plain sync or `uv run` can remove optional packages. Use the project interpreter below. See the [dependency table](docs/reproduction.md#dependency-groups) for smaller profiles and optional groups.
+
+Cache the exact [encoder files](backend/encoder_files.json) and [Docling layout and fast table assets](ingestion/docling_parser.py) once, before setting offline mode. Use the default cache or set the same absolute `HF_HUB_CACHE` for download, CLI and server. To include Balanced, change the first line to `.venv/bin/python - minilm bge-base <<'PYTHON'`.
+
+```sh
+.venv/bin/python - minilm <<'PYTHON'
+import sys
+from pathlib import Path
+from huggingface_hub import hf_hub_download
+from backend.dense import PROFILES
+from ingestion.contracts import checksum
+from ingestion.docling_parser import ASSETS
+
+def cache(repo, revision, files):
+    for name, expected in files.items():
+        path = hf_hub_download(repo, name, revision=revision)
+        if checksum(Path(path)) != expected:
+            raise ValueError(f"Checksum mismatch for {repo}/{name}")
+    print(repo, revision, "verified")
+
+for key in sys.argv[1:]:
+    spec = PROFILES[key]
+    cache(spec["model"], spec["revision"], spec["files"])
+for model, revision, files in ASSETS:
+    cache("docling-project/" + model, revision, files)
+PYTHON
+```
+
+MiniLM includes the evidence counter. Docling checks the files before conversion. It runs on CPU in five-page ranges with OCR disabled. Allow at least 3 GiB available memory to start a range. See [asset pins and recovery](docs/reproduction.md#offline-minilm-check).
 
 ### Build and search
 
-**Upgrading from v2?** Check the six index paths in [DEFAULT_BUNDLES](backend/search.py) for the synthetic fixture, approved papers and SciFact. Keep verified v3 indexes. With the app stopped, archive older directories and rebuild only the affected indexes from pinned inputs at fresh paths. Regenerate any Qdrant projections for the new dense bundles. Keep historical runs for replay at their original commits.
-
 ```sh
-uv sync --locked --group curated
-# Fetch once for evidence packing. Lexical ranking also works without it.
-.venv/bin/hf download sentence-transformers/all-MiniLM-L6-v2 tokenizer.json \
-  --revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false
 .venv/bin/python -m backend.cli build fixture --out work/demo-lex
+.venv/bin/python -m backend.cli verify --bundle work/demo-lex
 .venv/bin/python -m backend.cli search \
   --bundle work/demo-lex --query "inference time" --top-k 3
 ```
 
-One command reads the three pinned PDFs and builds a verified index of 20 passages. Use `.venv/bin/python -m backend.cli --help` to list the commands. Check `results` for ranked text, `context.supplied_ids` for accepted matches and `context.evidence` for the final blocks. Without the pinned tokenizer, the CLI and Lab show rankings with `counter_unavailable`. Add `--document-id synthetic-alpha-v1` to restrict eligibility before ranking.
+Expect 20 passages from three PDFs. Check `results` for ranked text, `context.supplied_ids` for accepted matches and `context.evidence` for final blocks. Missing counter assets leave rankings with `counter_unavailable`. To restrict eligibility before ranking, add `--document-id synthetic-alpha-v1`. Use `.venv/bin/python -m backend.cli --help` for the command list.
 
 ### Start the app
 
 ```sh
-npm --prefix frontend ci
-npm --prefix frontend run build
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-Open **[Retrieval Lab](http://127.0.0.1:8000/)**. Each available collection appears once. The **Retrieval mode** menu shows the methods available for that collection. After setup, the last command alone restarts the app offline.
+Open [Nous](http://127.0.0.1:8000/). Lab starts with lexical retrieval. The fixture above is lexical even with model files cached. For hybrid search, build a private collection in Library or add [fixture vectors](docs/reproduction.md#offline-minilm-check) with the app stopped. For an offline restart, restore the same cache and offline variables and run only the server command. Stop it with Ctrl+C before using the library CLI.
 
 ### See the difference between ranking and packing
 
 1. Select **Synthetic papers** and search for **training inference plain text passages** with **Top k** set to 5 and **Token budget** set to 1024. Leave expansion and reranking off. All five matches fit in 372 tokens.
-2. Open the first result on PDF page 2. Check its revision, native spans and text hash under **Source details**. Use **Run details** to save the JSON.
+2. Open the first result on PDF page 2. Check its revision, native spans and text hash under **Source details**. Under **Run details**, select **Save run JSON (redacted)** for settings and counts.
 3. Change only the budget to **83** and select **Run again**. The first passage fits exactly. Adding the second would take 152 tokens. Compare **Previous run** to see that every rank and score stayed the same.
 4. Under **Paper**, choose the Alpha paper and run again. The passage previously ranked third moves to first. The filter changes which passages can compete for a rank. A larger token budget can only change the selection after ranking.
 
 ## Inspect a private paper from the CLI
 
-The private library keeps originals and membership under `work/library/`. Private collections are separate from the built-in indexes. A new member marks its collection `dirty` until you build it. Stop the server before using the library CLI. The CLI prints JSON. Use the returned `id` and `member.document_id` for the next commands.
+After the [application setup](#prepare-the-local-application), use the included synthetic PDF or a permitted paper. Replace `COLLECTION_ID` and `DOCUMENT_ID` below with the values returned by create and import. The private library keeps originals and membership under `work/library/`. Private collections are separate from the built-in indexes. A new member marks its collection `dirty` until you build it. Stop the server before using the library CLI. The CLI prints JSON with `id` on creation and `member.document_id` on import.
 
 ```sh
-uv sync --locked --group ingestion
 .venv/bin/python -m backend.cli library create "Reading"
-.venv/bin/python -m backend.cli library import COLLECTION_ID --pdf paper.pdf
+.venv/bin/python -m backend.cli library import COLLECTION_ID --pdf tests/fixtures/corpus/synthetic.pdf
 .venv/bin/python -m backend.cli library members COLLECTION_ID
 .venv/bin/python -m backend.cli library inspect COLLECTION_ID DOCUMENT_ID
 ```
 
-For arXiv, replace `--pdf paper.pdf` with `--arxiv https://arxiv.org/abs/2403.14403v2`. Imports accept one unencrypted text PDF up to 32 MiB and 100 pages. Duplicate bytes reuse the existing member in that collection. Use `library list` to find collection IDs and `library remove COLLECTION_ID --document DOCUMENT_ID` to detach a paper and delete its private copy.
+For arXiv, replace `--pdf tests/fixtures/corpus/synthetic.pdf` with `--arxiv https://arxiv.org/abs/2403.14403v2`. Imports accept one unencrypted text PDF up to 32 MiB and 100 pages. Duplicate bytes reuse the existing member in that collection. Use `library list` to find collection IDs and `library remove COLLECTION_ID --document DOCUMENT_ID` to detach a paper and queue its private copy for deletion. Omitting `--document` removes the entire collection. Keep your own source copies.
 
 Inspection prints stored elements for a verified ready build. Before indexing it runs Docling offline in five-page ranges. Keep that output private. Review warnings and physical pages before relying on the reading order. Only `normalized_span` refers to the displayed text. The end offset is exclusive.
-
-If the two model snapshots are missing, download the [pinned assets](ingestion/docling_parser.py) once into the default Hugging Face cache or set `HF_HUB_CACHE` for both download and inspection.
-
-```sh
-.venv/bin/hf download docling-project/docling-layout-heron --revision 8f39ad3c0b4c58e9c2d2c84a38465abf757272d8 config.json preprocessor_config.json model.safetensors
-.venv/bin/hf download docling-project/docling-models --revision fc0f2d45e2218ea24bce5045f58a389aed16dc23 --include 'model_artifacts/tableformer/fast/*'
-```
 
 ### Preview chunks and their source ranges
 
@@ -79,7 +108,6 @@ The preview runs on one private document. It uses the collection’s preset unle
 Preview uses the collection’s tokenizer. Override it with `--profile` and a key from the table below. Fixed, sliding and structural previews load only the tokenizer assets. MiniLM and BGE-base each use their pinned `tokenizer.json`. Semantic preview also needs the boundary model weights.
 
 ```sh
-uv sync --locked --group ingestion --group local-model
 .venv/bin/python -m backend.cli library chunks COLLECTION_ID DOCUMENT_ID --preset structure
 ```
 
@@ -103,28 +131,18 @@ Preview accepts `--limit`, `--parent-limit` and `--no-hierarchy`. Each child rec
 
 ### Build and search a private collection
 
-Stop the app before running library commands. Both the CLI and the server take exclusive ownership of the same catalog. Build the collection explicitly after changing its membership. New collections use structure-aware chunks and **Lightweight (MiniLM)**. **Balanced (BGE-base)** uses the same short passages by default. For its native boundaries choose **Native · 384 tokens** in Library or pass `--chunk-profile bge-base` to `library create` or `library build`. The API accepts `chunk_profile` with `minilm` or `bge-base`. Other presets use the selected encoder’s native profile. A rebuild with no settings retains the collection’s current selection, including older native BGE-base collections. **Lexical only** (`--model lexical`) uses MiniLM boundaries. Only semantic chunking needs embedding weights for lexical builds. Missing encoder assets fail the build. Existing collections keep their settings and verified snapshots until you explicitly rebuild or change membership. Library shows the active tokenizer and caps.
+Stop the app before running library commands. Both the CLI and the server take exclusive ownership of the same catalog. Build the collection explicitly after changing its membership. New collections use structure-aware chunks and **Lightweight (MiniLM)**. **Balanced (BGE-base)** uses the same short passages by default. For its native boundaries choose **Native · 384 tokens** in Library or pass `--chunk-profile bge-base` to `library create` or `library build`. The API accepts `chunk_profile` with `minilm` or `bge-base`. Other presets use the selected encoder’s native profile. A rebuild with no settings retains the collection’s current selection, including older native BGE-base collections. **Lexical only** (`--model lexical`) uses MiniLM boundaries. Only semantic chunking needs embedding weights for lexical builds. Missing encoder assets fail the build. Existing collections keep their settings and verified snapshots until you explicitly rebuild or change membership. Library shows the active tokenizer and caps. The following example explicitly selects lexical-only indexing.
 
 ```sh
 .venv/bin/python -m backend.cli library build COLLECTION_ID --preset structure --model lexical
 .venv/bin/python -m backend.cli library search COLLECTION_ID --query "retrieval timing"
 ```
 
-For MiniLM use the [offline setup](docs/reproduction.md#offline-minilm-check). For BGE-base also cache its [pinned snapshot](backend/dense.py) once before enabling offline mode. Both models need the MiniLM tokenizer for packing.
+For the default dense build, omit `--model lexical` on a new Lightweight collection or pass `--model minilm` to switch an existing one. Use `--mode hybrid` on the search command to use both branches. For Balanced, include `bge-base` in the [asset step](#prepare-the-local-application) before running `.venv/bin/python -m backend.cli library build COLLECTION_ID --model bge-base`. Both encoders need the MiniLM tokenizer for evidence packing.
 
-```sh
-uv sync --locked --group ingestion --group local-model
-.venv/bin/python - bge-base <<'PYTHON'
-import sys
-from huggingface_hub import snapshot_download
-from backend.dense import PROFILES
-spec = PROFILES[sys.argv[1]]
-snapshot_download(spec["model"], revision=spec["revision"], allow_patterns=list(spec["files"]))
-PYTHON
-HF_HUB_OFFLINE=1 .venv/bin/python -m backend.cli library build COLLECTION_ID --model bge-base
-```
+**Choosing an encoder.** On the 20 answerable held-out questions, hybrid flat retrieval with 1,024 tokens completed 14 with MiniLM and 15 with shared BGE-base. Mean group recall was 80% and 85% respectively. Median CPU latency was 10.1 and 24.2 ms on one Apple M4. Shared BGE-base also gained one complete question on development and showed larger dense-only gains. The sample is too small to generalize. See the [experiment archive](docs/reproduction.md#four-encoder-archive).
 
-**Retired collections.** BGE-M3 and Qwen3 collections stay on disk with their original encoder and become read-only. They cannot be searched, modified or rebuilt in place. In Library, open and save the original PDFs, create a separate collection with either active encoder, import the PDFs, build the new index and verify its citations. Enable Qdrant on the new build if needed. Keep the old directory and projection intact. For CLI migration, stop the server, run `library list` and `library members OLD_ID`, and use the stored PDFs under `work/library/originals/OLD_ID/` or your source copies.
+**Retired collections.** Check both `read_only` and `status` before offering edits. A private collection can report `read_only=false` and `status="retired"`. BGE-M3 and Qwen3 collections stay on disk with their original encoder and become read-only. They cannot be searched, modified or rebuilt in place. In Library, open and save the original PDFs, create a separate collection with either active encoder, import the PDFs, build the new index and verify its citations. Enable Qdrant on the new build if needed. Keep the old directory and projection intact. For CLI migration, stop the server, run `library list` and `library members OLD_ID`, and use the stored PDFs under `work/library/originals/OLD_ID/` or your source copies. The example assumes Balanced is cached. Replace `NEW_ID` with the new collection’s `id`.
 
 ```sh
 .venv/bin/python -m backend.cli library create "Migrated papers" --model bge-base
@@ -134,7 +152,7 @@ HF_HUB_OFFLINE=1 .venv/bin/python -m backend.cli library build COLLECTION_ID --m
 .venv/bin/python -m backend.cli library search NEW_ID --query "retrieval timing" --mode hybrid
 ```
 
-Restart the Lab to see a ready collection under its display name. A private alias `u_<collection-id>` follows the active build. The bundle digest binds the source, settings and file checksums. The logical checksums verify the ordered records, source slices and vector assignments independently of the file bytes. An encoder-only experiment on one lexical snapshot preserves passage IDs. A different tokenizer or boundary configuration changes them. Compare different segmentations by source range. Queries must use the same encoder and tokenizer as the stored rows.
+After CLI work, start the server to see the ready collection under its display name. A private alias `u_<collection-id>` follows the active build. The bundle digest binds the source, settings and file checksums. The logical checksums verify the ordered records, source slices and vector assignments independently of the file bytes. An encoder-only experiment on one lexical snapshot preserves passage IDs. A different tokenizer or boundary configuration changes them. [Compare the two experiments](docs/reproduction.md#model-aware-paper-comparisons) by source range. Dense queries use the stored embedding encoder, even when its chunk tokenizer differs.
 
 With the server running, send JSON such as `{"preset":"fixed","model":"minilm"}` to `POST /collections/COLLECTION_ID/build` for a synchronous rebuild. Send `{}` to retry the last valid settings, including after a failed build. The server registers the verified result immediately. The Lab checks the catalog when you return to the tab, every two seconds while visible, and on a stale search response. It clears results for a changed or removed build. Use `GET /search/catalog` for the current digest and include it as `expected_bundle_id` in a search to reject stale requests. Failed or interrupted builds require a retry. Removal invalidates the build before cleanup.
 
@@ -153,11 +171,13 @@ curl --fail -H 'Content-Type: application/json' \
 
 `POST /search` takes a registered `bundle_alias` such as `fixture` and a nonblank `query`. The response identifies the exact index digest in `bundle_id` and keeps the alias in `config.bundle_alias`. Older clients must update their request field and use the aliases in [the catalog](docs/reproduction.md#search-api). Compare `branches`, `results` and `context.evidence`. Each entry in `context.decisions` traces the trials for a ranked match and links it to the final evidence ID when supplied. Match `request_id` to the `X-Request-ID` header when diagnosing a failure.
 
-Invalid settings return 422. An unavailable registered index or explicitly requested Qdrant service returns 503. Restart after adding or replacing a built-in index. A stale digest returns 409. Refresh the catalog before retrying. See the [API options and recovery steps](docs/reproduction.md#search-api) or [interactive schema](http://127.0.0.1:8000/docs).
+Invalid settings return 422. An unavailable built-in index or requested Qdrant service can return 503. Restart after adding or replacing a built-in index. A stale digest or retired alias returns 409. Refresh the catalog before retrying. See the [API options and recovery steps](docs/reproduction.md#search-api) or [interactive schema](http://127.0.0.1:8000/docs).
+
+The example leaves `generate` off and returns `answer: null`. Explore can rerun a search with **Send to Google and answer**. This transfers the question and packed evidence, including any private text, to Gemini. See [optional generation](docs/reproduction.md#optional-generation) for server-only credentials, the request and failure cases. The [collection API](docs/reproduction.md#collection-api) covers private builds, source access and recovery.
 
 ## Choose a workload
 
-Use **Collection** to switch between **Approved papers** (57 excerpts from eight papers) and **BEIR SciFact** (5,183 titles and abstracts). **Paper** narrows a PDF search to one revision. SciFact results open local dataset records. Neither collection offers a comprehensive full-text search. Approved PDF links open arXiv and need a connection.
+After building the optional datasets, use **Collection** to switch between **Approved papers** (57 excerpts from eight papers) and **BEIR SciFact** (5,183 titles and abstracts). **Paper** narrows a PDF search to one revision. SciFact results open local dataset records. Neither collection offers a comprehensive full-text search. Approved PDF links open arXiv and need a connection.
 
 | Goal | What to add |
 |---|---|
@@ -181,13 +201,13 @@ The [frozen SciFact test](experiments/scifact-test.json) covers 300 queries, 339
 
 Hybrid had the highest averages and the longest median latency. On [query 3](docs/reproduction.md#replay-query-3), fusion moved the judged document from first to second. Recall stayed at 1 while nDCG dropped to 0.6309. MiniLM truncated 3,681 documents at 256 wordpieces. BM25 saw the full text.
 
-The Lab verifies the full Qdrant collection at startup, then makes one service request per search. In a [same-graph comparison](docs/reproduction.md#same-graph-comparison), HNSW at ef 64 recovered 98.9% of NumPy’s top ten neighbors. Median full request time was 7.58 ms versus 7.00 ms for NumPy. NumPy remains the default. Neighbor overlap measures agreement with exact search, independently of relevance judgments.
+The server verifies a Qdrant projection at registration and makes one point query for each search using that backend. In a [same-graph comparison](docs/reproduction.md#same-graph-comparison), HNSW at ef 64 recovered 98.9% of NumPy’s top ten neighbors. Median full request time was 7.58 ms versus 7.00 ms for NumPy. NumPy remains the default. Neighbor overlap measures agreement with exact search, independently of relevance judgments.
 
-**Reproduce the table.** Use the original code and instructions at `3b4cc03`. Use the [v3 comparison](docs/reproduction.md#compare-retrieval-modes) for new measurements. The two builds rank different passages, so their scores and timings can differ.
+**Reproduce the table.** Follow the [historical replay instructions](docs/reproduction.md#historical-replay) for `3b4cc03`. Use the [v3 comparison](docs/reproduction.md#compare-retrieval-modes) for new measurements. The two builds rank different passages, so their scores and timings can differ.
 
 ## Operating limits
 
 - Use one local server process and **one offline builder per output directory**. A matching rerun verifies and reuses the output. If another builder wins a rename, leave the published directory intact and retry after it finishes. Use a fresh path for changed inputs.
 - For built-in indexes, stop the app before [building or replacing a dedicated Qdrant collection](docs/reproduction.md#qdrant). Keep the collection unchanged while serving. Restart to recheck the full projection.
-- Keep raw PDFs, embeddings and text-bearing exports private. Follow the [dataset notices](docs/reproduction.md#data-and-attribution) before redistributing anything. The default Lab export is redacted. Full exports contain the query and passage text.
+- Keep raw PDFs, embeddings and text-bearing exports private. Follow the [dataset notices](docs/reproduction.md#data-and-attribution) before redistributing anything. Lab’s redacted export omits the query, document filter, passages and answer but keeps identifiers, settings, counts and timings. **Include private text… → Save full text JSON** saves the complete run. Treat full exports, CLI output and API responses as private.
 - The measured platform was Apple silicon macOS. Linux x86-64 dependencies are locked but unverified here. Windows and hosted deployment are outside the supported setup. This is a small-corpus, loopback tool. Exact search scans eligible vectors. SciFact judgments are incomplete and document-level. They cannot establish support for a generated claim.

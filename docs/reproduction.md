@@ -2,28 +2,49 @@
 
 [Quickstart](../README.md#quickstart) · [Developer guide](developer-guide.md) · [Development](#development) · [Search API](#search-api) · [PDFs](#approved-pdfs) · [SciFact](#scifact) · [MiniLM](#offline-minilm-check) · [Qdrant](#qdrant)
 
-Run from the repository root. Use **fresh evaluation output directories**. Matching index builds can be repeated. Keep one offline writer per output, let a competing builder finish before retrying, and restart the app after changing registered bundles. Keep inputs and generated results in ignored `raw/` and `work/` directories.
+Run from the repository root. Use **fresh evaluation output directories**. Keep verified v3 indexes. For older builds, follow the [migration steps](#migrating-to-schema-v3). Keep one offline writer per output, let a competing builder finish before retrying, and restart the app after changing built-in bundles. Keep inputs and generated results in ignored `raw/` and `work/` directories.
+
+## Dependency groups
+
+Follow the [README quickstart](../README.md#quickstart) for the local application. The reference setup used macOS arm64, CPython 3.13.5, SQLite 3.47.1 with FTS5, uv 0.13.10, Node 24.18.0 and npm 11.16.0. [pyproject.toml](../pyproject.toml), [uv.lock](../uv.lock) and [package-lock.json](../frontend/package-lock.json) define the install. Use `uv sync --locked` with **all** groups you want to keep, then use `.venv/bin/python`. A plain sync can prune optional dependencies.
+
+| Group | What it supplies | Additional requirements |
+|---|---|---|
+| Base | API, SQLite search, NumPy, tokenizers and SciFact import | A verified index for search. Packing uses the pinned MiniLM tokenizer even for lexical results. |
+| `curated` | PyMuPDF and certifi for fixture and approved PDF builds | Included fixtures or verified approved revisions |
+| `intake` | HTTPX and PDFium for private import | A text PDF or network access to arXiv |
+| `chunking` | Sentence splitting with pySBD | Tokenizer for the selected profile |
+| `ingestion` | All three groups above, Docling runtime and worker memory checks | Layout and fast table files for private extraction. Lexical builds still need chunk tokenization. |
+| `local-model` | CPU embedding, semantic boundaries and optional reranking | Cache weights for the requested model. A lexical semantic build also needs its boundary encoder. |
+| `qdrant` | Local projection client | Optional [Compose service](#qdrant) and a verified dense build |
+| `provider` | Google GenAI SDK | Optional [server key and explicit transfer](#optional-generation) |
+| `evaluation` | IR metrics and independent scoring | Separate SciFact inputs for research runs |
+| `test` | pytest, HTTP test client, evaluation, curated, intake and chunking | Real parser, model, service and provider checks need their respective groups |
+
+**Fixture only.** If you need just the synthetic lexical demo, use `uv sync --locked --group curated` and the [tokenizer-only download](#offline-minilm-check) in place of the application sync and model downloads. Keep the npm steps for the UI. Continue with [Build and search](../README.md#build-and-search). Library remains visible even when its dependencies are missing.
 
 ## Development
 
-The reference setup used macOS 26.6.2 arm64, CPython 3.13.5, SQLite 3.47.1 with FTS5, uv 0.13.10, Node 24.18.0 and npm 11.16.0. Use the checked-in locks. Each `uv sync` selects its listed groups. A plain `uv run` can remove optional packages. Use `.venv/bin/python` after syncing the profile you need.
+To test the application, add `--group test` to the quickstart sync. For a lean test-only environment use just `--group test`. With credentials unset, run from the root.
 
 ```sh
-uv sync --locked --group test
+uv sync --locked --group ingestion --group local-model --group test
 .venv/bin/python -m pytest -q -rs tests
 ```
 
-The test group includes PDF ingestion, pytest and the HTTP test client dependency. For browser checks, complete the [quickstart](../README.md#quickstart) first. Playwright builds the frontend and starts its own loopback server on port 8174. Use installed Chrome as below, or run `(cd frontend && npx playwright install chromium)` once and omit `BROWSER_CHANNEL=chrome`.
+For the synthetic private round trip, cache both [active encoders and Docling](../README.md#prepare-the-local-application) and run `NOUS_PRIVATE_TEST=1 .venv/bin/python -m pytest -q tests/integration/test_private_index.py`. Include `--group qdrant` and `NOUS_QDRANT_TEST=1` for both live projection widths when the local service is running. The [archive regression](#four-encoder-archive) skips without the private commit. SDK transport tests use mocks and skip without `provider`.
+
+For browser checks, finish the [quickstart](../README.md#quickstart) and stop the server. Playwright rebuilds the UI and starts its own loopback server on port 8174 using the same library. Use a test checkout with synthetic inputs. Use installed Chrome as below, or run `(cd frontend && npx playwright install chromium)` once and omit `BROWSER_CHANNEL=chrome`.
 
 ```sh
 UV_NO_SYNC=1 BROWSER_CHANNEL=chrome npm --prefix frontend test
 ```
 
-For hot reload, keep the [app](../README.md#start-the-app) on port 8000 and run `npm --prefix frontend run dev` in a second terminal. [Vite](../frontend/vite.config.ts) proxies search and fixture PDF requests. The optional MiniLM browser test needs [fixture vectors](#offline-minilm-check). The [Qdrant checks](#qdrant) require a real verified service.
+Keep `uv` on PATH and `UV_NO_SYNC=1` to preserve installed groups. Set `NOUS_PRIVATE_TEST=1` with both encoders and Docling to add a temporary library on port 8175. Optional cases require [fixture vectors](#offline-minilm-check), the reranker, verified Qdrant, additional datasets or saved exports. For hot reload, keep the app on port 8000 and run `npm --prefix frontend run dev` in a second terminal. [Vite](../frontend/vite.config.ts) proxies `/search`, `/collections` and fixture PDFs. Use the built UI on port 8000 for same-origin writes.
 
 ## Search API
 
-Start `backend.app:app` as shown in the [quickstart](../README.md#start-the-app). It serves Retrieval Lab at `/`. Check `GET /search/healthz` for available indexes or append `?bundle_alias=fixture` to check one alias. A missing frontend build leaves the search API available.
+Start `backend.app:app` as shown in the [quickstart](../README.md#start-the-app). It serves Library, Explore and Lab at `/`. Check `GET /search/healthz` for available indexes or append `?bundle_alias=fixture` to check one alias. A missing frontend build leaves the search API available.
 
 | Collection | Request alias | Preferred index | Lexical fallback |
 |---|---|---|---|
@@ -31,19 +52,86 @@ Start `backend.app:app` as shown in the [quickstart](../README.md#start-the-app)
 | Approved papers | `papers` | `work/papers-dense` | `work/phase-b/papers-lex` |
 | BEIR SciFact | `scifact` | `work/scifact-dense` | `work/phase-b/scifact-lex` |
 
-At startup the service picks the first verified index per collection. A dense index includes the lexical data and can still serve BM25 if the model is absent. If neither index verifies, the collection stays out of the catalog. Restart after changing files. The service never swaps snapshots during a search.
+At startup the service tries dense first, then the lexical fallback for a missing or invalid dense bundle. A **retired encoder** on the preferred path blocks that alias, including fallback, until [migration](#migrating-to-schema-v3). A dense index includes the lexical data and can still serve BM25 if the model is absent. If neither index verifies, the collection stays out of the search catalog. Restart after changing built-in files. The service never swaps snapshots during a search.
+
+A private build registers its verified `u_<id>` alias on completion. The Lab checks the ready catalog on focus, on returning to a visible tab, every two seconds while visible and after a stale response. A changed or removed selection clears both displayed runs and cancels outstanding searches. Use `{}` on the [build endpoint](../README.md#build-and-search-a-private-collection) to retry the last valid settings after a failure.
 
 `GET /search/catalog` reports each `bundle_alias`, snapshot digest `bundle_id`, document and passage counts, paper choices, modes and backends. Send the alias in [the POST body](../experiments/fixture-context.json). The response echoes it in `config.bundle_alias` and identifies the snapshot in `bundle_id`. The old `bundle_id` request field returns 422. Rebuild browser assets when upgrading.
 
 | Field | Meaning and limits |
 |---|---|
 | `bundle_alias`, `query` | Registered alias and 1–1,024 trimmed characters. Lexical search joins literal terms with OR. Punctuation-only queries produce no lexical hits. |
+| `expected_bundle_id` | Optional digest from the catalog. A different active digest or a removed private alias returns 409. Fetch the catalog again before retrying. |
 | `document_ids` | Omit for all documents or supply 1–100 known IDs. Repeat `--document-id` on the CLI. |
 | `mode`, `dense_backend` | `lexical` by default. For `dense` or `hybrid`, use `numpy` (default), `qdrant-exact` or `qdrant`. Omit the backend for lexical search. |
-| `k`, `context_bytes` | Return 1–50 hits (default 10). Allow 13–32,768 bytes including the JSON envelope (default 3,200). |
-| `component_depth`, `rrf_constant` | Hybrid only. Each branch returns k–100 candidates (default the larger of k and 20). The constant is 1–1,000 (default 60). |
+| `k`, `context_tokens` | Return 1–50 hits (default 10). Allow 10–32,768 MiniLM tokens including the JSON envelope (default 1,024). |
+| `expansion` | Choose `flat` (default), `neighbors` or `parent`. |
+| `mmr_lambda` | Optional weight from 0 to 1 for greedy MMR packing. Requires compatible local vectors. |
+| `component_depth`, `rrf_constant` | Hybrid only. Set each branch limit from k to 100 (default the larger of k and 20). The constant is 1–1,000 (default 60). |
+| `rerank` | Boolean, off by default. [Local MiniLM reranking](#optional-minilm-reranking) scores up to `max(k, 20)` filtered passages before the final cutoff. Hybrid depth must cover that pool. |
+| `generate` | Strict boolean, default `false`. Only `POST /search` supports [optional answers](#optional-generation). |
 
-`results` can be empty, or hits can be present while `context.supplied_ids` is empty. `trial_bytes` measures the attempted envelope. `used_bytes` counts the decoded `context.serialized` string in UTF-8. Retrieval includes the stage timings and final lookup. Packing measures selection and serialization. Both exclude HTTP and rendering.
+The generic CLI defaults to k 10, like the API. Library CLI search uses k 5. Both CLI search commands accept `--context-tokens`, `--expansion` and `--mmr-lambda`. Use token counts throughout. Follow the [counter setup](#offline-minilm-check) before enabling offline mode or running the browser suite. The counter checks the MiniLM revision and tokenizer file hash, disables padding and truncation, then includes one [CLS] and one [SEP] around the entire compact JSON envelope. The empty envelope costs ten tokens. A missing or incompatible counter returns rankings with `context.status` set to `counter_unavailable` and null usage and serialization.
+
+For a reproducible request, fetch the catalog, copy the selected `bundle_id` into `expected_bundle_id` and send the alias. This example uses only the included fixture and the [tracked request](../experiments/fixture-context.json). Run from a second shell.
+
+```sh
+.venv/bin/python - <<'PYTHON'
+import json
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+base = "http://127.0.0.1:8000/search"
+body = json.loads(Path("experiments/fixture-context.json").read_text())
+with urlopen(base + "/catalog") as response:
+    catalog = json.load(response)
+entry = next(item for item in catalog if item["bundle_alias"] == body["bundle_alias"])
+body.update(expected_bundle_id=entry["bundle_id"], context_tokens=83, generate=False)
+request = Request(base, json.dumps(body).encode(), {"Content-Type": "application/json"})
+with urlopen(request) as response:
+    run = json.load(response)
+print(run["bundle_id"], len(run["results"]), run["context"]["used_tokens"], run["answer"])
+PYTHON
+```
+
+Expect the digest, five hits, 83 tokens and `None`. For a stale digest, refresh the catalog and check the build before repeating the request. An unknown alias normally returns 422, a missing private alias or stale digest returns 409 and an unavailable registered built-in can return 503. Use the local origin for writes. A mismatched browser origin returns 403.
+
+### Collection API
+
+Use `GET /collections` for library state, including unavailable built-ins and unbuilt private collections. Only allow edits when **both** `read_only=false` and `status!="retired"`. Retired private entries can still report `read_only=false`. A retired search or mutation returns 409. Keep originals and follow the [separate collection migration](../README.md#build-and-search-a-private-collection).
+
+| Operation | Request and result |
+|---|---|
+| Create | `POST /collections` with `{"name":"Reading"}` returns 201 and an `id`. Defaults are `structure` and `minilm`. Use this ID for `{key}`, without the search alias prefix. |
+| Import | `POST /collections/{key}/documents` with raw `application/pdf` bytes and optional URL-encoded `X-Filename`, or JSON `{"arxiv":"https://arxiv.org/abs/2403.14403v2"}`. Use `result.member.document_id` for `{doc}`. New membership invalidates the build. Duplicate bytes reuse a member. |
+| Inspect | `GET /collections/{key}` lists members. `GET /collections/{key}/documents/{doc}` uses verified stored elements when ready or runs Docling on an unbuilt active collection. Append `/source` for the verified PDF, including on retired collections. |
+| Build | `POST /collections/{key}/build` with `{}` builds or retries stored settings. For shared Balanced use `{"preset":"structure","model":"bge-base","chunk_profile":"minilm"}`. For native Balanced set `chunk_profile` to `bge-base`. A successful build returns `bundle_alias` and `bundle_id` for search. |
+| Project | On a dense build, use `POST /collections/{key}/projection` with `{}` or include `"project":true` in the build request. If projection fails, check the catalog for the local build before retrying the projection. |
+| Remove | `DELETE /collections/{key}/documents/{doc}` invalidates the build and detaches a member. `DELETE /collections/{key}` removes the entire private collection. Back up originals first. |
+
+Builds are synchronous. A busy writer or active reader can cause 409. Wait for completion and check the collection before retrying. For a failed or interrupted build, check the original PDF, installed groups, model cache and available memory, then retry explicitly. If `cleanup_pending` is true, restore missing dependencies or Qdrant, stop the server and run `.venv/bin/python -m backend.cli library cleanup`. Never clear pending work by editing SQLite.
+
+### Optional generation
+
+With `generate=false` the search stays local and `answer` is null. For generation add `--group provider` to the same locked sync, set `GEMINI_API_KEY` in the Uvicorn process environment using your secret manager and restart. The app reads the environment directly. Keep keys out of the browser, request body, logs and version control. The server does not load a project `.env` file automatically. Leave it unset for local demos.
+
+Only with permission to transmit the selected text, choose **Send to Google and answer** in Explore or send `{"bundle_alias":"fixture","query":"inference time","k":5,"context_tokens":1024,"generate":true}` to `POST /search`. This runs a new search. [answers.py](../backend/answers.py) sends the question and final evidence block IDs and text, along with instructions and a response schema, to Google Gemini (`gemini-3.1-flash-lite`). Private passages can be included. Original PDFs and unsupplied hits stay local. Hugging Face offline mode does **not** block provider calls or arXiv requests.
+
+The server makes at most one attempt with a 20-second deadline, a conservative input estimate and a 2,048-token output limit. Missing evidence or a missing key yields `no_evidence` or `missing_key` without a call. Inspect `answer.status` even on HTTP 200. `unavailable`, `limit`, `quota`, `timeout`, `provider_error`, `malformed` and `invalid_citation` leave retrieval intact. For `supported` or `partial`, resolve each claim’s `evidence_ids` against this response's `context.evidence[].id`. `insufficient` has no claims. Check claim support yourself. Live answers and quality remain unverified.
+
+### Evidence trace
+
+By default the server tries the top k cores in rank order, skipping duplicates and continuing past oversized matches. It then attempts to expand accepted matches. A parent contains at most four children. If it cannot fit, try both immediate neighbors, then the preceding and following sides separately. Keep the core when all trials fail. Native windows may join inside a single approved block or SciFact record. Separate excerpts, gaps and section boundaries stop expansion.
+
+Each trial merges compatible intervals in a copy, renders the final blocks and tokenizes the whole candidate envelope. This costs one full count per proposal, at most five per match. Only a fitting trial commits. Inspect `context.decisions[].attempts` for token counts and reasons. A match keeps its original rank, score, text and source. Follow its `evidence_id` to `context.evidence[].id` within the response. Each block links the contributing `match_ids` and records added `context_only` ranges. Half-open element offsets count Unicode code points. The renderer adds one newline between elements. The evidence ID binds the revision, extraction, ordered intervals, renderer and text digest. `context.serialized` contains exactly the supplied IDs and text. Packing includes evidence rendering and token counting. Both timers exclude generation, HTTP and browser rendering.
+
+MMR changes the order of packing attempts over the same final hits. It rewards query cosine and penalizes maximum similarity to already chosen passages. With λ zero the first tie follows original rank, while λ one sorts by query cosine. Compare `mmr`, `timings_ms.mmr` and the selected source ranges. Diversity can displace a useful match under a tight cap.
+
+### Two budget checks
+
+The [synthetic walkthrough](../README.md#see-the-difference-between-ranking-and-packing) supplies five matches at 1,024 tokens (372 used) and one at 83 tokens. Ranking and branch scores stay fixed.
+
+With the v3 approved dense index, select paper `2403.14403v2`, search `architecture parameters adaption` in lexical mode, set k to 1 and choose adjacent passages. At 302 tokens the previous window adds the discussion of choosing a strategy for each query on page 5. At 301 tokens the same 302-token trial fails and the 80-token core remains. The other side belongs to a separate excerpt and cannot be joined.
 
 **Troubleshooting.** For 422 check aliases, filters, mode and bounds. For 503 check the requested alias, run `.venv/bin/python -m backend.cli verify --bundle work/demo-lex` with the relevant directory and restart. A changed bundle requires a verified replacement. A missing model may leave a dense bundle available for lexical use only. If the API works but `/` returns 503, rebuild frontend assets and restart.
 
@@ -57,7 +145,6 @@ At startup the service picks the first verified index per collection. A dense in
 The [manifest](../corpus/manifest.json) pins each revision, checksum, size, page count and approved selection. On a fresh machine, use `fetch-papers` to download missing files. Add `--offline` to require cached files. A failed check leaves the cached PDF and manifest untouched. If the cache is complete, you can skip the fetch command.
 
 ```sh
-uv sync --locked --group ingestion
 .venv/bin/python -m backend.cli fetch-papers
 .venv/bin/python -m backend.cli build papers --out work/phase-b/papers-lex
 .venv/bin/python -m backend.cli verify --bundle work/phase-b/papers-lex
@@ -68,15 +155,49 @@ The offline build checks the original bytes, parses each PDF once and indexes on
 
 The paper locator preserves the PDF revision, one-based physical page and native block spans. Context spans use half-open character offsets in normalized text.
 
-### Upgrading PDF indexes
+## Migrating to schema v3
 
-The direct builder records the pinned manifest and final records. This changes PDF bundle IDs. Before upgrading, stop the service and move any older `work/demo-lex`, `work/demo-dense`, `work/phase-b/papers-lex` and `work/papers-dense` directories you use to backup paths. Keep the pinned PDFs. Repeat the [fixture quickstart](../README.md#build-and-search) or [approved PDF build](#approved-pdfs) as needed. Existing SciFact indexes and experiments are unaffected.
+The synthetic fixture, approved papers **and SciFact** now share one SQLite and FTS5 format. The v3 reader rejects v2 bundles. Use the [six registered paths](#search-api) to check each lexical and dense bundle you use.
 
-For dense PDF search, follow the [offline model setup](#offline-minilm-check) and run `add-dense` for each rebuilt lexical index. For example, after building the approved excerpts, run the following and restart the service.
+1. Run `.venv/bin/python -m backend.cli verify --bundle PATH` for each existing directory. Keep verified v3 bundles. Check the source and encoder in the manifest before choosing a replacement.
+2. Stop the app before changing built-in directories. Move each old bundle intact to a unique backup path outside the registered paths. Keep the original PDFs, pinned SciFact archive, old projections and historical runs. Never edit a manifest version or SQLite file in place.
+3. Rebuild missing lexical indexes at fresh paths using the [synthetic PDFs](../README.md#build-and-search), [approved revisions](#approved-pdfs) or [SciFact archive](#scifact). The fixture and approved builders use the `curated` group. The record importer needs only the core environment.
+4. For dense search, cache the [pinned MiniLM files](#offline-minilm-check) and run the matching commands below **only for missing dense outputs**. Each dense bundle includes its own lexical index. These examples use MiniLM. To change encoders, cache [the pinned files](../README.md#build-and-search-a-private-collection) and pass `--model bge-base` to `add-dense` with a fresh output path. Use the original lexical bundle as input. Never overwrite a retired vector bundle.
+5. Verify each new bundle. If using [Qdrant](#qdrant), run `build-qdrant --bundle PATH` against each new dense bundle with the app stopped. The digest selects a separate projection. Rebuild frontend assets, restart the app and compare `GET /search/catalog` with the new manifests.
 
 ```sh
+.venv/bin/python -m backend.cli add-dense --from-bundle work/demo-lex --out work/demo-dense
 .venv/bin/python -m backend.cli add-dense --from-bundle work/phase-b/papers-lex --out work/papers-dense
+.venv/bin/python -m backend.cli add-dense --from-bundle work/phase-b/scifact-lex --out work/scifact-dense
 ```
+
+| Pinned source | Lexical passages | Dense passages in the verified MiniLM build |
+|---|---:|---:|
+| Three synthetic PDFs | 20 | 20 |
+| Eight approved papers | 57 | 62 |
+| SciFact titles and abstracts | 5,183 | 10,473 |
+
+The dense builder splits long inputs before encoding and rejects truncation. A slice retains its approved block or record ID and range. The original document counts stay the same. When the Lab selects a dense bundle, BM25 also searches its bounded passages.
+
+### Historical replay
+
+Use a separate directory with the original code, lockfile, inputs and instructions for each experiment. Save new outputs under fresh `work/` paths. Keep the checked-in `eval/` files unchanged.
+
+| Historical run | Revision and instructions |
+|---|---|
+| Standalone lexical train run | [e2c9cfb](https://github.com/DineshM4/Project-Nous/blob/e2c9cfb9a1c749fec283493cd5b849c2c299405a/README.md#reproduce-the-lexical-benchmark) |
+| Frozen three-mode train and test tables | [3b4cc03](https://github.com/DineshM4/Project-Nous/blob/3b4cc03803a5b6cd1cbb67541fbeaea9c18637a5/README.md#local-dense-and-hybrid-search) |
+| Archived Qdrant threshold experiment | [cf23d3c](https://github.com/DineshM4/Project-Nous/tree/cf23d3c274544229090a5f66111a9fd3a58a8659) |
+
+For example, export the three-mode revision from the repository root. In that directory follow its README to prepare the pinned SciFact archive, model cache and indexes, then run **Repeat and verify**. Compare `metrics.tsv` and `run.trec` with the corresponding mode under `eval/scifact-local/` in that export. Wall times vary by host.
+
+```sh
+replay=$(mktemp -d)
+git archive 3b4cc03 | tar -x -C "$replay"
+cd "$replay"
+```
+
+Return to the current checkout for the v3 instructions below.
 
 ## SciFact
 
@@ -89,13 +210,14 @@ curl --fail --location https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR
 ```
 
 ```sh
-uv sync --locked
 .venv/bin/python -m backend.cli build scifact --input work/phase-b/scifact.zip --out work/phase-b/scifact-lex
 .venv/bin/python -m backend.cli verify --bundle work/phase-b/scifact-lex
 .venv/bin/python -m backend.cli search --bundle work/phase-b/scifact-lex --query "cell growth" --top-k 3
 ```
 
 ### Lexical benchmark
+
+The research commands in this section and the comparisons below are optional. Include `--group evaluation` in your sync for scoring. The local demo needs no benchmark runs.
 
 [Training selection](../experiments/scifact-lex.json) covers 100 queries and 110 positives over all 5,183 documents. Of 809 train IDs, `871` and `1291` repeat the text of test IDs `870` and `1292` respectively. The warning about them is expected. Keep the lowest train ID per distinct remaining query (duplicates 85/86 and 89/90). Sort the 805 eligible IDs by SHA-256 of `seed:qid`, using seed 20261212. Test IDs stay out of tuning.
 
@@ -107,12 +229,10 @@ uv sync --locked
   for file in run.trec metrics.tsv queries.jsonl; do
     cmp "work/lex-run-01/$file" "work/lex-run-02/$file"
   done
-  cmp work/lex-run-01/metrics.tsv eval/scifact-lex/metrics.tsv
-  cmp work/lex-run-01/run.trec eval/scifact-lex/run.trec
 )
 ```
 
-Expect silent comparisons, Recall@10 **0.8150** and nDCG@10 **0.7091**. Use only complete manifests. Compare config, bundle, code and lock hashes across repetitions. The [original standalone run](../eval/scifact-lex/manifest.json) measured 13.35 / 21.96 ms p50 / p95 across [300 samples](../eval/scifact-lex/latency.json). Treat timings as host-specific.
+Expect silent comparisons between repeated runs. The historical lexical baseline scored Recall@10 **0.8150** and nDCG@10 **0.7091**. Use only complete manifests. Compare config, bundle, code and lock hashes across repetitions. The [original standalone run](../eval/scifact-lex/manifest.json) measured 13.35 / 21.96 ms p50 / p95 across [300 samples](../eval/scifact-lex/latency.json). Treat timings as host-specific.
 
 **Replay a miss.** Print the first query with zero hits on judged positives. With the app restarted, paste it into **BEIR SciFact** in the Lab with k set to 10.
 
@@ -124,25 +244,23 @@ For ID 187, `17374970` ranked first. The sole judged positive `16855829` was eli
 
 ## Offline MiniLM check
 
-For the small offline check, build `work/demo-lex` with the [synthetic quickstart](../README.md#quickstart) before installing the model group. For SciFact alone, skip the synthetic build and fixture check.
+The [application setup](../README.md#prepare-the-local-application) caches the required models. The [encoder registry](../backend/dense.py), [file hashes](../backend/encoder_files.json) and [Docling assets](../ingestion/docling_parser.py) pin the inputs.
 
-From the repository root, install the optional CPU model group using Python 3.13 and uv 0.13.10. The Linux x86-64 lock selects the official PyTorch CPU wheel.
+| Cached asset | Revision | Needed for |
+|---|---|---|
+| `sentence-transformers/all-MiniLM-L6-v2` | `1110a243fdf4706b3f48f1d95db1a4f5529b4d41` | `tokenizer.json` for packing and short boundaries, full snapshot for Lightweight inference |
+| `BAAI/bge-base-en-v1.5` | `a5beb1e3e68b9ab74eb54cfd186867f64f240e1a` | Balanced inference and its optional native tokenizer |
+| `docling-project/docling-layout-heron` | `8f39ad3c0b4c58e9c2d2c84a38465abf757272d8` | Private PDF layout |
+| `docling-project/docling-models` | `fc0f2d45e2218ea24bce5045f58a389aed16dc23` | Fast TableFormer weights and configuration |
+
+For **fixture-only lexical search with evidence**, the only model file needed is the counter. Skip this separate download after the full setup.
 
 ```sh
-uv sync --locked --group local-model
+.venv/bin/hf download sentence-transformers/all-MiniLM-L6-v2 tokenizer.json \
+  --revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41
 ```
 
-For a machine with an empty Hugging Face cache, fetch the pinned snapshot files once. Skip this step if that revision is already cached.
-
-```sh
-.venv/bin/hf download sentence-transformers/all-MiniLM-L6-v2 \
-  --revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41 \
-  model.safetensors config.json config_sentence_transformers.json modules.json \
-  sentence_bert_config.json 1_Pooling/config.json tokenizer.json tokenizer_config.json \
-  special_tokens_map.json vocab.txt
-```
-
-Set these variables for offline model work, including the SciFact runs below.
+If assets are missing, check the cache path used by the server. In a shell with `HF_HUB_OFFLINE` unset, repeat the pinned download, then restore offline mode and restart. Keep the same cache path across shells. For offline model checks after caching the optional assets, use the following settings.
 
 ```sh
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TOKENIZERS_PARALLELISM=false
@@ -160,26 +278,52 @@ For the optional fixture check, run the builder and query in separate processes.
 
 Use a fresh output directory for a first build. The second process encodes a new question and returns three ranked passages. Verification rechecks the saved matrix checksum, 384-dimensional float32 shape and finite unit-length rows. The same bundle also works with `--mode hybrid`.
 
-## Compare retrieval modes
+## Optional MiniLM reranking
 
-Build [SciFact](#scifact) first, then follow [MiniLM setup](#offline-minilm-check) in the same shell. Use the frozen [training](../experiments/scifact-hybrid.json) and [test](../experiments/scifact-test.json) configs. Keep the depth at 20 and RRF constant at 60. Omit `--compare` to run only the configured mode. A [dense-only config](../experiments/scifact-dense.json) is also available.
+Use the [local-model group](#dependency-groups) and include `--group test` for the pytest command. Before setting `HF_HUB_OFFLINE=1`, cache these six pinned files once. The reranker uses the same CPU profile for lexical, dense and hybrid search. Existing indexes need no changes.
 
 ```sh
+.venv/bin/hf download cross-encoder/ms-marco-MiniLM-L6-v2 \
+  --revision 233902d25c440f23af6f7d6e94d2946bac0bee0a \
+  config.json model.safetensors special_tokens_map.json tokenizer.json tokenizer_config.json vocab.txt
+```
+
+Set the offline and thread variables above. In the Lab choose **Reranking → MiniLM cross-encoder**, send `"rerank": true` to `POST /search`, or add `--rerank` to either CLI search command. Try the synthetic example. The final command is a separate research run requiring the [SciFact dense index](#compare-retrieval-modes), evaluation group and a fresh output directory.
+
+```sh
+.venv/bin/python -m backend.cli search --bundle work/demo-lex --top-k 3 --rerank \
+  --query "training inference plain text passages"
+NOUS_RERANK_TEST=1 .venv/bin/python -m pytest -q tests/test_reranker.py
+.venv/bin/python -m eval.ir run --config experiments/scifact-hybrid.json \
+  --compare-rerank --out work/rerank-train-01
+```
+
+The branch lists retain their original scores. The final score is a raw logit, which can be negative. Higher logits rank first. Equal logits preserve retrieval order. Inspect `reranker.movements` for every candidate, including those outside the final k. Positive displacement means a passage moved up. Only the final k reach packing. A pair over 512 tokens including special tokens fails the whole request with 422. A missing or incompatible model returns 503. Disable reranking explicitly to retry without it.
+
+### SciFact reranking development comparison
+
+The December 16, 2026 run used the existing MiniLM v3 index, NumPy, depth 20 and RRF constant 60. Both variants hydrated the same 20 passages and kept the first occurrence of each document to score the top ten. The comparison checked identical branch lists and candidate pools for 100 training queries. Each variant had ten excluded warmups and 300 measurements across three rotating passes. Times cover retrieval through hydration and any reranking, excluding packing and HTTP.
+
+| Variant | Recall@10 | nDCG@10 | Retrieval median / p95 (ms) |
+|---|---:|---:|---:|
+| Hybrid | 0.845 | 0.7582 | 28.64 / 40.18 |
+| Hybrid with MiniLM reranking | 0.880 | 0.7649 | 190.54 / 224.16 |
+
+Loading the cross-encoder took 2.17 seconds in a fresh process. Scoring and reordering took 160.98 ms at the median and 187.57 ms at p95. No requests failed. nDCG improved on 16 queries, stayed level on 69 and fell on 15. For query 895 the judged passage rose from 12th to first. For query 739 it fell from sixth to 14th. A reranker cannot recover a passage missing from its pool. These results cover this training sample and machine only.
+
+## Compare retrieval modes
+
+For a new v3 comparison, include `--group evaluation` in the sync and use a verified SciFact dense index and fresh output directories. If missing, build [SciFact](#scifact) first and follow [MiniLM setup](#offline-minilm-check) in the same shell. Use the frozen [training](../experiments/scifact-hybrid.json) and [test](../experiments/scifact-test.json) configs. Keep the depth at 20 and RRF constant at 60. Omit `--compare` to run only the configured mode. A [dense-only config](../experiments/scifact-dense.json) is also available.
+
+```sh
+# Skip add-dense if you already have the matching v3 index.
 .venv/bin/python -m backend.cli add-dense --from-bundle work/phase-b/scifact-lex --out work/scifact-dense
 .venv/bin/python -m backend.cli verify --bundle work/scifact-dense
 .venv/bin/python -m eval.ir run --compare --config experiments/scifact-hybrid.json --out work/local-train
 .venv/bin/python -m eval.ir run --compare --config experiments/scifact-test.json --out work/local-test
-(
-  set -e
-  for split in train test; do
-    for mode in lexical dense hybrid; do
-      for file in metrics.tsv run.trec; do
-        cmp "work/local-$split/$mode/$file" "eval/scifact-local/$split/$mode/$file"
-      done
-    done
-  done
-)
 ```
+
+The table below records the original one-vector-per-record experiment. Follow [historical replay](#historical-replay) to reproduce it. The v3 comparison uses the same query sets on bounded passages. It takes a pool of 20 passages for these configs and keeps the best occurrence of each document before scoring the top ten. Compare repeated v3 runs with the same bundle and configuration.
 
 | [Frozen runs](../eval/scifact-local) | Train Recall@10 / nDCG@10 | Test Recall@10 / nDCG@10 |
 |---|---:|---:|
@@ -191,12 +335,76 @@ The test split has 300 queries and 339 positives. Train and test selections shar
 
 ### Independent scoring
 
-[check_ir.py](../eval/check_ir.py) verifies the toy fixture and the chosen run against the original split with absolute tolerance `1e-12`. Substitute `work/lex-run-01` or any mode directory. TREC scores use `11 - rank` to preserve ordering. Local `queries.jsonl` keeps query text and original scores. The check requires a separate cached or downloadable environment.
+The locked `evaluation` group supplies `ir_measures` for both scoring and replay. The `test` group includes it. [check_ir.py](../eval/check_ir.py) checks the toy fixture, artifact hashes and original judgments, then independently scores the exported TREC ranks with absolute tolerance `1e-12`. TREC scores use `11 - rank` to preserve ordering. Current runs include MRR@10 alongside Recall@10 and binary nDCG@10. Historical files retain the original two measures.
 
 ```sh
-uv run --no-project --python 3.13 --with ir-measures==0.4.3 --with pytrec-eval-terrier==0.5.11 \
-  python -m eval.check_ir work/local-test/hybrid
+.venv/bin/python -m eval.check_ir work/local-train/dense --summary work/dense.json
+.venv/bin/python -m eval.check_ir work/local-train/hybrid --summary work/hybrid.json
 ```
+
+Open one or both files under **Lab → Compare saved SciFact reports**. Compare runs with the same split, ordered query IDs and judgments. Summaries omit query text. Keep the detailed `queries.jsonl` files local. Use fresh summary paths each time.
+
+### Model-aware paper comparisons
+
+For approved-paper and SciFact records, `add-dense --model bge-base` uses shared 224-token MiniLM windows. Add `--window-profile bge-base` for native 384-token windows. Plain `add-dense` retains MiniLM. Use separate fresh output paths. For retired models, preserve the old bundle outside the registered paths. Build from a verified lexical source at a fresh [registered dense path](#search-api) and restart. Existing projections cannot be reused across bundle identities.
+
+### Full-paper development pilot
+
+**Legacy only.** Use **Lab → Compare saved full-paper results** to inspect previously checked Phase 7 and 7B summaries locally. The selectors compare recorded variants, including BGE-M3. They cannot change the active encoder, run retrieval or import V2 traces. A relevant paper at rank one can still lack the required passage in the packed evidence.
+
+| Historical workflow | Source for inspection |
+|---|---|
+| `eval.pilot` and `eval.check_papers`, Phase 7 shared controls and reviewed reports | `5bc0b48141d6603e238035cc7742a4109ef6a73f` matches the reviewed code and lock hashes. Earlier provisional runs have different hashes. |
+| `eval.native`, Phase 7B native comparison | `927c58ba8f2a4d8d35611dc192aa87e251439ec2` matches both saved splits. These reserved questions were already exposed. |
+| Benchmark 2C, supplement and held-out | Use the [private archive](#four-encoder-archive) and the experiment-specific source layout below. |
+
+Do **not** run the pilot or checker from current main. Their frozen protocol requires BGE-M3, and the pilot can start extraction and write partial output before reaching that encoder. The two files remain byte-for-byte intact because the 2C manifest checks them directly. Keep the [pilot settings](../experiments/paper-pilot.json), label pins and extraction identities intact. Never substitute BGE-base. The native command now exits before loading any profile.
+
+### Four-encoder archive
+
+The application and ordinary tests require no private archive. The original four-encoder implementation lives in a **private local Git archive**. A GitHub clone alone lacks it. Never push the archive branch, mirror this repository or publish the bundle. The delta includes experimental code, protocol and extraction metadata, model pins and synthetic tests. Its base also contains historical results and fixture PDFs. Keep private PDFs, labels, approvals, outputs, weights and credentials separate. Keep an access-controlled encrypted copy of the bundle and checksum off the project disk. A local copy alone cannot survive disk loss.
+
+| Identity | Expected value |
+|---|---|
+| Source ref | `refs/heads/codex/nous-four-encoder-archive` |
+| Commit | `27f0a2c8b77f15527155a2d759f44d1c4d1fd39a` |
+| Tree | `903b2f1033ef1be80ca3f917dd9102ca9e4744fc` |
+| Required parent on main | `927c58ba8f2a4d8d35611dc192aa87e251439ec2` |
+| Original incremental bundle SHA-256 | `8312b7b3d09fdd4aaec7a4f86972f695b166777e5758078341997bfd0afb6164` |
+
+**Recovery.** Start in a separate full-history main clone with `uv sync --locked --group test`. Run from its repository root. Place the original bundle and its `SHA256SUMS` in the ignored `work/embedding-archive/` directory with directory mode 0700 and file modes 0600. Check against the trusted digest above. The fetch creates a private ref outside the branch namespace and leaves main and the working tree untouched.
+
+```sh
+(
+  set -eu
+  bundle="$PWD/work/embedding-archive/nous-four-encoder-27f0a2c8.bundle"
+  rev=27f0a2c8b77f15527155a2d759f44d1c4d1fd39a
+  src=refs/heads/codex/nous-four-encoder-archive
+  dst=refs/nous/private/four-encoder
+  (cd work/embedding-archive && shasum -a 256 -c SHA256SUMS)
+  test "$(shasum -a 256 "$bundle" | cut -d' ' -f1)" = 8312b7b3d09fdd4aaec7a4f86972f695b166777e5758078341997bfd0afb6164
+  parent=927c58ba8f2a4d8d35611dc192aa87e251439ec2
+  git --no-replace-objects cat-file -e "$parent^{commit}"
+  git bundle verify "$bundle"
+  test "$(git bundle list-heads "$bundle")" = "$rev $src"
+  git fetch --no-tags "$bundle" "${src}:${dst}"
+  test "$(git --no-replace-objects rev-parse "$dst")" = "$rev"
+  test "$(git --no-replace-objects rev-parse "$rev^{tree}")" = 903b2f1033ef1be80ca3f917dd9102ca9e4744fc
+  test "$(git --no-replace-objects rev-parse "$rev^")" = "$parent"
+  git fsck --full
+  HF_HUB_OFFLINE=1 .venv/bin/python -B -m pytest -q -rs tests/test_archive.py
+)
+```
+
+Require a pass for `test_archived_regressions`. Without Git or the commit it skips. It exports the pinned tree to a temporary directory and runs only the three synthetic historical test modules. The closure audit tested restoration in a main-only clone initially missing the commit.
+
+**Recreate only from the verified local branch.** Check the commit, tree and parent above, inspect `git diff --name-status 927c58b 27f0a2c8` and the contents privately. With `umask 077` in a fresh private directory under `work/`, use `git --no-replace-objects bundle create archive.bundle refs/heads/codex/nous-four-encoder-archive ^927c58ba8f2a4d8d35611dc192aa87e251439ec2`. Verify the single head, prerequisite and restore as above. Repacking can change bundle bytes. Record the new digest separately and retain all original checksums.
+
+**Frozen provenance.** Review saved results only. Held-out approval authorized one execution and is spent.
+
+- Original 2C used the parent above with the archive copies of `eval/pilot.py`, `eval/spans.py`, `eval/check_papers.py`, `eval/evidence_v2.py`, `eval/evidence_v2_report.py` and `eval/validate_evidence_v2.py` overlaid in a disposable tree. This reproduces the development code digest `2f3bc4d979fc443b0adb9302ab2ed310bfb93be56b906142053fd07b937ece6b`.
+- Supplement and held-out used the archived tree directly. Inspect `backend/dense.py`, `backend/encoder_files.json`, `experiments/evidence-embeddings-v1.json` and `uv.lock` there. The common code digest is `5a6b778d04f515a6d1a4c35ee6ff254f9ba5e8b89001bee064a05765a9d5dc84`. The archived held-out runner matches the approved Draft 2 plan.
+- Authorized custodians can check the original `work/evidence-v2/development`, `work/evidence-embeddings-v1` and `work/evidence-held-out-v2` with `shasum -a 256 -c SHA256SUMS` inside each directory. The first two manifests also require external source and protocol files in their original relative locations. Never regenerate the historical manifests to accommodate a new checkout.
 
 ### Replay query 3
 
@@ -206,38 +414,41 @@ Restart the [app](../README.md#start-the-app) with the model group active. From 
 .venv/bin/python -c 'import json; print(next(r["query"] for r in map(json.loads, open("work/local-test/hybrid/queries.jsonl")) if r["qid"] == "3"))'
 ```
 
-Judged document `14717500` scored `1/61 + 1/63 = 0.032266` from ranks 1 and 3. Document `2739854` scored `1/62 + 1/61 = 0.032522` from ranks 2 and 1. The judged hit dropped to second even though it was first lexically. Recall stayed at 1 and nDCG fell from 1 to 0.6309.
+In the [historical run](#historical-replay), judged document `14717500` scored `1/61 + 1/63 = 0.032266` from ranks 1 and 3. Document `2739854` scored `1/62 + 1/61 = 0.032522` from ranks 2 and 1. The judged hit dropped to second even though it was first lexically. Recall stayed at 1 and nDCG fell from 1 to 0.6309.
 
 ### Five-minute Lab walkthrough
 
-With the three collections and SciFact vectors ready, start the app and keep the query above handy.
+Use the [quickstart](../README.md#quickstart) with synthetic data in a test checkout. No research downloads, Docker or credentials are needed.
 
-1. **First minute.** Run the [synthetic example](../README.md#see-the-difference-between-ranking-and-packing). Save the trace and open page 2. Reduce the budget to 165 and point out the second passage's 288-byte trial. Filter to Alpha and compare ranks.
-2. **Second minute.** Restore 3,200 bytes. Choose **Approved papers**, select *Improving language models by retrieving from trillions of tokens* and search for `retrofit frozen language model`. Inspect revision `2112.04426v3`, page 4. The excerpt is local. Opening arXiv requires network access.
-3. **Minutes three and four.** Switch to **BEIR SciFact**. Replay [query 3](#replay-query-3) and open record `14717500`. Compare both sets of branch ranks and explain why recall stayed constant when nDCG fell.
-4. **Last minute.** Try a new question. If Qdrant is available, compare it with NumPy. On a 503, read the request ID and the last successful settings, explicitly select NumPy and rerun. A failed request never replaces the previous trace.
+1. **Lab.** Select Synthetic papers, lexical, k 5, flat expansion and 1,024 tokens. Search `training inference plain text passages`. Open page 2 and save the redacted trace.
+2. **Change one setting.** Set the budget to 83. Compare the five ranks with the previous run. Only the first match fits. The second trial costs 152 tokens.
+3. **Library.** Create a disposable collection, keep Structure and Lightweight, import [synthetic.pdf](../tests/fixtures/corpus/synthetic.pdf) and choose **Build index**. Inspect the structure and open the collection in Explore.
+4. **Explore.** Ask `retrieval timing`. Open a cited page and select **Inspect in Lab** to review the same run. Leave generation off. For a stale request check, save the alias and digest, rebuild this test collection with a different preset and submit the old `expected_bundle_id`. Expect 409. Refresh the catalog before retrying.
 
 ## Qdrant
 
-Use a verified `work/scifact-dense` and the offline model settings above. Docker Compose binds the [pinned image](../compose.yaml) to loopback port 6333. Its named volume survives a stop. **Stop the app before building or rebuilding.** Use one offline writer and a dedicated collection. Its name comes from the bundle and Qdrant configuration hashes.
+Exact NumPy requires no service. For this optional built-in example, use a verified `work/scifact-dense`, Docker with Compose and the offline model settings above. The first start may pull the image. Use the pinned server 1.18.2 and client 1.18.0. Docker Compose binds the [pinned image](../compose.yaml) to loopback port 6333. Its named volume survives a stop. **Stop the app before building or rebuilding a built-in projection.** Use one offline writer and a dedicated collection. Its name comes from the bundle and Qdrant configuration hashes.
 
 ```sh
-uv sync --locked --group test --group local-model --group qdrant
+uv sync --locked --group ingestion --group local-model --group test --group qdrant
 docker compose up -d qdrant
+# Wait until the local service is ready before continuing.
 .venv/bin/python -m backend.cli build-qdrant --bundle work/scifact-dense
 .venv/bin/python -m backend.cli search --bundle work/scifact-dense --mode dense \
   --dense-backend qdrant-exact --query "cell growth"
 ```
 
-The build command verifies a matching existing collection. On startup the app checks every point against the local vectors, IDs and payloads. Existing collections can pass this check without their old `work/qdrant` files. A CLI search that requests Qdrant performs its own check. After startup select **BEIR SciFact**, **Dense** or **Hybrid RRF**, then choose the backend.
+Wait for the service to accept connections before building. For a smaller example substitute `work/demo-dense` in both commands and select Synthetic papers. For a private build use the [guarded projection endpoint](#collection-api) while serving or `library project COLLECTION_ID` with the server stopped. Reserve `{"repair":true}` or `--repair` for a damaged projection owned by that collection.
+
+The built-in build command verifies a matching existing collection. On startup the app checks every point against the local vectors, IDs and payloads. Existing collections can pass this check without their old `work/qdrant` files. A CLI search that requests Qdrant performs its own check. After startup select **BEIR SciFact**, **Dense** or **Hybrid RRF**, then choose the backend.
 
 - **Incomplete or stale collection.** With the app stopped, rerun the build command with `--rebuild`. This deletes and recreates the projection owned by that bundle. A mismatched bundle ID blocks replacement. Restart after the build succeeds.
 - **Service absent at startup.** The catalog offers NumPy for dense search. Start Qdrant and restart the app to verify and enable the projection.
-- **Outage during use.** The catalog describes startup capabilities. A failed Qdrant request returns 503. Choose NumPy or retry after the same service recovers. Changes to points during serving are unsupported.
+- **Outage during use.** The catalog describes capabilities at the last registration. A failed Qdrant request returns 503. Choose NumPy or retry after the same service recovers. Changes to points during serving are unsupported.
 
 ### Neighbor fidelity and latency
 
-The opt-in test creates and removes an isolated collection. Run the [benchmark](../experiments/qdrant.json) on an otherwise idle service. For full browser coverage also prepare the [synthetic search index](../README.md#quickstart), [fixture vectors](#offline-minilm-check), [approved PDFs](#approved-pdfs), frontend assets and Chrome.
+The opt-in test creates and removes an isolated collection. Run the [benchmark](../experiments/qdrant.json) on an otherwise idle service. For the browser checks against real built-ins also prepare the [synthetic search index](../README.md#quickstart), [fixture vectors](#offline-minilm-check), [approved PDFs](#approved-pdfs), frontend assets and Chrome.
 
 ```sh
 NOUS_QDRANT_TEST=1 .venv/bin/python -m pytest -q tests/integration/test_qdrant.py
@@ -248,9 +459,24 @@ docker compose stop qdrant
 
 Check `summary.json` for `status: complete`, the verified `projection`, the workload, software versions and sample hashes. The benchmark measures `projection_verification_ms` separately from queries. It checks exact results against NumPy before timing approximate queries. Only the benchmark reads telemetry, outside the timed requests. Inspect `counter_deltas` for the actual search paths and compare `all`, `filtered` and `live` separately.
 
+#### SciFact v3 development run
+
+On December 16, 2026 the pinned MiniLM model and Qdrant 1.18.2 ran on one Apple silicon Mac. The same 100 training queries ran in three rotating passes after ten excluded warmups per variant. Each cell gives the median and nearest-rank p95 in milliseconds across 300 successful samples. Startup through first encoding took 2,975 ms, separate projection verification took 1,294 ms and TestClient startup including its own verification took 1,554 ms.
+
+| Backend | All 10,473 passages, lookup | 173 eligible passages, lookup | Unfiltered retrieval through hydration | Packing | Full unfiltered request |
+|---|---:|---:|---:|---:|---:|
+| NumPy exact | 3.153 / 3.375 | 0.152 / 0.232 | 7.050 / 7.862 | 0.079 / 0.091 | 8.609 / 9.535 |
+| Qdrant exact | 1.752 / 2.005 | 1.678 / 2.485 | 6.205 / 7.271 | 0.066 / 0.075 | 7.766 / 8.850 |
+| Qdrant ef 16 | 1.285 / 1.588 | 1.665 / 2.346 | — | — | — |
+| Qdrant ef 64 | 1.335 / 1.508 | 1.635 / 2.263 | 5.594 / 6.550 | 0.066 / 0.076 | 7.118 / 8.151 |
+
+Lookup reuses query vectors and includes loopback REST and hit checks for Qdrant. Live retrieval includes encoding, ranking and hydration. The full TestClient request includes retrieval, packing and response serialization. Validation and counter reads run outside the timers. Failed attempts are excluded from latency and mark the run failed. A 503 counts as a service failure because the API hides its underlying cause.
+
+Exact top tens matched NumPy within `1e-5` for both selections. There were no cutoff ties, underfills, failures or changes across passes. The 600 unfiltered HNSW lookups reached 93.8% overlap at ef 16 and 98.9% at ef 64 on this graph. The first 80 distinct documents selected 173 vectors (259.5 KiB), below the width-adjusted 384 KiB threshold. All 600 filtered approximate requests used `filtered_small_cardinality` and reached 100% overlap. That result measures a scan. Graph rebuilds can change overlap, and neighbor overlap does not measure relevance.
+
 #### Same-graph comparison
 
-On December 14, 2026 the old and new paths ran against the same Qdrant 1.18.2 collection on one Apple silicon Mac. Each variant used ten excluded warmups and three rotating passes over 100 train queries. Times below are full, unfiltered FastAPI TestClient requests in milliseconds. These include encoding, retrieval, fetch, packing and serialization. Model startup and projection verification are separate. Timing varies with host load and cache state.
+This comparison used the pre-v3 SciFact index. On December 14, 2026 the old and new paths ran against the same Qdrant 1.18.2 collection on one Apple silicon Mac. Each variant used ten excluded warmups and three rotating passes over 100 train queries. Times below are full, unfiltered FastAPI TestClient requests in milliseconds. These include encoding, retrieval, fetch, packing and serialization. Model startup and projection verification are separate. Timing varies with host load and cache state.
 
 | Backend | Per-request checks p50 / p95 | Startup verification p50 / p95 |
 |---|---:|---:|
@@ -279,4 +505,4 @@ Qdrant 1.18.2 used HNSW m 16, construction ef 100, a 64 KiB indexing threshold a
 
 ## Historical parser and provider pilots
 
-The [archived pilot notes](https://github.com/DineshM4/Project-Nous/blob/7423d74a47c93dc9ce77b961e6a080a3a278e4a6/docs/reproduction.md#historical-parser-and-provider-pilots) document the earlier experiments. Current PDF builds use PyMuPDF. Retrieval runs locally without a generation provider.
+The [archived pilot notes](https://github.com/DineshM4/Project-Nous/blob/7423d74a47c93dc9ce77b961e6a080a3a278e4a6/docs/reproduction.md#historical-parser-and-provider-pilots) document the earlier experiments. The synthetic and approved PDF builders use PyMuPDF. Private PDFs use Docling. Retrieval runs locally without a generation provider.

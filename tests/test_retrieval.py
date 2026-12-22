@@ -301,11 +301,11 @@ def test_invalid_dense_snapshot_never_reused(vector_index, fault):
 
 
 def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch):
-    from fastapi.testclient import TestClient
+    from tests.synthetic import local_client
     from backend import dense
 
     base, output, calls = vector_index
-    with TestClient(create_app({"vector": output, "text": base})) as client:
+    with local_client(create_app({"vector": output, "text": base})) as client:
         catalog = {b["bundle_alias"]: b["modes"] for b in client.get("/search/catalog").json()}
         assert catalog == {"vector": ["lexical", "dense", "hybrid"], "text": ["lexical"]}
         monkeypatch.setattr(dense, "read_matrix", lambda *_: pytest.fail("reopened matrix"))
@@ -333,7 +333,7 @@ def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch
 
 def test_encoder_failure_keeps_lexical_available_and_logs_only_request_metadata(vector_index, monkeypatch, caplog):
     import logging
-    from fastapi.testclient import TestClient
+    from tests.synthetic import local_client
     from backend import dense, search
 
     _, output, _ = vector_index
@@ -343,7 +343,7 @@ def test_encoder_failure_keeps_lexical_available_and_logs_only_request_metadata(
 
     monkeypatch.setattr(dense, "encode", fail)
     caplog.set_level(logging.INFO, logger=search.__name__)
-    with TestClient(create_app({"vector": output})) as client:
+    with local_client(create_app({"vector": output})) as client:
         body = {"query": "pebble private question", "bundle_alias": "vector"}
         error = client.post("/search", json={**body, "mode": "hybrid"})
         assert error.status_code == 503 and "private model path" not in error.text
@@ -352,24 +352,6 @@ def test_encoder_failure_keeps_lexical_available_and_logs_only_request_metadata(
         for response in (error, result):
             assert response.headers["X-Request-ID"] in caplog.text
         assert "elapsed_ms=" in caplog.text and body["query"] not in caplog.text
-
-
-def test_missing_model_stops_benchmark_before_query_loop(vector_index, tmp_path, monkeypatch):
-    import json
-    from backend import dense
-    from eval import ir
-
-    _, output, calls = vector_index
-    monkeypatch.setattr(dense, "available", lambda *a: False)
-    config = json.loads((ir.ROOT / "experiments/scifact-hybrid.json").read_bytes())
-    config["bundle"] = str(output)
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(config))
-    run = tmp_path / "benchmark"
-    with pytest.raises(ValueError, match="local-model"):
-        ir.run(path, run, compare=True)
-    assert json.loads((run / "manifest.json").read_bytes())["status"] == "failed"
-    assert not calls
 
 
 def test_rrf_equal_fractions_break_ties_by_passage_id():

@@ -614,7 +614,8 @@ def search_router(bundles=None, library_root=None):
                     component_depth=config.component_depth, rrf_constant=config.rrf_constant,
                     dense_backend=config.dense_backend, rerank=config.rerank)
         except reranker.PairTooLong:
-            return error(request, "pair_too_long", 422, "Query and passage exceed 512 tokens. Shorten the query or disable reranking.")
+            return error(request, "pair_too_long", 422, f"Query and passage exceed {reranker.SPEC['max_wordpieces']} tokens. "
+                         "Shorten the query or disable reranking.")
         except reranker.Unavailable:
             return error(request, "reranker_unavailable", 503,
                          "Check the local MiniLM cross-encoder or turn off reranking.")
@@ -652,7 +653,7 @@ def search_router(bundles=None, library_root=None):
 async def identify(request: Request, call_next):
     request.state.request_id = uuid4().hex
     start = perf_counter()
-    if request.url.hostname not in ("localhost", "127.0.0.1", "::1", "testserver") or (
+    if request.url.hostname not in ("localhost", "127.0.0.1", "::1") or (
             request.method not in ("GET", "HEAD") and request.headers.get("origin") not in (
                 None, str(request.base_url).rstrip("/"))):
         response = error(request, "forbidden", 403, "Use the local application origin.")

@@ -1,3 +1,4 @@
+import { verifyExport } from './export'
 import { expect, test } from '@playwright/test'
 
 const origin = 'http://127.0.0.1:8175'
@@ -5,7 +6,7 @@ const origin = 'http://127.0.0.1:8175'
 // Only the disposable private server uses this port. A failed assertion may
 // leave the synchronous build running, so wait for its writer lock to clear.
 test.afterEach(async ({ request }, info) => {
-  if (process.env.NOUS_PRIVATE_TEST !== '1' || !info.tags.includes('@optional')) return
+  if (process.env.NOUS_PRIVATE_TEST !== '1' || !info.tags.includes('@private')) return
   await expect.poll(async () => {
     const response = await request.get(origin + '/collections')
     if (response.status() === 409) return false
@@ -20,7 +21,7 @@ test.afterEach(async ({ request }, info) => {
   }, { timeout: 100_000 }).toBe(true)
 })
 
-for (const model of ['minilm', 'bge-base']) test('private import, citations and rebuild with ' + model, { tag: '@optional' }, async ({ page }) => {
+for (const model of ['minilm', 'bge-base']) test('private import, citations and rebuild with ' + model, { tag: '@private' }, async ({ page }) => {
   test.skip(process.env.NOUS_PRIVATE_TEST !== '1', 'Needs the local offline Docling and encoder assets')
   test.setTimeout(150_000)
   page.setDefaultTimeout(10000)
@@ -69,11 +70,13 @@ for (const model of ['minilm', 'bge-base']) test('private import, citations and 
   const pdf = await popup
   await expect(pdf).toHaveURL(/\/source#page=\d+$/)
   const url = pdf.url()
+  expect(url).toContain('/collections/' + run.config.bundle_alias.slice(2) + '/documents/' + run.results[0].document_id + '/source')
   expect((await page.request.get(url)).headers()['content-type']).toBe('application/pdf')
   await pdf.close()
   await button('Inspect in Lab →').click()
   await expect(page.locator('.hit').first()).toContainText(run.results[0].text)
   await expect(page.locator('.run-details')).toContainText(run.request_id)
+  await verifyExport(page, run)
   // A plausible but shifted private citation must never replace the verified run.
   await page.route('**/search', async route => {
     const data = await (await route.fetch()).json()
@@ -85,6 +88,14 @@ for (const model of ['minilm', 'bge-base']) test('private import, citations and 
   await page.getByRole('searchbox').press('Enter')
   await expect(page.getByRole('alert')).toContainText('did not match')
   await expect(page.locator('.run-details')).toContainText(run.request_id)
+  // A stale response clears the private result and refreshes the catalog.
+  await page.route('**/search', route => route.fulfill({
+    status: 409, json: { error: { code: 'stale_bundle', request_id: 'stale' } },
+  }), { times: 1 })
+  const refreshed = page.waitForResponse('**/search/catalog')
+  await page.getByRole('searchbox').press('Enter')
+  await refreshed
+  await expect(page.locator('.hit')).toHaveCount(0)
   await button('Library').click()
   if (model === 'bge-base') await page.locator('form[name=build] select[name=chunk_profile]').selectOption(model)
   else await page.locator('form[name=build] select[name=preset]').selectOption('sliding')

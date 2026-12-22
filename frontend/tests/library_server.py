@@ -1,6 +1,7 @@
-"""Disposable browser services, isolated from work/library and provider keys."""
+"""Use real built-ins for search tests and an empty catalog for private import tests."""
 
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,18 +13,7 @@ from backend.app import create_app
 if __name__ == "__main__":
     os.environ.pop("GEMINI_API_KEY", None)
     os.environ.pop("GOOGLE_API_KEY", None)
+    empty = "--empty" in sys.argv
     with TemporaryDirectory(prefix="nous-browser-") as tmp:
-        root = Path(tmp)
-        if os.environ.get("NOUS_LEAN") == "1":
-            from backend import context
-            from tests.synthetic import build_fixture, toy_budget
-
-            # Only this disposable server substitutes the model-free evidence counter.
-            budget = toy_budget()
-            context.counter = lambda: budget
-            app = create_app({"fixture": build_fixture(root)}, library_root=root / "library")
-            port = 8174
-        else:
-            app = create_app({}, library_root=root)
-            port = 8175
-        uvicorn.run(app, host="127.0.0.1", port=port, access_log=False)
+        app = create_app({} if empty else None, library_root=Path(tmp))
+        uvicorn.run(app, host="127.0.0.1", port=8175 if empty else 8174, access_log=False)

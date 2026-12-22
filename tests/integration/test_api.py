@@ -2,7 +2,7 @@ import json
 from hashlib import sha256
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.synthetic import local_client
 
 from backend import search
 from backend.app import create_app
@@ -13,7 +13,7 @@ def test_source_links_serve_only_pinned_fixture_pdfs(tmp_path, monkeypatch):
     from backend import app
 
     manifest = ingest_papers.pdf_manifest(ingest_papers.FIXTURE)
-    with TestClient(create_app({})) as client:
+    with local_client(create_app({})) as client:
         for paper in manifest.papers:
             response = client.get("/" + paper.pdf.path)
             assert response.status_code == 200 and response.headers["content-type"] == "application/pdf"
@@ -34,7 +34,7 @@ def test_search_same_ranking_two_budgets(toy_counter, lexical_bundle, monkeypatc
     body = {"bundle_alias": "demo", "query": "  retrieval inference  ", "k": 5}
     with open_index(lexical_bundle) as index:
         expected = rank(index, body["query"], top_k=5)
-    with TestClient(create_app({"demo": lexical_bundle})) as client:
+    with local_client(create_app({"demo": lexical_bundle})) as client:
         monkeypatch.setattr(search, "open_index", lambda *_: pytest.fail("reverified on request"))
         health = client.get("/search/healthz?bundle_alias=demo")
         assert health.json()["bundles"] == {"demo": expected["bundle_id"]}
@@ -70,7 +70,7 @@ def test_search_same_ranking_two_budgets(toy_counter, lexical_bundle, monkeypatc
 def test_search_worker_connections_filters_and_empty_results(lexical_bundle):
     from concurrent.futures import ThreadPoolExecutor
 
-    with TestClient(create_app({"demo": lexical_bundle})) as client:
+    with local_client(create_app({"demo": lexical_bundle})) as client:
         body = {"bundle_alias": "demo", "query": "inference", "document_ids": ["synthetic-alpha-v1"]}
         with ThreadPoolExecutor(max_workers=4) as pool:
             responses = list(pool.map(lambda _: client.post("/search", json=body), range(8)))
@@ -93,7 +93,7 @@ def test_search_corrupt_or_changed_snapshot_fails_closed(lexical_bundle, tmp_pat
     damaged = tmp_path / "corrupt"
     shutil.copytree(lexical_bundle, damaged)
     (damaged / "index.sqlite").write_bytes(b"corrupt")
-    with TestClient(create_app({"ok": lexical_bundle, "bad": damaged})) as client:
+    with local_client(create_app({"ok": lexical_bundle, "bad": damaged})) as client:
         assert client.get("/search/healthz").status_code == 200
         assert client.get("/search/healthz?bundle_alias=bad").status_code == 503
         (lexical_bundle / "bundle.json").write_text("{}")
@@ -106,7 +106,7 @@ def test_search_corrupt_or_changed_snapshot_fails_closed(lexical_bundle, tmp_pat
 
 def test_lab_uses_verified_bundles_only(lexical_bundle, tmp_path):
     api = create_app({"fixture": lexical_bundle, "missing": tmp_path / "missing"})
-    with TestClient(api) as client:
+    with local_client(api) as client:
         assert client.get("/search/healthz?bundle_alias=missing").status_code == 503
         health = client.get("/search/healthz").json()
         catalog = client.get("/search/catalog").json()
@@ -138,7 +138,7 @@ def test_default_alias_rejects_a_valid_bundle_with_wrong_corpus_or_mode(lexical_
         "scifact": ("beir-scifact", tmp_path / "missing", lexical_bundle),
         "wrong": ("nous-fixture", lexical_bundle, None),
     })
-    with TestClient(create_app()) as client:
+    with local_client(create_app()) as client:
         assert [b["bundle_alias"] for b in client.get("/search/catalog").json()] == ["fixture"]
         for alias in ("scifact", "wrong"):
             assert client.get("/search/healthz", params={"bundle_alias": alias}).status_code == 503
@@ -153,7 +153,7 @@ def test_default_fixture_rejects_changed_attribution(lexical_bundle, tmp_path, m
     manifest.write_text(json.dumps(data))
     monkeypatch.setattr(ingest_papers, "ROOT", tmp_path)
     monkeypatch.setattr(search, "DEFAULT_BUNDLES", {"fixture": ("nous-fixture", tmp_path / "missing", lexical_bundle)})
-    with TestClient(create_app()) as client:
+    with local_client(create_app()) as client:
         assert client.get("/search/healthz").status_code == 503
         assert client.get("/search/catalog").json() == []
 
@@ -175,7 +175,7 @@ def test_collection_uses_one_verified_snapshot_per_startup(lexical_bundle, tmp_p
     meta = indexing.add_dense(lexical_bundle, vectors)
     monkeypatch.setattr(search, "DEFAULT_BUNDLES", {"fixture": (ingest_papers.FIXTURE, vectors, lexical_bundle)})
     api = create_app()
-    with TestClient(api) as client:
+    with local_client(api) as client:
         item, = client.get("/search/catalog").json()
         assert item["bundle_alias"] == "fixture" and item["bundle_id"] == meta["bundle_id"]
         for mode in ("lexical", "dense", "hybrid"):
@@ -183,7 +183,7 @@ def test_collection_uses_one_verified_snapshot_per_startup(lexical_bundle, tmp_p
             assert run["bundle_id"] == item["bundle_id"] and run["config"]["mode"] == mode
         (vectors / "documents.npy").write_bytes(b"broken")
         assert client.post("/search", json={"bundle_alias": "fixture", "query": "time"}).status_code == 503
-    with TestClient(api) as client:
+    with local_client(api) as client:
         fallback, = client.get("/search/catalog").json()
         assert fallback["bundle_alias"] == "fixture" and fallback["modes"] == ["lexical"]
         assert fallback["bundle_id"] == json.loads((lexical_bundle / "bundle.json").read_bytes())["bundle_id"]

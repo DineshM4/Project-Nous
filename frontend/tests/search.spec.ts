@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises'
+import { verifyExport } from './export'
 import { expect, test, type Page } from '@playwright/test'
 import type { Run } from '../src/searchApi'
-import walkthrough from '../../experiments/fixture-context.json' with { type: 'json' }
+import walkthrough from '../../tests/fixtures/search/walkthrough.json' with { type: 'json' }
 
 async function submit(page: Page, query: string): Promise<Run> {
   await page.getByRole('searchbox').fill(query)
@@ -12,51 +12,6 @@ async function submit(page: Page, query: string): Promise<Run> {
   const run = await response.json()
   await expect(page.locator('.results > .run-query')).toHaveText('“' + query + '”')
   return run
-}
-
-async function verifyExport(page: Page, run: Run) {
-  const details = page.locator('.results > details.run-details')
-  await details.locator(':scope > summary').click()
-  const saved = page.waitForEvent('download')
-  await details.getByRole('button', { name: 'Save run JSON' }).click()
-  const file = await saved
-  expect(file.suggestedFilename()).toBe('nous-' + run.request_id + '.json')
-  const safe = JSON.parse(await readFile(await file.path(), 'utf8'))
-  expect(safe).toMatchObject({ request_id: run.request_id, ranked: run.results.length })
-  expect(safe.settings).not.toHaveProperty('query')
-  expect(safe.settings).not.toHaveProperty('document_ids')
-  expect(safe).not.toHaveProperty('context')
-  expect(safe).not.toHaveProperty('results')
-  await details.getByText('Include private text…').click()
-  const full = page.waitForEvent('download')
-  await details.getByRole('button', { name: 'Save full text JSON' }).click()
-  expect(JSON.parse(await readFile(await (await full).path(), 'utf8'))).toEqual(run)
-  const catalog = await (await page.request.get('/search/catalog')).json()
-  expect(catalog).toContainEqual(expect.objectContaining({
-    bundle_alias: run.config.bundle_alias, bundle_id: run.bundle_id, dataset_id: run.dataset_id,
-  }))
-  await expect(details).toContainText('Request ' + run.request_id)
-  await expect(details).toContainText('Dataset ' + run.dataset_id + ' · ' + run.config.bundle_alias)
-  await expect(details).toContainText('Bundle ' + run.bundle_id)
-  for (const [i, hit] of run.results.entries()) {
-    const row = page.locator('.hit').nth(i)
-    await expect(row).toContainText(hit.document_id + ' · Passage ' + hit.passage_id)
-    await expect(row).toContainText('Content SHA-256 ' + hit.content_sha256)
-    const loc = hit.locator
-    if (loc.kind === 'pdf_page') await expect(row).toContainText('Revision ' + loc.revision + ' · Page ' + loc.value)
-    else if (loc.kind === 'pdf_slices') await expect(row).toContainText('Revision ' + loc.revision)
-    else if (loc.release) await expect(row).toContainText('Record ' + loc.record_id + ' · Release ' + loc.release)
-  }
-  if (run.encoder) await expect(details).toContainText(run.encoder.model + ' · ' + run.encoder.revision)
-  if (run.qdrant) await expect(details).toContainText('Collection ' + run.qdrant.collection)
-  await expect(details).toContainText(
-    'Retrieval ' + run.retrieval_ms.toFixed(2) + ' ms · Packing ' + run.packing_ms.toFixed(2) + ' ms',
-  )
-  for (const [stage, ms] of Object.entries(run.timings_ms)) {
-    await expect(details).toContainText(stage + ' ' + ms.toFixed(2) + ' ms')
-  }
-  expect(Object.values(run.timings_ms).reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(run.retrieval_ms)
-  await details.locator(':scope > summary').click()
 }
 
 test.beforeEach(async ({ page }) => {
@@ -87,11 +42,9 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
 
   await verifyExport(page, first)
   expect(first.config).toMatchObject(walkthrough)
-  // The lean server uses the same synthetic counter as the backend unit tests.
-  const lean = process.env.NOUS_LEAN === '1'
-  expect(first.context.used_tokens).toBe(lean ? 136 : 372)
+  expect(first.context.used_tokens).toBe(372)
   const cap = first.context.decisions[0].attempts[0].trial_tokens!
-  expect(cap).toBe(lean ? 36 : 83)
+  expect(cap).toBe(83)
   await page.getByLabel('Token budget').fill(String(cap))
   await expect(page.locator('.results .previous')).toHaveCount(0)
   const next = await submit(page, query)
@@ -100,7 +53,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(page.locator('.previous')).toContainText('Same build only')
   await page.locator('.previous > summary').click()
   await expect(hits.nth(2)).toContainText('Packing · core · over budget')
-  if (!lean) await expect(hits.nth(2)).toContainText('155 tokens if added')
+  await expect(hits.nth(2)).toContainText('155 tokens if added')
   await expect(page.locator('.results > .run-details')).toContainText('Final #3 · Omitted')
   await expect(page.locator('.dropped')).toHaveCount(0)
   await verifyExport(page, next)
@@ -299,7 +252,7 @@ test('attribute a candidate outside the fused cutoff without a packing decision'
   await expect(page.locator('.dropped')).toContainText(alpha.text)
 })
 
-test('local reranking exports the full pool and rejects inconsistent rank changes', { tag: '@optional' }, async ({ page }) => {
+test('local reranking exports the full pool and rejects inconsistent rank changes', async ({ page }) => {
   test.skip(process.env.NOUS_RERANK_TEST !== '1', 'requires the pinned MiniLM cross-encoder')
   await page.getByRole('combobox', { name: 'Collection', exact: true }).selectOption('fixture')
   await page.getByLabel('Top k').fill('3')
@@ -321,7 +274,7 @@ test('local reranking exports the full pool and rejects inconsistent rank change
   await expect(page.getByRole('alert')).toContainText('did not match')
 })
 
-test('select live Qdrant exact, default search and NumPy', { tag: '@optional' }, async ({ page }) => {
+test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
   test.skip(process.env.NOUS_QDRANT_TEST !== '1', 'requires the verified local service')
   test.setTimeout(90000)
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('scifact')
@@ -340,7 +293,7 @@ test('select live Qdrant exact, default search and NumPy', { tag: '@optional' },
   }
 })
 
-test('run the offline MiniLM modes against the local fixture when installed', { tag: '@optional' }, async ({ page }) => {
+test('run the offline MiniLM modes against the local fixture when installed', async ({ page }) => {
   const catalog = await (await page.request.get('/search/catalog')).json()
   const dense = catalog.find((b: { bundle_alias: string }) => b.bundle_alias === 'fixture')
   test.skip(!dense?.modes.includes('hybrid'), 'Requires the optional MiniLM fixture and model profile')
@@ -399,7 +352,7 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('explore approved excerpts and SciFact records separately', { tag: '@optional' }, async ({ page }) => {
+test('explore approved excerpts and SciFact records separately', async ({ page }) => {
   const collection = page.getByRole('combobox', { name: 'Collection', exact: true })
   const entries = await (await page.request.get('/search/catalog')).json()
   const aliases = entries.map((b: { bundle_alias: string }) => b.bundle_alias)
@@ -432,7 +385,7 @@ test('explore approved excerpts and SciFact records separately', { tag: '@option
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('MMR reorders packing without changing matches', { tag: '@optional' }, async ({ page }) => {
+test('MMR reorders packing without changing matches', async ({ page }) => {
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('fixture')
   test.skip(!await page.getByLabel('MMR weight').count(), 'requires fixture vectors')
   await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('hybrid')
@@ -446,7 +399,7 @@ test('MMR reorders packing without changing matches', { tag: '@optional' }, asyn
   await verifyExport(page, diverse)
 })
 
-test('an approved neighbor fits at the exact cap and disappears one token below', { tag: '@optional' }, async ({ page }) => {
+test('an approved neighbor fits at the exact cap and disappears one token below', async ({ page }) => {
   const entries = await (await page.request.get('/search/catalog')).json()
   test.skip(!entries.some((b: { bundle_alias: string; passage_count: number }) =>
     b.bundle_alias === 'papers' && b.passage_count > 57), 'requires the split approved-paper index')
@@ -470,26 +423,6 @@ test('an approved neighbor fits at the exact cap and disappears one token below'
   expect(tight.context.decisions[0].attempts).toContainEqual(expect.objectContaining({
     proposal: 'previous', reason: 'over_budget', trial_tokens: 302,
   }))
-})
-
-test('open a private synthetic source and clear stale results after a rebuild', { tag: '@optional' }, async ({ page }) => {
-  const key = process.env.NOUS_PRIVATE_FIXTURE
-  test.skip(!key, 'Requires the synthetic PDF built as a private collection')
-  const select = page.getByRole('combobox', { name: 'Collection' })
-  await select.selectOption('u_' + key)
-  const run = await submit(page, 'retrieval timing')
-  await verifyExport(page, run)
-  const source = await page.getByRole('link', { name: /Open private PDF/ }).first().getAttribute('href')
-  expect(source).toContain('/collections/' + key + '/documents/' + run.results[0].document_id + '/source')
-  const pdf = await page.request.get(source!)
-  expect(pdf.headers()['content-type']).toBe('application/pdf')
-  await page.route('**/search', route => route.fulfill({
-    status: 409, json: { error: { code: 'stale_bundle', request_id: 'stale' } },
-  }))
-  const refreshed = page.waitForResponse('**/search/catalog')
-  await page.getByRole('searchbox').press('Enter')
-  await refreshed
-  await expect(page.locator('.hit')).toHaveCount(0)
 })
 
 test('refresh the visible catalog and discard only the affected build', async ({ page }) => {

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from tests.synthetic import local_client
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from backend import cli, collections, dense, indexing, qdrant_index, search, token_windows
@@ -68,7 +68,7 @@ def test_activate_restart_rechunk_remove(private, monkeypatch):
     root, key, doc = private
     path = "/collections/" + key
     source = path + "/documents/" + doc
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         with pytest.raises(ValueError, match="busy"), catalog(root):
             pass
         assert api.get("/search/catalog").json() == []
@@ -80,7 +80,7 @@ def test_activate_restart_rechunk_remove(private, monkeypatch):
         assert api.post(path + "/build", headers={"Origin": "https://other.invalid"}, json={}).status_code == 403
 
     monkeypatch.setattr(docling_parser, "inspect_document", lambda *a: pytest.fail("expected stored elements"))
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         assert api.get("/search/catalog").json()[0]["bundle_id"] == first["bundle_id"]
         ids = []
         for model in dense.PROFILES:
@@ -120,12 +120,12 @@ def test_cli_and_changed_original(private):
     path = root / "builds" / key / build["bundle_id"]
     with pytest.raises(ValueError, match="active"):
         cli.run(cli.parse_args(["search", "--bundle", str(path), "--query", "timing"]))
-    with TestClient(create_app({"fixture": path}, library_root=root)) as api:
+    with local_client(create_app({"fixture": path}, library_root=root)) as api:
         assert len(api.get("/search/catalog").json()) == 1
         next(root.rglob("*.pdf")).write_bytes(b"changed")
         assert api.post("/search", json=query(key)).status_code == 503
         assert api.get("/search/catalog").json() == []
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         assert api.post("/search", json=query(key)).status_code == 409
 
 
@@ -152,7 +152,7 @@ def test_failed_interrupted_and_corrupt_build_retry(private, monkeypatch):
         meta = collections.build(lib, key)
         path = collections.active_path(lib, key)
         (path / "index.sqlite").write_bytes(b"corrupt")
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         assert api.get("/search/catalog").json() == []
         assert api.post("/collections/" + key + "/build", json={}).json()["bundle_id"] == meta["bundle_id"]
 
@@ -168,7 +168,7 @@ def test_cannot_retire_in_use_snapshot(private, monkeypatch):
         return real_search(*args, **kwargs)
 
     monkeypatch.setattr(search, "search_with_context", hold)
-    with TestClient(create_app({}, library_root=root)) as api, ThreadPoolExecutor(1) as pool:
+    with local_client(create_app({}, library_root=root)) as api, ThreadPoolExecutor(1) as pool:
         path = "/collections/" + key
         assert api.post(path + "/build", json={}).status_code == 200
         response = pool.submit(api.post, "/search", json=query(key))
@@ -302,7 +302,7 @@ def test_failed_rebuild_persists_requested_settings_across_restart(private, monk
     def fail(*args, **kwargs):
         raise ValueError("private failure detail")
 
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         old = api.post(endpoint, json={}).json()["bundle_id"]
         with monkeypatch.context() as patch:
             if failure == "original":
@@ -327,7 +327,7 @@ def test_failed_rebuild_persists_requested_settings_across_restart(private, monk
                 collections.build(lib, key, **invalid)
             assert lib.collection(key) == state
 
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         ready = api.post(endpoint, json={}).json()
         assert ready["bundle_id"] != old
         assert api.get("/search/catalog").json()[0]["encoder"] == "bge-base"
@@ -383,7 +383,7 @@ def test_rebuild_suspends_only_its_alias_and_rejects_competing_writes(private, l
         assert finish.wait(10)
         return "pinned"
 
-    with TestClient(create_app({"fixture": lexical_bundle}, library_root=root)) as api, ThreadPoolExecutor(1) as pool:
+    with local_client(create_app({"fixture": lexical_bundle}, library_root=root)) as api, ThreadPoolExecutor(1) as pool:
         old = api.post(endpoint, json={}).json()["bundle_id"]
         monkeypatch.setattr(docling_parser, "parser_identity", hold)
         pending = pool.submit(api.post, endpoint, json={"preset": "sliding"})
@@ -425,7 +425,7 @@ def test_private_filtered_hybrid_cli_and_api_preserve_ordered_sources(private, m
         dict(element_id=e.element_id, start=0, end=len(e.text),
              locations=[loc.model_dump(mode="json") for loc in e.locations]) for e in selected.elements
     ])
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         body = query(key, mode="hybrid", document_ids=[doc], k=1, component_depth=2,
                      rrf_constant=3, expected_bundle_id=meta["bundle_id"])
         response = api.post("/search", json=body)
@@ -440,7 +440,7 @@ def test_private_parent_reconstructs_verified_ranges(private, toy_counter):
     root, key, doc = private
     with catalog(root) as lib:
         collections.build(lib, key, model="lexical")
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         body = {**query(key, k=1, expansion="parent"), "query": "timing"}
         result = api.post("/search", json=body).json()
         item, = result["context"]["evidence"]
@@ -455,7 +455,7 @@ def test_browser_intake_and_inspection(private, lexical_bundle):
     root, key, doc = private
     pdf = Path("tests/fixtures/corpus/synthetic.pdf").read_bytes()
     headers = {"Content-Type": "application/pdf", "X-Filename": "My%20paper.pdf"}
-    with TestClient(create_app({"fixture": lexical_bundle}, library_root=root)) as api:
+    with local_client(create_app({"fixture": lexical_bundle}, library_root=root)) as api:
         cards = api.get("/collections").json()
         assert [card["read_only"] for card in cards] == [False, True]
         assert api.get("/collections/fixture").json()["member_count"] == 3
@@ -465,7 +465,8 @@ def test_browser_intake_and_inspection(private, lexical_bundle):
             assert api.post(path + "/build", json={}).status_code == 404
             assert api.post(path + "/documents", content=pdf, headers=headers).status_code == 404
         assert api.post("/collections", json={"name": " "}).status_code == 422
-        assert api.post("/collections", json={"name": "A"}, headers={"host": "bad.example"}).status_code == 403
+        for host in ("bad.example", "testserver"):
+            assert api.post("/collections", json={"name": "A"}, headers={"host": host}).status_code == 403
         card = api.post("/collections", json=dict(name=" B ", model="lexical")).json()
         assert card["name"] == "B" and card["status"] == "empty"
         path = "/collections/" + card["id"]
@@ -499,7 +500,7 @@ def test_browser_intake_and_inspection(private, lexical_bundle):
 def test_empty_library_stream_limits_and_arxiv(tmp_path, monkeypatch):
     from ingestion import ingest_papers
 
-    with TestClient(create_app({}, library_root=tmp_path)) as api:
+    with local_client(create_app({}, library_root=tmp_path)) as api:
         assert api.get("/collections").json() == []
         assert api.get("/search/healthz").status_code == 503
         key = api.post("/collections", json={"name": "New"}).json()["id"]
@@ -616,7 +617,7 @@ def test_retired_collection_is_readable_and_never_reactivated_or_cleaned(private
     listed, = cli.run(cli.parse_args(["library", "--root", str(root), "list"]))
     assert listed["status"] == "retired" and "new collection" in listed["last_error"]
     for _ in range(2):
-        with TestClient(create_app({}, library_root=root)) as api:
+        with local_client(create_app({}, library_root=root)) as api:
             item = api.get(base).json()
             assert item["status"] == "retired" and item["model"] == retired and not item["modes"]
             assert item["read_only"] and api.get("/collections").json()[0]["read_only"]
@@ -669,7 +670,7 @@ def test_shared_and_native_profile_identity_and_rebuild(private):
         assert shared["source"]["fingerprint"] != native["source"]["fingerprint"]
         assert shared["bundle_id"] != native["bundle_id"]
         assert shared["dense"]["encoder"] == native["dense"]["encoder"] == dense.BGE_BASE
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         url = "/collections/" + key + "/build"
         assert api.post(url, json={}).json()["bundle_id"] == native["bundle_id"]
         assert api.post(url, json=dict(model="minilm", chunk_profile="bge-base")).status_code == 422
@@ -700,7 +701,7 @@ def test_retired_bundle_is_rejected_without_lexical_fallback(private, key):
     (path / "bundle.json").write_text(json.dumps(meta))
     with pytest.raises(dense.RetiredEncoder), indexing.open_index(path):
         pass
-    with TestClient(create_app({"legacy": path})) as api:
+    with local_client(create_app({"legacy": path})) as api:
         assert api.get("/search/catalog").json() == []
         response = api.post("/search", json=dict(bundle_alias="legacy", mode="hybrid", query="retrieval"))
         assert response.status_code == 409
@@ -741,7 +742,7 @@ def test_build_diagnosis_and_retry(private, monkeypatch, failure, code):
     def fail(*args):
         raise failure
 
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         assert api.get(path).json()["status"] == "dirty"
         assert api.post(path + "/projection", json={}).status_code == 422
         with monkeypatch.context() as patch:
@@ -795,7 +796,7 @@ def test_search_rechecks_snapshot_before_and_after_generation(private, monkeypat
         return search.answers.Answer(status="missing_key")
 
     body = query(key, generate=True)
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         with monkeypatch.context() as patch:
             patch.setattr(search, "search_with_context", change)
             patch.setattr(search.answers, "generate", lambda *a: pytest.fail("stale evidence sent"))
@@ -812,7 +813,7 @@ def test_evidence_failure_is_not_an_invalid_query(private, monkeypatch):
     def damaged(*args, **kwargs):
         raise ValueError("ranked text differs from verified source")
 
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         api.post("/collections/" + key + "/build", json={}).raise_for_status()
         monkeypatch.setattr(search, "search_with_context", damaged)
         response = api.post("/search", json=query(key))
@@ -822,7 +823,7 @@ def test_evidence_failure_is_not_an_invalid_query(private, monkeypatch):
 def test_projection_outage_retry_and_restart(private, monkeypatch):
     root, key, _ = private
     path = "/collections/" + key
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         response = api.post(path + "/build", json={"model": "minilm", "project": True})
         assert response.status_code == 503 and response.json()["error"]["code"] == "projection_unavailable"
         first = api.get(path).json()
@@ -838,7 +839,7 @@ def test_projection_outage_retry_and_restart(private, monkeypatch):
             patch.setattr(qdrant_index, "verify", verified)
             retried = api.post(path + "/projection", json={}).json()
             assert "qdrant" in retried["dense_backends"] and retried["bundle_id"] == first["active_digest"]
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         assert api.get(path).json()["dense_backends"] == ["numpy"]
         assert api.post("/search", json=query(key, mode="dense")).json()["bundle_id"] == first["active_digest"]
 
@@ -850,7 +851,7 @@ def test_rejected_writes_keep_unchanged_alias(private, monkeypatch):
     def denied(*args):
         raise PermissionError("SECRET")
 
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         original = api.post(path + "/build", json={}).json()["bundle_id"]
         bad = api.post(path + "/documents", content=b"SECRET", headers={"Content-Type": "application/pdf"})
         assert bad.status_code == 422 and "SECRET" not in bad.text
@@ -875,7 +876,7 @@ def test_private_cli_redacts_unknown_errors(private, monkeypatch):
 def test_changed_index_blocks_projection_and_recovers_in_one_build(private):
     root, key, _ = private
     path = "/collections/" + key
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         first = api.post(path + "/build", json={"model": "minilm"}).json()["bundle_id"]
         (root / "builds" / key / first / "documents.npy").write_bytes(b"damaged")
         assert api.post(path + "/projection", json={}).status_code == 409
@@ -889,7 +890,7 @@ def test_missing_encoder_preserves_verified_lexical_access(private, monkeypatch)
     with catalog(root) as lib:
         collections.build(lib, key, model="minilm")
     monkeypatch.setattr(dense, "available", lambda spec: False)
-    with TestClient(create_app({}, library_root=root)) as api:
+    with local_client(create_app({}, library_root=root)) as api:
         card = api.get("/collections/" + key).json()
         assert card["modes"] == ["lexical"] and "encoder" in card["last_error"]
         assert api.post("/search", json=query(key)).status_code == 200

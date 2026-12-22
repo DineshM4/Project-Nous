@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from backend import collections, context, dense, indexing, qdrant_index, retrieval, token_windows
-from eval.qdrant_benchmark import fidelity
+from tests.integration.parity import fidelity
 from ingestion.ingest_papers import import_pdf
 from ingestion.library import catalog
 

@@ -1,5 +1,5 @@
 import pytest
-from fastapi.testclient import TestClient
+from tests.synthetic import local_client
 
 from backend.app import create_app
 
@@ -17,7 +17,7 @@ def test_search_and_collection_operations():
 
 
 def test_request_alias_and_snapshot_digest_are_distinct(lexical_bundle):
-    with TestClient(create_app({"fixture": lexical_bundle})) as client:
+    with local_client(create_app({"fixture": lexical_bundle})) as client:
         entry, = client.get("/search/catalog").json()
         assert entry["bundle_alias"] == "fixture" and len(entry["bundle_id"]) == 64
         assert (entry["document_count"], entry["passage_count"]) == (3, 20)
@@ -29,7 +29,7 @@ def test_request_alias_and_snapshot_digest_are_distinct(lexical_bundle):
 
 
 def test_malformed_body_and_request_id_ownership():
-    with TestClient(create_app({})) as client:
+    with local_client(create_app({})) as client:
         ids = set()
         for _ in range(2):
             response = client.post("/search", content="{",
@@ -42,7 +42,7 @@ def test_malformed_body_and_request_id_ownership():
 
 
 def test_missing_frontend_build_preserves_search(lexical_bundle, tmp_path):
-    with TestClient(create_app({"fixture": lexical_bundle}, frontend_dist=tmp_path)) as client:
+    with local_client(create_app({"fixture": lexical_bundle}, frontend_dist=tmp_path)) as client:
         assert client.get("/").status_code == 503
         assert client.get("/search/healthz").status_code == 200
         assert client.post("/search", json={"bundle_alias": "fixture", "query": "inference"}).status_code == 200
@@ -69,7 +69,7 @@ def test_missing_frontend_build_preserves_search(lexical_bundle, tmp_path):
     ({"path": "/tmp/secret"}, "invalid_request"),
 ])
 def test_invalid_search_configuration(updates, code):
-    with TestClient(create_app({})) as client:
+    with local_client(create_app({})) as client:
         response = client.post("/search", json={"query": "test", "bundle_alias": "test", **updates},
                                headers={"X-Request-ID": "caller"})
     assert response.status_code == 422

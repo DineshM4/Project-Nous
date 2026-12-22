@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from ingestion.contracts import ROOT
+from ingestion.library import DEFAULT_ROOT
 from ingestion.ingest_papers import FIXTURE, pdf_manifest
 
 from .search import identify, invalid_search, search_router
@@ -51,4 +52,4 @@ def create_app(bundles: dict[str, Path] | None = None, *, library_root: Path | N
     return api
 
 
-app = create_app(library_root=ROOT / "work/library")
+app = create_app(library_root=DEFAULT_ROOT)

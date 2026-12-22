@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.synthetic import local_client
 
 from backend import answers
 from backend.app import create_app
@@ -13,7 +13,7 @@ from backend.app import create_app
 @pytest.fixture
 def client(lexical_bundle, toy_counter, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    with TestClient(create_app({"fixture": lexical_bundle})) as api:
+    with local_client(create_app({"fixture": lexical_bundle})) as api:
         yield api
 
 

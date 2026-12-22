@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from tests.synthetic import local_client
 
 from backend import cli, indexing, reranker, retrieval
 from backend.app import create_app
@@ -62,7 +62,7 @@ def test_lexical_cli_api_packing_and_failures(toy_counter, lexical_bundle, monke
     model = Mock()
     monkeypatch.setattr(reranker, "load", model)
     config = {"bundle_alias": "fixture", "query": "inference training", "k": 1}
-    with TestClient(create_app({"fixture": lexical_bundle})) as api:
+    with local_client(create_app({"fixture": lexical_bundle})) as api:
         original = api.post("/search", json=config).json()
         assert original["reranker"] is None and "rerank" not in original["timings_ms"]
         assert api.post("/search", json={**config, "rerank": 1}).status_code == 422

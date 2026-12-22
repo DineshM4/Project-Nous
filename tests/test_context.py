@@ -4,7 +4,7 @@ from contextlib import closing
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from tests.synthetic import local_client
 
 from backend import context, dense, evidence, indexing, retrieval, snapshot, token_windows
 from backend.app import create_app
@@ -124,7 +124,7 @@ def test_offline_counter_absent_still_ranks(lexical_bundle, monkeypatch):
         raise ValueError("missing tokenizer")
 
     monkeypatch.setattr(context, "counter", missing)
-    with TestClient(create_app({"fixture": lexical_bundle})) as api:
+    with local_client(create_app({"fixture": lexical_bundle})) as api:
         response = api.post("/search", json=dict(bundle_alias="fixture", query="retrieval"))
     data = response.json()
     assert response.status_code == 200 and data["results"]

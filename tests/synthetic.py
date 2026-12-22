@@ -1,4 +1,8 @@
-"""Local fixtures shared by pytest and the lean Playwright server."""
+"""Synthetic PDF, tokenizer and loopback API fixtures for local tests."""
+
+from functools import partial
+
+from fastapi.testclient import TestClient
 
 from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
@@ -6,6 +10,9 @@ from backend.indexing import build_lexical
 from backend.token_windows import TokenBudget
 from ingestion.ingest_papers import FIXTURE
 from ingestion.normalize import pdf_records
+
+
+local_client = partial(TestClient, base_url="http://127.0.0.1")
 
 
 def build_fixture(root):

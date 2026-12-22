@@ -76,7 +76,7 @@ def parse_args(argv):
             sub.add_argument("--document", help="omit to remove the entire collection")
 
     fetch = commands.add_parser("fetch-papers", help="fetch missing pinned PDFs or check the cache")
-    fetch.add_argument("--offline", action="store_true", help="require all eight PDFs in the cache")
+    fetch.add_argument("--offline", action="store_true", help="require all manifest PDFs in the cache")
 
     build = commands.add_parser("build", help="build a lexical index from local sources")
     build.add_argument("collection", choices=("fixture", "papers", "scifact"))

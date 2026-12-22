@@ -1,5 +1,3 @@
-import { PaperReports } from './PaperReports'
-import { Reports } from './Reports'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { loadCatalog, search, StaleBundle, type Bundle, type Hit, type Run } from './searchApi'
 
@@ -594,6 +592,5 @@ export function SearchLab({ alias, select, explore, initial, inspect, library }:
           initial={seed?.bundle_id === corpus.bundle_id && seed.config.bundle_alias === alias ? seed : undefined}
           explore={explore} inspect={inspect} catalog={catalog} corpus={corpus} select={select} refresh={refresh} />
         : <p role="status">Loading collections…</p>}
-    {!explore && <><Reports /><PaperReports /></>}
   </main>
 }

@@ -15,8 +15,5 @@ raw/
 # Keep local plans, engineering notes and interview material private.
 *.[mM][dD]
 !/README.md
-!/docs/developer-guide.md
-!/docs/reproduction.md
-!/CLEANUP_REPORT.md
 /frontend/dist/
 /frontend/test-results/

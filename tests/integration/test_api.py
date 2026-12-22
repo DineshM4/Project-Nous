@@ -2,7 +2,7 @@ import json
 from hashlib import sha256
 
 import pytest
-from tests.synthetic import local_client
+from tests.synthetic import local_client, unit_vectors
 
 from backend import search
 from backend.app import create_app
@@ -98,6 +98,7 @@ def test_search_corrupt_or_changed_snapshot_fails_closed(lexical_bundle, tmp_pat
         assert client.get("/search/healthz?bundle_alias=bad").status_code == 503
         (lexical_bundle / "bundle.json").write_text("{}")
         assert client.get("/search/healthz").status_code == 503
+        assert client.get("/search/catalog").json() == []
         for alias in ("bad", "ok"):
             r = client.post("/search", json={"bundle_alias": alias, "query": "example"})
             assert r.status_code == 503 and str(tmp_path) not in r.text
@@ -114,6 +115,8 @@ def test_lab_uses_verified_bundles_only(lexical_bundle, tmp_path):
         corpus = catalog[0]
         assert corpus["bundle_alias"] == "fixture"
         assert corpus["bundle_id"] == health["bundles"]["fixture"]
+        assert len(corpus["bundle_id"]) == 64
+        assert (corpus["document_count"], corpus["passage_count"]) == (3, 20)
         assert corpus["dataset_id"] == "nous-fixture"
         assert {p["id"]: p["title"] for p in corpus["papers"]} == {
             p["paper_version_id"]: p["attribution"]["title"] for p in ingest_papers.pdf_manifest(ingest_papers.FIXTURE).model_dump(mode="json")["papers"]
@@ -121,14 +124,12 @@ def test_lab_uses_verified_bundles_only(lexical_bundle, tmp_path):
         body = {"bundle_alias": "fixture", "query": "inference", "document_ids": ["synthetic-alpha-v1"]}
         response = client.post("/search", json=body)
         assert response.status_code == 200
+        config = response.json()["config"]
+        assert config["bundle_alias"] == "fixture" and "bundle_id" not in config
         assert response.json()["bundle_id"] == corpus["bundle_id"]
         assert {h["document_id"] for h in response.json()["results"]} == {"synthetic-alpha-v1"}
         bad = client.post("/search", json={**body, "mode": "dense"})
         assert bad.status_code == 422 and bad.json()["error"]["code"] == "unsupported_backend"
-        assert bad.headers["X-Request-ID"] == bad.json()["error"]["request_id"]
-        (lexical_bundle / "bundle.json").write_text("{}")
-        assert client.get("/search/catalog").json() == []
-        assert client.post("/search", json=body).status_code == 503
 
 
 def test_default_alias_rejects_a_valid_bundle_with_wrong_corpus_or_mode(lexical_bundle, monkeypatch, tmp_path):
@@ -159,16 +160,9 @@ def test_default_fixture_rejects_changed_attribution(lexical_bundle, tmp_path, m
 
 
 def test_collection_uses_one_verified_snapshot_per_startup(lexical_bundle, tmp_path, monkeypatch):
-    import numpy as np
-
     from backend import dense, indexing, qdrant_index
 
-    def encode(texts, *, query, contract=None):
-        vectors = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
-        vectors[:, 0] = 1
-        return vectors, 0
-
-    monkeypatch.setattr(dense, "encode", encode)
+    monkeypatch.setattr(dense, "encode", unit_vectors)
     monkeypatch.setattr(dense, "available", lambda *a: True)
     monkeypatch.setattr(qdrant_index, "verify", lambda index: None)
     vectors = tmp_path / "dense"
@@ -178,12 +172,59 @@ def test_collection_uses_one_verified_snapshot_per_startup(lexical_bundle, tmp_p
     with local_client(api) as client:
         item, = client.get("/search/catalog").json()
         assert item["bundle_alias"] == "fixture" and item["bundle_id"] == meta["bundle_id"]
-        for mode in ("lexical", "dense", "hybrid"):
-            run = client.post("/search", json={"bundle_alias": "fixture", "query": "time", "mode": mode}).json()
-            assert run["bundle_id"] == item["bundle_id"] and run["config"]["mode"] == mode
+        run = client.post("/search", json={"bundle_alias": "fixture", "query": "time", "mode": "hybrid"}).json()
+        assert run["bundle_id"] == item["bundle_id"] and run["config"]["mode"] == "hybrid"
         (vectors / "documents.npy").write_bytes(b"broken")
         assert client.post("/search", json={"bundle_alias": "fixture", "query": "time"}).status_code == 503
     with local_client(api) as client:
         fallback, = client.get("/search/catalog").json()
         assert fallback["bundle_alias"] == "fixture" and fallback["modes"] == ["lexical"]
         assert fallback["bundle_id"] == json.loads((lexical_bundle / "bundle.json").read_bytes())["bundle_id"]
+
+
+def test_malformed_body_and_request_id_ownership():
+    with local_client(create_app({})) as client:
+        ids = set()
+        for _ in range(2):
+            response = client.post("/search", content="{",
+                                   headers={"Content-Type": "application/json", "X-Request-ID": "caller"})
+            assert response.status_code == 422
+            request_id = response.headers["X-Request-ID"]
+            assert response.json()["error"]["request_id"] == request_id
+            ids.add(request_id)
+        assert len(ids) == 2 and "caller" not in ids
+
+
+def test_missing_frontend_build_preserves_search(lexical_bundle, tmp_path):
+    with local_client(create_app({"fixture": lexical_bundle}, frontend_dist=tmp_path)) as client:
+        assert client.get("/").status_code == 503
+        assert client.get("/search/healthz").status_code == 200
+        assert client.post("/search", json={"bundle_alias": "fixture", "query": "inference"}).status_code == 200
+
+
+@pytest.mark.parametrize(("updates", "code"), [
+    ({"query": "  "}, "invalid_request"),
+    ({"query": "a" * 1025}, "invalid_request"),
+    ({"document_ids": []}, "invalid_request"),
+    ({"document_ids": ["d"] * 101}, "invalid_request"),
+    ({"bundle_alias": "../papers"}, "invalid_request"),
+    ({"bundle_alias": "unknown"}, "unknown_bundle"),
+    ({"k": True}, "invalid_request"),
+    ({"k": 51}, "invalid_request"),
+    ({"context_tokens": 9}, "invalid_request"),
+    ({"context_tokens": 32769}, "invalid_request"),
+    ({"expansion": "recursive"}, "invalid_request"),
+    ({"mmr_lambda": 1.1}, "invalid_request"),
+    ({"mode": "hybrid"}, "unsupported_backend"),
+    ({"dense_backend": "qdrant"}, "unsupported_backend"),
+    ({"path": "/tmp/secret"}, "invalid_request"),
+])
+def test_invalid_search_configuration(updates, code):
+    with local_client(create_app({})) as client:
+        response = client.post("/search", json={"query": "test", "bundle_alias": "test", **updates},
+                               headers={"X-Request-ID": "caller"})
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["request_id"] == response.headers["X-Request-ID"] != "caller"
+    assert error["code"] == code
+    assert "/tmp/secret" not in response.text

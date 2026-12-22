@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from backend import collections, context, dense, indexing, qdrant_index, retrieval, token_windows
-from tests.integration.parity import fidelity
 from ingestion.ingest_papers import import_pdf
 from ingestion.library import catalog
+from tests.synthetic import assert_exact_hits
 
 
 def _check_encoder(spec):
@@ -64,7 +64,8 @@ def test_private_round_trip(tmp_path):
         with catalog(root) as lib:
             meta = collections.build(lib, key, model=model, chunk_profile=profile if profile == "bge-base" else None)
             assert meta["dense"]["truncated_documents"] == 0
-            _check_encoder(spec)
+            if model == profile:
+                _check_encoder(spec)
         with catalog(root) as lib, indexing.open_index(collections.active_path(lib, key)) as index:
             collections.verify_active(lib, key, index.manifest)
             rows = index.dense
@@ -100,7 +101,7 @@ def test_private_round_trip(tmp_path):
                     reference = rows.nearest(vector, len(rows.ids))
                     for ef in (None, qdrant_index.SEARCH_EF):
                         hits = qdrant_index.query(index, vector, 3, [doc], ef=ef)
-                        assert fidelity(reference, hits, 3, exact=True)["adjusted"] == 1
+                        assert_exact_hits(reference, hits, 3)
                 finally:
                     qdrant_index.remove_owned(meta)
                 assert not qdrant_index.client().collection_exists(name)

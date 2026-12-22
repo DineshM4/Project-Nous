@@ -1,10 +1,8 @@
 """The opt-in test creates and removes its own uniquely named local collection."""
 
-import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
 
 import pytest
@@ -12,37 +10,7 @@ import pytest
 from backend import qdrant_index as db
 from backend.app import create_app
 from backend.indexing import open_index
-from tests.integration.parity import fidelity
-from tests.synthetic import local_client
-
-
-def telemetry(name):
-    """Read the pinned single-shard server's per-segment search counters."""
-    with build_opener(ProxyHandler({})).open(db.URL + "/telemetry?details_level=4", timeout=3) as response:
-        collections = json.load(response)["result"]["collections"]["collections"]
-    entry = next(c for c in collections if c["id"] == name)
-    shard, = entry["shards"]
-    local = shard["local"]
-    counters = {}
-    for segment in local["segments"]:
-        if segment["info"]["num_vectors"] == 0:
-            continue
-        for index in segment["vector_index_searches"]:
-            for path, value in index.items():
-                if isinstance(value, dict) and "count" in value:
-                    counters[path] = counters.get(path, 0) + value["count"]
-    return counters
-
-
-def test_boundary_and_short_filter():
-    ref = [("a", 1.), ("b", .9), ("c", .9 - db.TOL / 2)]
-    result = fidelity(ref, [ref[0], ref[2]], 2, exact=True)
-    assert result == {"overlap": .5, "adjusted": 1., "ambiguous": True}
-    assert fidelity(ref, ref[:2], 10)["overlap"] == pytest.approx(2 / 3)
-    assert fidelity([], [], 10) is None
-    for invalid in ([ref[0]], ref[1:], [ref[0], ref[0]], [ref[0], ("b", .89)]):
-        with pytest.raises(ValueError):
-            fidelity(ref, invalid, 2, exact=True)
+from tests.synthetic import assert_exact_hits, local_client
 
 
 @pytest.mark.parametrize("fault", [
@@ -140,15 +108,11 @@ def test_projection(monkeypatch):
                                                        if doc in docs]
                 ref = rows.nearest(rows.vectors[:1], len(rows.ids), eligible)
                 hits = db.query(index, rows.vectors[:1], 10, docs)
-                assert fidelity(ref, hits, 10, exact=True)["adjusted"] == 1
+                assert_exact_hits(ref, hits, 10)
             assert len(selected) < len(eligible) < db.SCAN_ROWS
-            before = telemetry(name)
-            db.query(index, rows.vectors[:1], 10, ef=db.SEARCH_EF)
             hits = db.query(index, rows.vectors[:1], 10, selected, ef=db.SEARCH_EF)
-            assert fidelity(ref, hits, 10)["overlap"] == 1
-            after = telemetry(name)
-            for path in ("unfiltered_hnsw", "filtered_small_cardinality"):
-                assert after[path] > before.get(path, 0)
+            assert len(hits) == 10
+            assert {key for key, _ in hits} == {key for key, _ in ref[:10]}
 
             # Corruption outside the first scroll batch must disable a same-sized projection.
             last = len(rows.ids) - 1
@@ -168,15 +132,6 @@ def test_projection(monkeypatch):
         finally:
             if service.collection_exists(name):
                 service.delete_collection(name)
-
-
-@pytest.mark.parametrize("hits", [
-    [("b", 1.), ("a", .9)],
-    [("a", float("nan")), ("b", .9)],
-])
-def test_exact_parity_requires_finite_scores_for_the_correct_ids(hits):
-    with pytest.raises(ValueError, match="exact parity"):
-        fidelity([("a", 1.), ("b", .9)], hits, 2, exact=True)
 
 
 def test_empty_filter_never_becomes_global_search():

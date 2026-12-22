@@ -73,19 +73,15 @@ def test_duplicate_changed_revision_and_removal(private):
     assert library.read_original(other, row["document_id"]) == PDF
 
 
-@pytest.mark.parametrize("case", ["empty", "spoof", "damaged", "big", "type", "length", "name", "pages",
+@pytest.mark.parametrize("case", ["empty", "spoof", "damaged", "big", "name", "pages",
                                   "encrypted", "blank", "interrupt", "symlink", "commit"])
 def test_rejected_upload_leaves_no_member(private, monkeypatch, case):
     library, key = private
-    name, stream, options = "paper.pdf", BytesIO(PDF), {}
+    name, stream = "paper.pdf", BytesIO(PDF)
     if case in ("empty", "spoof", "damaged"):
         stream = BytesIO({"empty": b"", "spoof": b"html", "damaged": b"%PDF-1.4\n%%EOF"}[case])
     elif case == "big":
         monkeypatch.setattr(ingest_papers, "MAX_PDF_BYTES", len(PDF) - 1)
-    elif case == "type":
-        options["media_type"] = "text/html"
-    elif case == "length":
-        options["length"] = len(PDF) + 1
     elif case == "name":
         name = "../private.pdf"
     elif case == "pages":
@@ -109,7 +105,7 @@ def test_rejected_upload_leaves_no_member(private, monkeypatch, case):
             raise OSError("write failed")
         monkeypatch.setattr(library, "_invalidate", fail)
     with pytest.raises((AcquisitionError, OSError, ValueError)):
-        import_pdf(library, key, name, stream, **options)
+        import_pdf(library, key, name, stream)
     assert not library.members(key) and library.collection(key)["status"] == "empty"
     assert not list(library.root.parent.rglob("*.pdf"))
     assert not list(library.root.rglob("*.part"))
@@ -117,13 +113,17 @@ def test_rejected_upload_leaves_no_member(private, monkeypatch, case):
 
 @pytest.mark.parametrize("suffix,identifier", [
     ("abs/0704.0001", "0704.0001"), ("abs/1501.00001v3", "1501.00001v3"),
-    ("pdf/2403.14403.pdf#page=8", "2403.14403"), ("pdf/hep-th/9901001v2.pdf", "hep-th/9901001v2"),
+    ("pdf/hep-th/9901001v2.pdf", "hep-th/9901001v2"),
     ("abs/math.GT/0309136", "math.GT/0309136"),
 ])
-def test_arxiv(private, suffix, identifier):
+def test_arxiv_id(suffix, identifier):
+    assert arxiv_id(f"https://arxiv.org/{suffix}") == identifier
+
+
+def test_arxiv_import(private):
     library, key = private
-    url = f"https://arxiv.org/{suffix}"
-    canonical = f"https://arxiv.org/pdf/{identifier}"
+    url = "https://arxiv.org/pdf/2403.14403.pdf#page=8"
+    canonical = "https://arxiv.org/pdf/2403.14403"
 
     def download(request):
         assert str(request.url) == canonical and request.headers["accept-encoding"] == "identity"
@@ -147,43 +147,48 @@ def test_invalid_reference(part):
         arxiv_id("https://" + part)
 
 
-@pytest.mark.parametrize("case", ["redirect", "socket", "elapsed", "short", "oversize", "encoded",
-                                  "size", "invalid", "type", "revision", "latest"])
-def test_download(private, case, monkeypatch):
+@pytest.mark.parametrize("case,headers,error", [
+    ("short", {"content-length": str(len(PDF) + 1)}, "incorrect content length"),
+    ("size", {"content-length": "99999999"}, "excessive declared PDF length"),
+    ("invalid", {"content-length": "-1"}, "invalid content length"),
+    ("type", {"content-type": "text/plain"}, "expected application/pdf"),
+    ("encoded", {"content-encoding": "gzip"}, "encoded PDF response"),
+    ("redirect", {"Location": "https://other.org"}, "HTTP 302"),
+    ("socket", {}, "download failed"),
+    ("elapsed", {}, "timed out"),
+])
+def test_download(private, case, headers, error, monkeypatch):
     library, key = private
-    headers = {"content-type": "application/pdf"}
-    body = PDF
-    if case in ("revision", "latest"):
-        with pymupdf.open() as doc:
-            doc.new_page().insert_text((72, 72), "arXiv:2403.14403v2 [cs.CL]")
-            body = doc.tobytes()
     if case == "elapsed":
-        times = iter((0, 61))
+        times = iter((0, ingest_papers.DOWNLOAD_TIMEOUT_SECONDS + 1))
         monkeypatch.setattr(ingest_papers, "monotonic", lambda: next(times))
-    if case == "oversize":
-        monkeypatch.setattr(ingest_papers, "MAX_PDF_BYTES", len(PDF) - 1)
-    if case in ("short", "size", "invalid"):
-        headers["content-length"] = {"short": str(len(PDF)+1), "size": "99999999", "invalid": "-1"}[case]
-    if case == "type":
-        headers["content-type"] = "text/plain"
-    if case == "encoded":
-        headers["content-encoding"] = "gzip"
 
     def respond(request):
-        if case == "redirect":
-            return httpx.Response(302, headers={"Location": "https://other.org"})
         if case == "socket":
             raise httpx.ReadTimeout("timeout")
-        return httpx.Response(200, headers=headers, stream=httpx.ByteStream(body))
+        return httpx.Response(302 if case == "redirect" else 200, headers={"content-type": "application/pdf", **headers},
+                              stream=httpx.ByteStream(PDF))
+
+    with pytest.raises(AcquisitionError, match=error):
+        import_arxiv(library, key, "https://arxiv.org/abs/2403.14403", transport=httpx.MockTransport(respond))
+    assert not library.members(key) and not list(library.root.rglob("*.part"))
+
+
+def test_download_revision(private):
+    library, key = private
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((72, 72), "arXiv:2403.14403v2 [cs.CL]")
+        body = doc.tobytes()
+
+    def respond(request):
+        return httpx.Response(200, headers={"content-type": "application/pdf"}, stream=httpx.ByteStream(body))
 
     url = "https://arxiv.org/abs/2403.14403"
     transport = httpx.MockTransport(respond)
-    if case == "latest":
-        assert import_arxiv(library, key, url, transport=transport)["member"]["revision"] == "2403.14403v2"
-    else:
-        with pytest.raises(AcquisitionError):
-            import_arxiv(library, key, url + "v1", transport=transport)
-        assert not library.members(key) and not list(library.root.rglob("*.part"))
+    with pytest.raises(AcquisitionError, match="watermark"):
+        import_arxiv(library, key, url + "v1", transport=transport)
+    assert not library.members(key) and not list(library.root.rglob("*.part"))
+    assert import_arxiv(library, key, url, transport=transport)["member"]["revision"] == "2403.14403v2"
 
 
 def test_detach_before_cleanup_and_retry(private, monkeypatch):

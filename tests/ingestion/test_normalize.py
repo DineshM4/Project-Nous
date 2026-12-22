@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from backend import cli, indexing
 from ingestion import ingest_papers, normalize
@@ -13,6 +14,27 @@ from ingestion.normalize import MAX_BLOCK_UTF8_BYTES, NativeBlock, bounded_group
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = ROOT / "tests/fixtures/corpus"
 MANIFEST = FIXTURE_DIR / "manifest.json"
+
+
+def test_unpinned_pdf_is_invalid():
+    data = json.loads(MANIFEST.read_bytes())
+    data["papers"][0]["pdf"]["pin"] = None
+    with pytest.raises(ValidationError, match="pin"):
+        CorpusManifest.model_validate(data)
+
+
+def test_manifest_rejects_duplicate_paper_versions():
+    data = json.loads(MANIFEST.read_bytes())
+    data["papers"].append(data["papers"][0])
+    with pytest.raises(ValidationError, match="duplicate paper version"):
+        CorpusManifest.model_validate(data)
+
+
+def test_manifest_rejects_revision_mismatch():
+    data = json.loads((ROOT / "corpus/manifest.json").read_bytes())
+    data["papers"][0]["pdf"]["versioned_url"] = "https://arxiv.org/pdf/2112.04426v2"
+    with pytest.raises(ValidationError, match="PDF URL does not match the arXiv revision"):
+        CorpusManifest.model_validate(data)
 
 
 def test_fixture_rebuild_is_identical_and_uses_physical_pages():

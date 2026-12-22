@@ -1,9 +1,13 @@
 import shutil
 
 import pytest
+from tokenizers import Tokenizer, models, pre_tokenizers, processors
 
 from backend import context
-from tests.synthetic import build_fixture, toy_budget
+from backend.indexing import build_lexical
+from backend.token_windows import TokenBudget
+from ingestion.ingest_papers import FIXTURE
+from ingestion.normalize import pdf_records
 
 
 @pytest.fixture
@@ -17,12 +21,18 @@ def tmp_path(tmp_path):
 
 @pytest.fixture
 def lexical_bundle(tmp_path):
-    return build_fixture(tmp_path)
+    target = tmp_path / "lexical"
+    build_lexical(target, *pdf_records(FIXTURE))
+    return target
 
 
 @pytest.fixture
 def toy_counter(monkeypatch):
     """Exercise budget decisions without a model cache."""
-    budget = toy_budget()
+    tok = Tokenizer(models.WordLevel({"[UNK]": 0, "[CLS]": 1, "[SEP]": 2}, unk_token="[UNK]"))
+    tok.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    tok.post_processor = processors.TemplateProcessing(single="[CLS] $A [SEP]",
+                                                       special_tokens=[("[CLS]", 1), ("[SEP]", 2)])
+    budget = TokenBudget(tok, 224)
     monkeypatch.setattr(context, "counter", lambda: budget)
     return budget.tokenizer

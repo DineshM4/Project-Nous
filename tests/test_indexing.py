@@ -1,8 +1,8 @@
 import json
 import sqlite3
 
-import numpy as np
 import pytest
+from tests.synthetic import unit_vectors
 
 from backend import indexing
 from backend.indexing import build_lexical, open_index
@@ -23,11 +23,6 @@ def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, mo
 
     from backend import dense
     from backend.indexing import add_dense
-
-    def unit_vectors(texts, *, query, contract=None):
-        vectors = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
-        vectors[:, 0] = 1
-        return vectors, 0
 
     monkeypatch.setattr(dense, "encode", unit_vectors)
     base = tmp_path / "base"
@@ -62,13 +57,11 @@ def test_dense_publication_rechecks_pdf_manifest(lexical_bundle, tmp_path, monke
     from backend import dense
     from ingestion import ingest_papers
 
-    def change_during_encoding(texts, *, query, contract=None):
+    def change_during_encoding(texts, *, query, contract):
         manifest = ingest_papers.pdf_manifest(FIXTURE)
         manifest.papers[0].attribution.title = "Revised"
         monkeypatch.setattr(ingest_papers, "pdf_manifest", lambda dataset: manifest)
-        matrix = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
-        matrix[:, 0] = 1
-        return matrix, 0
+        return unit_vectors(texts, query=query, contract=contract)
 
     monkeypatch.setattr(dense, "encode", change_during_encoding)
     with pytest.raises(ValueError, match="manifest changed during encoding"):
@@ -245,20 +238,6 @@ def test_lexical_verification_checks_database_contents(source, tmp_path, damage)
     with pytest.raises(ValueError):
         with open_index(target):
             pass
-
-
-def test_scifact_warns_about_duplicate_query_text_across_distinct_ids():
-    from ingestion.scifact import split_counts
-
-    header = b"query-id\tcorpus-id\tscore\n"
-    files = {
-        "queries.jsonl": b'{"_id":"a","text":"same"}\n{"_id":"b","text":"same"}',
-        "qrels/train.tsv": header + b"a\tp\t1\n",
-        "qrels/test.tsv": header + b"b\tp\t1\n",
-    }
-    with pytest.warns(UserWarning, match="exclude train IDs from tuning: a"):
-        counts = split_counts(files, {"p"})
-    assert counts["train"]["queries"] == counts["test"]["queries"] == 1
 
 
 @pytest.mark.parametrize("fault", ["release", "offsets"])

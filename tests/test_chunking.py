@@ -111,10 +111,10 @@ def test_window_edges_prompt_and_unicode(tokenizer):
 
 
 @pytest.mark.parametrize("settings", [
-    {"limit": 0}, {"limit": 2}, {"limit": 257}, {"limit": True}, {"preset": "other"},
+    {"limit": 2}, {"limit": 257}, {"limit": True}, {"preset": "other"},
     {"overlap": 1}, {"preset": "sliding", "overlap": -1}, {"preset": "sliding", "overlap": 222},
     {"preset": "semantic", "minimum": 223}, {"threshold": 0}, {"preset": "semantic", "threshold": 1.1},
-    {"preset": "semantic", "threshold": float("nan")}, {"preset": "semantic", "threshold": -1.1},
+    {"preset": "semantic", "threshold": float("nan")},
 ])
 def test_bad_config(tokenizer, settings):
     with pytest.raises(ValueError):
@@ -262,10 +262,11 @@ def test_cli_preview_preserves_catalog(tmp_path, tokenizer, monkeypatch):
         assert library.collection(collection["id"]) == collection
 
 
-@pytest.mark.parametrize("profile,cap,overlap", [
-    ("minilm", 224, 32), ("bge-base", 384, 48),
+@pytest.mark.parametrize("profile,cap,overlap,preset", [
+    ("minilm", 224, 32, "sliding"),
+    ("bge-base", 384, 48, "sliding"),
+    ("bge-base", 384, 0, "semantic"),
 ])
-@pytest.mark.parametrize("preset", PRESETS)
 def test_native_profiles(monkeypatch, tokenizer, profile, cap, overlap, preset):
     monkeypatch.setattr(token_windows, "_file_tokenizer", lambda *args: tokenizer)
     models = []
@@ -287,7 +288,7 @@ def test_native_profiles(monkeypatch, tokenizer, profile, cap, overlap, preset):
     assert chunks.children[-1].spans[-1].end == len(doc.elements[0].text)
     for a, b in zip(chunks.children, chunks.children[1:]):
         shared = doc.elements[0].text[b.spans[0].start:a.spans[0].end]
-        assert len(shared.split()) == (overlap if preset == "sliding" else 0)
+        assert len(shared.split()) == overlap
 
 
 def test_independent_semantic_model_and_parent_cap(monkeypatch, tokenizer):

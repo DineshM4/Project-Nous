@@ -21,11 +21,18 @@ test.afterEach(async ({ request }, info) => {
   }, { timeout: 100_000 }).toBe(true)
 })
 
-for (const model of ['minilm', 'bge-base']) test('private import, citations and rebuild with ' + model, { tag: '@private' }, async ({ page }) => {
+test('private import, citations and rebuild with bge-base', { tag: '@private' }, async ({ page }) => {
   test.skip(process.env.NOUS_PRIVATE_TEST !== '1', 'Needs the local offline Docling and encoder assets')
   test.setTimeout(150_000)
   page.setDefaultTimeout(10000)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
+  async function build(action: string) {
+    const reply = page.waitForResponse('**/collections/*/build', { timeout: 90_000 })
+    await button(action).click()
+    const response = await reply
+    expect(response.status(), await response.text()).toBe(200)
+    await expect(button('Explore collection →')).toBeVisible()
+  }
   const external: string[] = []
   page.on('request', r => { if (new URL(r.url()).origin !== origin) external.push(r.url()) })
   await page.goto(origin)
@@ -34,8 +41,8 @@ for (const model of ['minilm', 'bge-base']) test('private import, citations and 
   await page.getByLabel('Collection name').fill(test.info().testId)
   const encoder = page.locator('select[name=model]')
   await expect(encoder).toHaveValue('minilm')
-  await encoder.selectOption(model)
-  if (model === 'bge-base') await expect(page.locator('select[name=chunk_profile]')).toHaveValue('minilm')
+  await encoder.selectOption('bge-base')
+  await expect(page.locator('select[name=chunk_profile]')).toHaveValue('minilm')
   await button('Create collection').click()
   await expect(button('Build index')).toBeDisabled()
   for (const attempt of [1, 2]) {
@@ -43,9 +50,8 @@ for (const model of ['minilm', 'bge-base']) test('private import, citations and 
     await button('Import PDF').click()
     await expect(page.getByRole('status')).toContainText(attempt === 1 ? 'Document imported' : 'Already in')
   }
-  await button('Build index').click()
-  await expect(button('Explore collection →')).toBeVisible({ timeout: 90000 })
-  await expect(page.getByText(model + ' embeddings · minilm tokenizer · Child cap 224 · Parent cap 768')).toBeVisible()
+  await build('Build index')
+  await expect(page.getByText('bge-base embeddings · minilm tokenizer · Child cap 224 · Parent cap 768')).toBeVisible()
   await page.setViewportSize({ width: 320, height: 760 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await button('Inspect structure').click()
@@ -58,7 +64,7 @@ for (const model of ['minilm', 'bge-base']) test('private import, citations and 
   const response = page.waitForResponse('**/search')
   await button('Search').click()
   const run = await (await response).json()
-  expect(run.encoder.key).toBe(model)
+  expect(run.encoder.key).toBe('bge-base')
   expect(run.config).toMatchObject({ k: 5, context_tokens: 1024, mode: 'hybrid', dense_backend: 'numpy',
     document_ids: [run.results[0].document_id] })
   const link = page.getByRole('link', { name: /Open private PDF at page/ }).first()
@@ -88,21 +94,12 @@ for (const model of ['minilm', 'bge-base']) test('private import, citations and 
   await page.getByRole('searchbox').press('Enter')
   await expect(page.getByRole('alert')).toContainText('did not match')
   await expect(page.locator('.run-details')).toContainText(run.request_id)
-  // A stale response clears the private result and refreshes the catalog.
-  await page.route('**/search', route => route.fulfill({
-    status: 409, json: { error: { code: 'stale_bundle', request_id: 'stale' } },
-  }), { times: 1 })
-  const refreshed = page.waitForResponse('**/search/catalog')
-  await page.getByRole('searchbox').press('Enter')
-  await refreshed
-  await expect(page.locator('.hit')).toHaveCount(0)
   await button('Library').click()
-  if (model === 'bge-base') await page.locator('form[name=build] select[name=chunk_profile]').selectOption(model)
-  else await page.locator('form[name=build] select[name=preset]').selectOption('sliding')
-  await button('Rebuild').click()
-  await expect(button('Explore collection →')).toBeVisible({ timeout: 30000 })
+  await page.locator('form[name=build] select[name=chunk_profile]').selectOption('bge-base')
+  await page.locator('form[name=build] select[name=preset]').selectOption('sliding')
+  await build('Rebuild')
   await expect(page.getByText(/Active build/)).not.toContainText(run.bundle_id)
-  if (model === 'bge-base') await expect(page.getByText('bge-base embeddings · bge-base tokenizer · Child cap 384 · Parent cap 1152')).toBeVisible()
+  await expect(page.getByText('bge-base embeddings · bge-base tokenizer · Child cap 384 · Parent cap 1152')).toBeVisible()
   const stale = await page.request.post(origin + '/search', { data: run.config })
   expect(stale.status()).toBe(409)
   page.once('dialog', dialog => dialog.dismiss())

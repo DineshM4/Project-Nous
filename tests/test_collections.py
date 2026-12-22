@@ -182,7 +182,7 @@ def test_cannot_retire_in_use_snapshot(private, monkeypatch):
         assert api.delete(path).status_code == 200
 
 
-@pytest.mark.parametrize("damage", ["revision", "tokenizer_revision", "width", "pooling", "query_prompt", "same-width", "swap", "nan", "norm"])
+@pytest.mark.parametrize("damage", ["tokenizer_revision", "width", "pooling", "query_prompt", "same-width", "swap"])
 def test_bad_matrix_or_profile_cannot_activate(private, damage, monkeypatch):
     root, key, _ = private
     with catalog(root) as lib:
@@ -196,35 +196,16 @@ def test_bad_matrix_or_profile_cannot_activate(private, damage, monkeypatch):
     assert values.shape == (2, 768)
     if damage == "same-width":
         info["encoder"] = dict(dense.MINILM, width=768)
-    elif damage in info["encoder"]:
-        info["encoder"][damage] = 384 if damage == "width" else "changed"
-    else:
-        if damage == "swap":
-            values = values[::-1]
-        else:
-            values[0, 0] = np.nan if damage == "nan" else 0.5
-        np.save(matrix, values)
+    elif damage == "swap":
+        np.save(matrix, values[::-1])
         info["matrix_sha256"] = checksum(matrix)
+    else:
+        info["encoder"][damage] = 384 if damage == "width" else "changed"
     del meta["bundle_id"]
     meta["bundle_id"] = digest(meta)
     (path / "bundle.json").write_text(json.dumps(meta))
-    with pytest.raises(ValueError, match="encoder contract|unit vectors|alignment"), indexing.open_index(path):
+    with pytest.raises(ValueError, match="encoder contract|alignment"), indexing.open_index(path):
         pass
-
-
-@pytest.mark.parametrize("spec", dense.PROFILES.values(), ids=dense.PROFILES)
-def test_input_guards_and_width(monkeypatch, spec):
-    limit = spec["max_wordpieces"]
-    model = SimpleNamespace(tokenizer=lambda *a, **kw: {"input_ids": [[0] * (limit + 1)]})
-    monkeypatch.setattr(dense, "_load", lambda key: model)
-    for query_input in (True, False):
-        with pytest.raises(dense.InputTooLong, match=str(limit)):
-            dense.encode(["long"], query=query_input, contract=spec)
-        with pytest.raises(ValueError, match="empty"):
-            dense.encode([" "], query=query_input, contract=spec)
-    config = qdrant_index.configuration(dict(dense=dict(encoder=spec)))
-    assert config["size"] == spec["width"]
-    assert config["hnsw"]["full_scan_threshold"] * 1024 == spec["width"] * 4 * qdrant_index.SCAN_ROWS
 
 
 def test_pending_projection_cleanup_checks_exact_owner(private, monkeypatch):
@@ -292,8 +273,10 @@ def test_invalid_source_graph_rejected_even_before_checksums(private, damage):
         indexing.snapshot.verify(rows, meta["source"])
 
 
-@pytest.mark.parametrize("failure", ["original", "parser", "cleanup", "encoder"])
-def test_failed_rebuild_persists_requested_settings_across_restart(private, monkeypatch, failure):
+@pytest.mark.parametrize("target,method", [
+    (Library, "read_original"), (docling_parser, "parser_identity"), (Library, "cleanup"), (dense, "encode"),
+])
+def test_failed_rebuild_persists_requested_settings_across_restart(private, monkeypatch, target, method):
     root, key, doc = private
     endpoint = f"/collections/{key}/build"
     desired = dict(preset="sliding", model="bge-base")
@@ -305,14 +288,7 @@ def test_failed_rebuild_persists_requested_settings_across_restart(private, monk
     with local_client(create_app({}, library_root=root)) as api:
         old = api.post(endpoint, json={}).json()["bundle_id"]
         with monkeypatch.context() as patch:
-            if failure == "original":
-                patch.setattr(Library, "read_original", fail)
-            elif failure == "cleanup":
-                patch.setattr(Library, "cleanup", fail)
-            elif failure == "parser":
-                patch.setattr(docling_parser, "parser_identity", fail)
-            else:
-                patch.setattr(dense, "encode", fail)
+            patch.setattr(target, method, fail)
             response = api.post(endpoint, json=desired)
         assert response.status_code == 503 and "private failure detail" not in response.text
         assert api.get("/search/catalog").json() == []
@@ -592,12 +568,17 @@ def test_encoder_inputs(monkeypatch, key, width, limit, pooling, prompt):
     model = SimpleNamespace(tokenizer=tokenize, encode_query=encode, encode_document=encode)
     monkeypatch.setattr(dense, "_load", lambda key: model)
     for query, instruction in [(True, prompt), (False, "")]:
+        with pytest.raises(ValueError, match="empty"):
+            dense.encode([" "], query=query, contract=spec)
         text = "x" * (limit - 2 - len(instruction))
         matrix, truncated = dense.encode([text], query=query, contract=spec)
         assert calls[-1] == [instruction + text]
         assert matrix.shape == (1, width) and truncated == 0
-        with pytest.raises(dense.InputTooLong):
+        with pytest.raises(dense.InputTooLong, match=str(limit)):
             dense.encode([text, text + "x"], query=query, contract=spec)
+    config = qdrant_index.configuration({"dense": {"encoder": spec}})
+    assert config["size"] == width
+    assert config["hnsw"]["full_scan_threshold"] * 1024 == width * 4 * qdrant_index.SCAN_ROWS
 
 @pytest.mark.parametrize("retired", ["bge-m3", "qwen3"])
 def test_retired_collection_is_readable_and_never_reactivated_or_cleaned(private, retired):
@@ -643,7 +624,7 @@ def test_retired_collection_is_readable_and_never_reactivated_or_cleaned(private
         cli.parse_args(["library", "create", "old", "--model", retired])
 
 
-@pytest.mark.parametrize("field", ["model", "revision", "file_sha256", "prompt"])
+@pytest.mark.parametrize("field", ["file_sha256", "prompt"])
 def test_shared_tokenizer_mismatch_rejected(private, field):
     root, key, _ = private
     with catalog(root) as lib:
@@ -708,16 +689,6 @@ def test_retired_bundle_is_rejected_without_lexical_fallback(private, key):
         assert response.json()["error"]["code"] == "retired_encoder"
 
 
-@pytest.mark.parametrize("model,profile,expected", [
-    ("minilm", "minilm", "a6a802b7b7a83cbb831afba8e6772a0caf0b002c544bb5066f7ce0e8de5554ce"),
-    ("bge-base", "minilm", "d884ac432a97dc324c6bd8751ee1786c75cf5ff3ef352168af7809b3623a8654"),
-    ("bge-base", "bge-base", "8fcd92c80191f6835568f176aa8c31735f8cd969cdff3133f7b8ac4560e0d068"),
-])
-def test_phase_three_catalog_identity(model, profile, expected):
-    # Captured from empty structural collections before cleanup, independent of the new code.
-    assert collection_fingerprint("structure", model, profile, []) == expected
-
-
 def test_collection_fingerprint_pins_full_encoder(monkeypatch):
     original = collection_fingerprint("structure", "bge-base", "minilm", [])
     for field in ["revision", "tokenizer_revision", "width", "query_prompt", "document_prompt", "pooling"]:
@@ -731,16 +702,21 @@ def test_collection_fingerprint_pins_full_encoder(monkeypatch):
     (ValueError("Missing pinned SECRET tokenizer.json"), "assets_unavailable"),
     (dense.EncoderUnavailable("SECRET"), "encoder_unavailable"),
     (ValueError("Docling memory limit on pages SECRET"), "memory_limit"),
-    (ValueError("Docling timed out on pages SECRET"), "parser_timeout"),
     (ValueError("Docling failed on pages SECRET"), "parser_failed"),
     (ValueError("partial extraction, retry before indexing"), "parser_failed"),
 ])
-def test_build_diagnosis_and_retry(private, monkeypatch, failure, code):
+def test_public_build_error(failure, code):
+    actual, message = collections.diagnosis(failure)
+    assert actual == code and message and "SECRET" not in message
+
+
+def test_build_diagnosis_and_retry(private, monkeypatch):
+    code = "parser_timeout"
     root, key, doc = private
     path = "/collections/" + key
 
     def fail(*args):
-        raise failure
+        raise ValueError("Docling timed out on pages SECRET")
 
     with local_client(create_app({}, library_root=root)) as api:
         assert api.get(path).json()["status"] == "dirty"

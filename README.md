@@ -2,7 +2,7 @@
 
 Nous is a local search workbench for scientific papers. When a passage goes missing, you can trace what happened. Did the search miss it, did a competing result rank higher, or did it exceed the context budget? Change one setting and compare the two runs in the browser.
 
-[Quickstart](#quickstart) · [Five-minute walkthrough](docs/reproduction.md#five-minute-lab-walkthrough) · [Developer guide](docs/developer-guide.md) · [Operating and reproduction notes](docs/reproduction.md) · [Results](#results)
+[Quickstart](#quickstart) · [Five-minute walkthrough](docs/reproduction.md#five-minute-lab-walkthrough) · [Developer guide](docs/developer-guide.md) · [Operating and reproduction notes](docs/reproduction.md) · [Results](#results) · [Release readiness](docs/reproduction.md#release-readiness)
 
 ## How it works
 
@@ -14,7 +14,7 @@ Library imports private PDFs and builds a local index on request. Offline builde
 
 ## Quickstart
 
-Use **Python 3.13 with SQLite FTS5, uv 0.13.10 and Node 24 with npm**. Run from the repository root in a POSIX shell. The reference platform is Apple silicon macOS. Check `uv --version` and `node --version` on your PATH before syncing. Use one server on loopback. There are no user accounts.
+Use **Python 3.13 with SQLite FTS5, uv 0.13.10 and Node 24 with npm**. Run from the repository root in a POSIX shell. The [reference installation](docs/reproduction.md#release-readiness) used Python 3.13.5, Node 24.18.0 and npm 11.16.0 on Apple silicon macOS. Check `uv --version`, `node --version` and `npm --version` before syncing. Use one server on loopback. There are no user accounts.
 
 This path prepares Lab, Explore and Library with the included synthetic PDFs, local Docling extraction and the default Lightweight encoder. It needs package registries and Hugging Face on first use unless cached. Leave generation credentials unset. Docker, Qdrant, BGE-base, the reranker, research datasets and the private archive are optional.
 
@@ -23,7 +23,7 @@ This path prepares Lab, Explore and Library with the included synthetic PDFs, lo
 ### Prepare the local application
 
 ```sh
-uv sync --locked --group ingestion --group local-model
+uv sync --locked --python 3.13.5 --group ingestion --group local-model
 .venv/bin/python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE smoke USING fts5(text)'); print(sqlite3.sqlite_version)"
 npm --prefix frontend ci
 npm --prefix frontend run build
@@ -143,7 +143,7 @@ Stop the app before running library commands. Both the CLI and the server take e
 
 For the default dense build, omit `--model lexical` on a new Lightweight collection or pass `--model minilm` to switch an existing one. Use `--mode hybrid` on the search command to use both branches. For Balanced, include `bge-base` in the [asset step](#prepare-the-local-application) before running `.venv/bin/python -m backend.cli library build COLLECTION_ID --model bge-base`. Both encoders need the MiniLM tokenizer for evidence packing.
 
-**Choosing an encoder.** On the 20 answerable held-out questions, hybrid flat retrieval with 1,024 tokens completed 14 with MiniLM and 15 with shared BGE-base. Mean group recall was 80% and 85% respectively. Median CPU latency was 10.1 and 24.2 ms on one Apple M4. Shared BGE-base also gained one complete question on development and showed larger dense-only gains. The sample is too small to generalize. See the [experiment archive](docs/reproduction.md#four-encoder-archive).
+**Choosing an encoder.** Keep Lightweight for lower CPU cost. Choose shared Balanced when packing more complete evidence is worth the extra latency. In the [saved study](docs/developer-guide.md#embedding-decision-and-historical-reports), hybrid top five with flat packing and 1,024 tokens covered all required evidence for 14 of 20 answerable held-out questions with MiniLM and 15 with shared BGE-base. Mean group recall was 80% and 85% respectively. Median latency was 10.1 and 24.2 ms on one Apple M4. Native Balanced completed 16 on development and 14 on held-out. It changes segmentation as well as the inputs to ranking and packing. Eight papers and 20 answerable questions per split give limited evidence about other collections.
 
 **Retired collections.** The API reports `status="retired"` and `read_only=true`. The stored digest identifies the preserved build. It does not authorize search. BGE-M3 and Qwen3 collections stay on disk with their original encoder and become read-only. They cannot be searched, modified or rebuilt in place. In Library, open and save the original PDFs, create a separate collection with either active encoder, import the PDFs, build the new index and verify its citations. Enable Qdrant on the new build if needed. Keep the old directory and projection intact. For CLI migration, stop the server, run `library list` and `library members OLD_ID`, and use the stored PDFs under `work/library/originals/OLD_ID/` or your source copies. The example assumes Balanced is cached. Replace `NEW_ID` with the new collection’s `id`.
 
@@ -209,6 +209,9 @@ The server verifies a Qdrant projection at registration and makes one point quer
 **Reproduce the table.** Follow the [historical replay instructions](docs/reproduction.md#historical-replay) for `3b4cc03`. Use the [v3 comparison](docs/reproduction.md#compare-retrieval-modes) for new measurements. The two builds rank different passages, so their scores and timings can differ.
 
 ## Operating limits
+
+- Use text PDFs within the [import limits](docs/reproduction.md#collection-recovery). Check extracted reading order, tables and page references before relying on an answer. Scans requiring OCR are outside the tested workflow. Keep independent copies of originals. Removing a member can delete its stored PDF.
+- Treat a citation as a link to inspect. A valid evidence ID alone cannot prove the claim. Leave generation off to keep questions and evidence local. [Optional generation](docs/reproduction.md#optional-generation) sends them to Google.
 
 - Use one local server process and **one offline builder per output directory**. A matching rerun verifies and reuses the output. If another builder wins a rename, leave the published directory intact and retry after it finishes. Use a fresh path for changed inputs.
 - For built-in indexes, stop the app before [building or replacing a dedicated Qdrant collection](docs/reproduction.md#qdrant). Keep the collection unchanged while serving. Restart to recheck the full projection.

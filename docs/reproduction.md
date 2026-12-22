@@ -1,6 +1,6 @@
 # Reproduction notes
 
-[Quickstart](../README.md#quickstart) · [Developer guide](developer-guide.md) · [Development](#development) · [Search API](#search-api) · [PDFs](#approved-pdfs) · [SciFact](#scifact) · [MiniLM](#offline-minilm-check) · [Qdrant](#qdrant)
+[Quickstart](../README.md#quickstart) · [Developer guide](developer-guide.md) · [Development](#development) · [Search API](#search-api) · [PDFs](#approved-pdfs) · [SciFact](#scifact) · [MiniLM](#offline-minilm-check) · [Qdrant](#qdrant) · [Release readiness](#release-readiness)
 
 Run from the repository root. Use **fresh evaluation output directories**. Keep verified v3 indexes. For older builds, follow the [migration steps](#migrating-to-schema-v3). Keep one offline writer per output, let a competing builder finish before retrying, and restart the app after changing built-in bundles. Keep inputs and generated results in ignored `raw/` and `work/` directories.
 
@@ -73,6 +73,26 @@ UV_NO_SYNC=1 BROWSER_CHANNEL=chrome npm --prefix frontend test
 ```
 
 For hot reload, keep the app on port 8000 and run `npm --prefix frontend run dev` in a second terminal. [Vite](../frontend/vite.config.ts) proxies `/search`, `/collections` and fixture PDFs. Use the built UI on port 8000 for same-origin writes.
+
+## Release readiness
+
+**Ready for single-user local release review.** The [hosted run](https://github.com/DineshM4/Project-Nous/actions/runs/50924759461) passed on main at `e7e6917` before the rehearsal. The following checks cover that application revision. This checkpoint changes documentation only.
+
+**Cache-assisted clean install.** A fresh main clone on Apple silicon macOS 26.6.2 started without a virtual environment, frontend dependencies, build, indexes or library. It reused installed Python 3.13.5, uv 0.13.10, Node 24.18.0 and npm 11.16.0, local uv and npm package caches, pinned Hugging Face files for MiniLM, BGE-base, Docling layout and fast tables, the optional reranker and the pinned Qdrant image. Playwright downloaded Chromium 159.0.8154.6 and FFmpeg into fresh storage. First-time downloads of the application packages, weights and container image remain untested.
+
+| Check | Observed result |
+|---|---|
+| [Quickstart](../README.md#quickstart) | Locked ingestion and local-model groups passed `uv pip check`, as did the expanded environment with test, provider and Qdrant groups. SQLite 3.47.1 FTS5, asset hashes, `npm ci`, TypeScript including unused declarations and Vite passed. Three fixture PDFs produced 20 verified passages. |
+| [Lean CI](#lean-ci) | Hosted Ubuntu and a separate local checkout each passed 375 backend and 27 browser tests with zero required skips. The profile excluded 9 backend and 13 browser cases. |
+| [Full local](#full-local-validation) | 382 backend passed, 2 skipped (archive and SciFact Qdrant). 33 browser passed, 7 skipped (four saved reports, two research-index cases and SciFact Qdrant). No test failures. SWIG and pySBD warnings and npm’s optional `fsevents` script warning were nonblocking. |
+| [Private Library](#collection-api) | Empty start, import, duplicate, Docling extraction, MiniLM, shared and native Balanced, lexical, dense and hybrid search passed. Shared boundaries preserved child IDs. Native boundaries changed them. Verified source slices, document hash, extraction ID, page links and evidence IDs. Removal survived restart with an empty library. |
+| [Lab walkthrough](#five-minute-lab-walkthrough) | Chromium reproduced 372 → 83 tokens, the fused cutoff, reranker movement, both PDF links and the Explore request ID in Lab. A separate synthetic PDF expanded a 295-token core to 827 tokens. At 295 the core survived alone. At 294 it was omitted. |
+| [Recovery](#collection-recovery) | An empty model cache caused `503 assets_unavailable`. The PDF stayed intact and no build activated. Restoring the pinned cache, restarting and retrying with `{}` succeeded. A rebuild rejected the prior digest with `409 stale_bundle`. |
+| [Live Qdrant](#qdrant) | The targeted private integration test passed. Exact result IDs matched NumPy on both vector widths. Stopping the service returned 503 for search and projection while NumPy worked. Restart and re-verification recovered the same projection. Chromium also exercised exact, default Qdrant and NumPy on the synthetic fixture. The disposable volume was removed. |
+| [Private archive](#four-encoder-archive) | A separate restore verified the bundle checksum, parent, commit, tree and Git integrity. Both archive tests passed there. A stale remote HEAD left by removing the temporary clone’s remote was cleared in that clone before the successful rerun. |
+| Release files | `git fsck --full` passed in the source repository and fresh checkout. A tracked-path and common credential pattern scan found no secrets, private documents, indexes, weights or private archives among 123 text files and three manifest-verified synthetic PDFs. The scan covers the release tree only. |
+
+**Evidence limits.** Of 166 historical manifest entries, 139 were rehashed successfully. The remaining 27 were checked for manifest format and file presence only to avoid opening held-out questions or related drafts. The [saved ranking failure](#replay-query-3) and [development intervals](developer-guide.md#compare-chunk-profiles-by-source-interval) were checked against existing outputs. No benchmark or live generation ran. Provider tests used mocks. A completely cold install, full Linux model validation, external research profiles and answer quality remain outside this result.
 
 ## Search API
 
@@ -470,7 +490,11 @@ Restart the [app](../README.md#start-the-app) with the model group active. From 
 
 In the [historical run](#historical-replay), judged document `14717500` scored `1/61 + 1/63 = 0.032266` from ranks 1 and 3. Document `2739854` scored `1/62 + 1/61 = 0.032522` from ranks 2 and 1. The judged hit dropped to second even though it was first lexically. Recall stayed at 1 and nDCG fell from 1 to 0.6309.
 
-### Five-minute Lab walkthrough
+## Five-minute Lab walkthrough
+
+Prepare the app before starting the clock. Use a fresh checkout for the optional Library exercise. Build [fixture vectors](#offline-minilm-check) before starting the server if you want the hybrid step. The [lean test counter](#lean-ci) gives different totals.
+
+Spend two minutes on the four lexical runs, one on the hybrid cutoff, one on citation support and one opening a private source in Explore and Lab. Prepare the private collection ahead of time for a timed presentation. Reranking, rebuilds and service recovery can follow separately.
 
 Follow the [quickstart](../README.md#quickstart) with the pinned MiniLM tokenizer. Leave generation off. Use **Lab → Synthetic papers**, **All papers**, **Lexical**, **Matches only**, reranking off and MMR off. Keep the [fixture query](../experiments/fixture-context.json) `training inference plain text passages` fixed. The fact to find is **how many words an Alpha passage contains**.
 
@@ -483,34 +507,45 @@ Follow the [quickstart](../README.md#quickstart) with the pinned MiniLM tokenize
 
 **Observe a candidate lost at fusion.** With [MiniLM fixture vectors](#offline-minilm-check) prepared and the app restarted, choose **Hybrid RRF**, **NumPy exact**, depth 20 and constant 60. Run at k 5 and then k 2 with 1,024 tokens. Under **Run details**, expand **BM25 candidates** and **Cosine candidates**. Passage `bd1c75bc…` is third and fifth respectively in both runs. Its RRF score is `1/63 + 1/65 ≈ 0.031258`. It ranks third at k 5. At k 2, **Below top 2 after fusion** identifies the loss. Raising the budget only affects the final two matches.
 
-**Separate reranking from packing.** If the [local cross-encoder](#optional-minilm-reranking) is cached, return to lexical at k 3 and toggle reranking on. Check the pool movements in **Run details**. A passage may enter the pool and finish below the cutoff. A hybrid branch candidate may also miss the pool entirely. Only final matches receive packing decisions. The MMR option changes packing order.
+**Separate reranking from packing.** If the [local cross-encoder](#optional-minilm-reranking) is cached, return to lexical at k 3 and toggle reranking on. Check the pool movements in **Run details**. In the reference run, the fourth lexical passage moved to third and the Alpha fact fell from third to fifth. At k 3, only the former reached packing. A hybrid branch candidate may also miss the pool entirely. Only final matches receive packing decisions. The MMR option changes packing order.
 
 **Check citation support without generation.** Return to the first run’s settings. Imagine the claim “Alpha retrieves 100 passages [3].” Its reference resolves to a supplied block, but that block gives the word count per passage. It gives no passage count. The claim “Each Alpha passage has 100 words [3]” is supported. Block numbers are local to this response. For the actual ID, follow the selected hit’s `evidence_id` to **Supplied evidence → Evidence mapping**. The [mocked browser test](../frontend/tests/library.spec.ts) exercises the unsupported claim without calling a provider.
 
 **Compare carefully.** Lab matches passage IDs from two successful runs in the same inspector. Check **Changed settings** and the bundle digest. Changing the paper filter changes eligibility. For example, choose Alpha in the first lexical run to move the third passage to first. A new collection or build clears the comparison. For different chunk profiles, follow the [saved interval example](developer-guide.md#compare-chunk-profiles-by-source-interval). **Save run JSON (redacted)** exports settings and counts. Full exports include private text and traces. Keep them local.
 
-**Optional private source check.** In a disposable Library collection, keep Structure and Lightweight, import [synthetic.pdf](../tests/fixtures/corpus/synthetic.pdf) and choose **Build index**. Inspect the structure, open Explore and ask `retrieval timing`. Open a source page and select **Inspect in Lab** to review that run. To check stale requests, save the alias and digest, rebuild the test collection with a different preset and submit the old `expected_bundle_id`. Expect 409. Refresh the catalog before retrying.
+**Optional private source check.** In a disposable Library collection, keep Structure and Lightweight, import [synthetic.pdf](../tests/fixtures/corpus/synthetic.pdf) and choose **Build index**. Inspect the structure, open Explore and ask `retrieval timing`. Open a source page and select **Inspect in Lab** to review that run. To check stale requests, save the alias and digest, rebuild the test collection with a different preset and submit the old `expected_bundle_id`. Expect 409. Refresh the catalog before retrying. Remove only the disposable test PDF and collection. Restart and confirm the source returns 404 and the collection is absent.
 
 ## Qdrant
 
-Exact NumPy requires no service. For this optional built-in example, use a verified `work/scifact-dense`, Docker with Compose and the offline model settings above. The first start may pull the image. Use the pinned server 1.18.2 and client 1.18.0. Docker Compose binds the [pinned image](../compose.yaml) to loopback port 6333. Its named volume survives a stop. **Stop the app before building or rebuilding a built-in projection.** Use one offline writer and a dedicated collection. Its name comes from the bundle and Qdrant configuration hashes.
+Exact NumPy requires no service. For this optional synthetic example, use the verified [fixture vectors](#offline-minilm-check) in `work/demo-dense`, Docker with Compose and the offline model settings above. The first start may pull the image. Use the pinned server 1.18.2 and client 1.18.0. Docker Compose binds the [pinned image](../compose.yaml) to loopback port 6333. Its named volume survives a stop. **Stop the app before building or rebuilding a built-in projection.** Use one offline writer and a dedicated collection. Its name comes from the bundle and Qdrant configuration hashes.
 
 ```sh
 uv sync --locked --group ingestion --group local-model --group test --group qdrant
 docker compose up -d qdrant
-# Wait until the local service is ready before continuing.
-.venv/bin/python -m backend.cli build-qdrant --bundle work/scifact-dense
-.venv/bin/python -m backend.cli search --bundle work/scifact-dense --mode dense \
-  --dense-backend qdrant-exact --query "cell growth"
+curl -fsS --max-time 3 http://127.0.0.1:6333/readyz
 ```
 
-Wait for the service to accept connections before building. For a smaller example substitute `work/demo-dense` in both commands and select Synthetic papers. For a private build use the [guarded projection endpoint](#collection-api) while serving or `library project COLLECTION_ID` with the server stopped. Reserve `{"repair":true}` or `--repair` for a damaged projection owned by that collection.
+**Wait for HTTP 200.** Compose can return before the first HTTP request succeeds. Retry the probe after an empty reply. If it still fails after 30 seconds, stop here and check `docker compose ps` and `docker compose logs qdrant`.
 
-The built-in build command verifies a matching existing collection. On startup the app checks every point against the local vectors, IDs and payloads. Existing collections can pass this check without their old `work/qdrant` files. A CLI search that requests Qdrant performs its own check. After startup select **BEIR SciFact**, **Dense** or **Hybrid RRF**, then choose the backend.
+```sh
+.venv/bin/python -m backend.cli build-qdrant --bundle work/demo-dense
+.venv/bin/python -m backend.cli search --bundle work/demo-dense --mode dense \
+  --dense-backend qdrant-exact --query "retrieval timing"
+```
+
+Restart the app and select **Synthetic papers**. For the optional research checks, use a verified `work/scifact-dense` in both commands with the server stopped, then restart and select **BEIR SciFact**. For a private build use the [guarded projection endpoint](#collection-api) while serving or `library project COLLECTION_ID` with the server stopped. Reserve `{"repair":true}` or `--repair` for a damaged projection owned by that collection.
+
+The built-in build command verifies a matching existing collection. On startup the app checks every point against the local vectors, IDs and payloads. Existing collections can pass this check without their old `work/qdrant` files. A CLI search that requests Qdrant performs its own check. In Lab select **Dense** or **Hybrid RRF**, then choose the backend.
 
 - **Incomplete or stale collection.** With the app stopped, rerun the build command with `--rebuild`. This deletes and recreates the projection owned by that bundle. A mismatched bundle ID blocks replacement. Restart after the build succeeds.
 - **Service absent at startup.** The catalog offers NumPy for dense search. Start Qdrant and restart the app to verify and enable the projection.
-- **Outage during use.** The catalog describes capabilities at the last registration. A failed Qdrant request returns 503. Choose NumPy or retry after the same service recovers. Changes to points during serving are unsupported.
+- **Outage during use.** The catalog describes capabilities at the last registration. A failed Qdrant request returns 503. Choose NumPy explicitly or restart the same service, wait for readiness and retry. If a private projection attempt failed, repeat the guarded projection request to verify and register the existing points. Changes to points during serving are unsupported.
+
+For a live synthetic regression on an isolated service with both encoders and Docling cached, run the private round trip alone. It creates and removes its own projections. The SciFact index is unnecessary for this check.
+
+```sh
+NOUS_PRIVATE_TEST=1 NOUS_QDRANT_TEST=1 .venv/bin/python -m pytest -q -rs tests/integration/test_private_index.py
+```
 
 ### Neighbor fidelity and latency
 

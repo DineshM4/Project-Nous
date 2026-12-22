@@ -14,6 +14,8 @@ Use [lean CI](reproduction.md#lean-ci) to reproduce the [main branch checks](../
 
 ## Architecture
 
+The [catalog](../ingestion/library.py) tracks mutable collection state. The [snapshot](../backend/snapshot.py) holds one immutable search build. [Library](../backend/collections.py) stages and verifies the build before registering it. A private alias follows the active build, so clients send `expected_bundle_id` to identify the version they saw. On a 409, refresh the catalog and search again. Keep the source, ranking, evidence and citations tied to one response. See the [release rehearsal](reproduction.md#release-readiness) for the restart and failure checks.
+
 [The encoder registry](../backend/dense.py) supplies one CPU embedding path for indexing and search. Sentence Transformers loads one pinned encoder at a time. Both use normalized float32 vectors. Count special tokens, rendered text and any query instruction before inference and reject overflow.
 
 | Encoder for new collections | Pooling and query | Dimensions | Input limit | Structural child / parent profile |
@@ -32,7 +34,8 @@ flowchart LR
     S["SciFact archive"] --> A["Title and abstract records"]
     P --> DB["SQLite passages + FTS5"]
     A --> DB
-    D["Private PDF"] --> C["Docling elements and source ranges"]
+    L["Library catalog"] --> D["Private PDF"]
+    D --> C["Docling elements and source ranges"]
     C --> B["Profile-specific children and bounded parents"]
     B --> DB
     DB --> V["Optional local embedding matrix"]
@@ -45,7 +48,7 @@ flowchart LR
     Batch["eval.ir"] --> Rank
     Rank --> Pack["context.pack_ranked"]
     Pack --> Trace["API or CLI trace"]
-    Pack -->|API opt-in| Answer["Cited answer from packed blocks"]
+    Pack -->|API opt-in| Answer["Google generation and citation validation"]
     Rank --> Score["Document metrics"]
   end
   DB --> Rank
@@ -145,6 +148,12 @@ Lab compares the last two successful runs by passage ID within one collection an
 With hybrid top five, flat packing and 1,024 tokens, shared Balanced completed one more question than MiniLM on each split. Packed group recall rose from 79.2% to 81.7% on development and from 80% to 85% on held-out. MiniLM retained the default for lower CPU latency, memory and indexing cost. Native Balanced's development advantage in complete questions did not persist on held-out. Native BGE-M3 matched shared Balanced's held-out recall at higher cost. Qwen3 found more evidence before packing but lost much of that gain at the smaller budget. There were only 20 answerable questions per split on eight papers.
 
 **Legacy only.** `eval.pilot` and `eval.check_papers` depend on the retired BGE-M3 workflow. Keep both sources unchanged for checksum verification. `eval.native` now exits with the historical source revision. Use the [revision map](reproduction.md#full-paper-development-pilot) for the original runners and [private recovery procedure](reproduction.md#four-encoder-archive) for V2. Lab reads checked Phase 7/7B summaries locally. Its report variant names never select a live encoder. The V2 held-out execution is complete.
+
+### Questions for a walkthrough
+
+- **Why keep exact NumPy?** It runs locally without a service and gives a reference ordering. The [saved comparison](reproduction.md#same-graph-comparison) found no median request latency gain from HNSW at ef 64 on this workload. Agreement with NumPy measures neighbor fidelity. Judged relevance needs a different test.
+- **Why can a longer passage hurt?** The [interval example](#compare-chunk-profiles-by-source-interval) has the right text in both rankings. Only the shorter trial fits the remaining budget. More context competes with other evidence.
+- **What can the measurements establish?** Finding a paper, covering its required spans and supporting a generated claim are separate outcomes. The saved comparisons measure retrieval and evidence coverage. Assessing answer quality would require a separately authorized review.
 
 ## Reading a SciFact experiment
 

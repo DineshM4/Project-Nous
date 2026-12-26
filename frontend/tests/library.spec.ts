@@ -38,6 +38,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await page.goto(origin)
   await button('Open Library').click()
   await expect(page.getByText('Import your first paper', { exact: true })).toBeVisible()
+  await button('New collection').click()
   await page.getByLabel('Collection name').fill(test.info().testId)
   const encoder = page.locator('select[name=model]')
   await expect(encoder).toHaveValue('minilm')
@@ -46,6 +47,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await button('Create collection').click()
   await expect(button('Build index')).toBeDisabled()
   for (const attempt of [1, 2]) {
+    await button('Import paper').click()
     await page.locator('input[type=file]').setInputFiles('../tests/fixtures/corpus/synthetic.pdf')
     await button('Import PDF').click()
     await expect(page.getByRole('status')).toContainText(attempt === 1 ? 'Document imported' : 'Already in')
@@ -95,6 +97,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await expect(page.getByRole('alert')).toContainText('did not match')
   await expect(page.locator('.run-details')).toContainText(run.request_id)
   await button('Library').click()
+  await page.getByText('Index settings', { exact: true }).click()
   await page.locator('form[name=build] select[name=chunk_profile]').selectOption('bge-base')
   await page.locator('form[name=build] select[name=preset]').selectOption('sliding')
   await build('Rebuild')
@@ -102,6 +105,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await expect(page.getByText('bge-base embeddings · bge-base tokenizer · Child cap 384 · Parent cap 1152')).toBeVisible()
   const stale = await page.request.post(origin + '/search', { data: run.config })
   expect(stale.status()).toBe(409)
+  await button('Paper details for synthetic.pdf').click()
   page.once('dialog', dialog => dialog.dismiss())
   await button('Remove document').click()
   await expect(button('Remove document')).toBeVisible()
@@ -109,6 +113,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await button('Remove document').click()
   await expect(button('Build index')).toBeDisabled()
   expect((await page.request.get(url)).status()).toBe(404)
+  await button('Collection actions').click()
   await button('Remove collection').click()
   await expect(page.getByText('Import your first paper', { exact: true })).toBeVisible()
   await page.reload()
@@ -121,6 +126,10 @@ test('built-in collections are read-only in Library', async ({ page }) => {
   await expect(page.getByRole('searchbox')).toBeVisible()
   await page.getByRole('button', { name: 'Library', exact: true }).click()
   await expect(page.getByText(/Read-only benchmark/)).toBeVisible()
+  const create = page.getByRole('button', { name: 'New collection' })
+  await create.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog', { name: 'New collection' })).toBeVisible()
   const encoder = page.locator('select[name=model]')
   await expect(encoder.locator('option')).toHaveText(['Lightweight (MiniLM)', 'Balanced (BGE-base)'])
   for (const key of ['minilm', 'bge-base']) {
@@ -131,7 +140,9 @@ test('built-in collections are read-only in Library', async ({ page }) => {
   await expect(encoder).toBeDisabled()
   await page.getByLabel('Lexical only').uncheck()
   await expect(encoder).toHaveValue('bge-base')
-  await expect(page.getByRole('button', { name: /Remove|Rebuild|Import PDF/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(create).toBeFocused()
+  await expect(page.getByRole('button', { name: /Remove|Rebuild|Import PDF|Import paper|Collection actions|Build index/ })).toHaveCount(0)
 })
 
 for (const status of ['timeout', 'supported', 'forged']) {
@@ -198,7 +209,10 @@ test('a retired collection keeps PDF access without a rebuild selector', async (
   await expect(page.getByText('Retired encoder. Create a new collection.')).toBeVisible()
   await expect(page.getByRole('link', { name: /Open PDF/ })).toHaveAttribute('href',
     '/collections/' + id + '/documents/' + doc + '/source')
-  await expect(page.getByRole('button', { name: /Remove|Rebuild|Build index|Import PDF|Explore collection/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Remove|Rebuild|Build index|Import PDF|Import paper|Collection actions|Explore collection/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Paper details for old.pdf' }).click()
+  await expect(page.getByRole('button', { name: 'Remove document' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await expect(page.locator('select[name=model]')).toHaveCount(1)
   await expect(page.locator('select[name=model]')).toHaveValue('minilm')
 })
@@ -239,7 +253,8 @@ test('private controls follow the current collection state', async ({ page }) =>
   status = 'building'
   await button(/Refresh library/).click()
   await expect(page.getByText(/Wait for the build/)).toBeVisible()
-  await expect(button(/Import PDF|Inspect structure|Build index|Remove|Explore collection|Qdrant/)).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Papers', exact: true })).toHaveCount(0)
+  await expect(button(/Import PDF|Import paper|Collection actions|Inspect structure|Build index|Remove|Explore collection|Qdrant/)).toHaveCount(0)
   status = 'ready'
   await button(/Refresh library/).click()
   await expect(button(/Explore collection/)).toBeEnabled()

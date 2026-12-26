@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './searchApi'
+import { Icon } from './Icon'
 
 const benchmarks: Record<string, string> = { fixture: 'Synthetic papers', papers: 'Approved papers', scifact: 'BEIR SciFact' }
 const isPrivate = (c: Collection) => c.bundle_alias === 'u_' + c.id
@@ -59,6 +60,19 @@ function Structure({ data }: { data: Inspection }) {
   </section>
 }
 
+function Dialog({ label, action, children }: { label: string; action?: string; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  return <>
+    <button type="button" className={action ?? 'more'} aria-label={label} aria-haspopup="dialog"
+      onClick={() => dialog.current?.showModal()}>{action ? <><Icon name="add" />{label}</> : '•••'}</button>
+    <dialog ref={dialog} aria-label={label} onSubmit={() => dialog.current?.close()}>
+      <button type="button" aria-label="Close" onClick={() => dialog.current?.close()}>×</button>
+      <h2>{label}</h2>
+      {children}
+    </dialog>
+  </>
+}
+
 function Document({ c, doc, remove }: { c: Collection; doc: Member; remove?: () => void }) {
   const [open, show] = useState(false)
   const [data, set] = useState<Inspection>()
@@ -71,17 +85,19 @@ function Document({ c, doc, remove }: { c: Collection; doc: Member; remove?: () 
     return () => request.abort()
   }, [open, c, doc])
   return <article className="document">
-    <h3>{doc.title || doc.reference}</h3>
-    <p className="hint">{doc.source_kind} · {doc.reference} · {doc.revision ?? 'SHA-256 below'} · {doc.page_count} pages · {Math.ceil(doc.size_bytes / 1024)} KiB</p>
-    <small>{doc.sha256}</small>
-    {doc.warnings?.map(w => <p key={w}>{w}</p>)}
     <div className="actions">
+      <h3><Icon name="pdf" />{doc.title || doc.reference}</h3>
       <a target="_blank" rel="noreferrer" href={'/collections/' + c.id + '/documents/' + doc.document_id + '/source'}>Open PDF ↗</a>
-      {remove && <>
-        <button onClick={() => { show(!open); fail(''); set(undefined) }}>{open ? 'Close structure' : 'Inspect structure'}</button>
-        <button className="danger" onClick={remove}>Remove document</button>
-      </>}
+      {remove && <button aria-expanded={open} onClick={() => { show(!open); fail(''); set(undefined) }}>
+        {open ? 'Close structure' : 'Inspect structure'}
+      </button>}
+      <Dialog label={'Paper details for ' + doc.reference}>
+        <p>{doc.source_kind} · {doc.revision ?? 'SHA-256 below'} · {doc.page_count} pages · {Math.ceil(doc.size_bytes / 1024)} KiB</p>
+        <small>{doc.sha256}</small>
+        {remove && <button className="danger" onClick={remove}>Remove document</button>}
+      </Dialog>
     </div>
+    {doc.warnings?.map(w => <p key={w}>{w}</p>)}
     {open && (error ? <p role="alert">{error}</p> : data ? <Structure data={data} /> : <p role="status">Reading structure…</p>)}
   </article>
 }
@@ -103,6 +119,8 @@ export function Library({ alias, select, explore }: {
   const c = selection(items, alias)
   const path = c ? '/' + c.id : ''
   const projected = c?.dense_backends.includes('qdrant')
+  const editable = c && !c.read_only && c.status !== 'building'
+  const description = c && [c.passage_count + ' chunks', c.preset, c.model, ...c.modes, ...c.dense_backends].filter(Boolean).join(' · ')
 
   useEffect(() => {
     const request = new AbortController()
@@ -147,78 +165,106 @@ export function Library({ alias, select, explore }: {
     }
   }
 
-  return <main className="lab">
-    <h1>Library</h1>
-    <p className="intro">Organize local PDFs and arXiv papers into searchable collections.</p>
-    {error && <div role="alert" className="error">{error}</div>}
-    {(pending || notice) && <p className="notice" role="status">{pending || notice}</p>}
-    <fieldset className="workspace shelf" disabled={!!pending}>
-      <aside className="library">
-        <h2>Your collections</h2>
-        {!pending && !items.some(isPrivate) && <p className="hint">Create a collection to import your first PDF or arXiv paper.</p>}
-        {items.map(item => <button className="pick" aria-pressed={item === c} key={item.id}
-          onClick={() => { if (item !== c) { progress('Loading…'); setItems([]); setDocs([]); select(item.bundle_alias); fail(''); notify('') } }}>
-          {title(item)}<span>{isPrivate(item) ? 'Private' : 'Benchmark · read only'} · {item.status}</span>
-        </button>)}
-        <button className="save-run" onClick={() => { progress('Refreshing…'); setItems([]); fail(''); notify(''); refresh(v => v + 1) }}>Refresh library</button>
-        <form name="create" className="method" onSubmit={submit}>
-          <label>Collection name<input name="name" required maxLength={120} placeholder="New collection" /></label>
-          <Settings />
-          <button className="run-search">Create collection</button>
-        </form>
-      </aside>
-      {c ? <div key={c.id} className="library">
-        <div className="results-title"><h2>{title(c)}</h2>
-          {c.status === 'ready' && <button className="run-search" onClick={() => explore(c.bundle_alias)}>Explore collection →</button>}
-        </div>
-        <div>
-          <p>{isPrivate(c) ? 'Private' : 'Read-only benchmark'} · {c.status} · {c.member_count} documents · {c.passage_count} chunks</p>
-          <p className="hint">{[c.preset, c.model, ...c.modes, ...c.dense_backends].filter(Boolean).join(' · ')}</p>
-          {c.chunking && <p className="hint">
-            {c.model !== 'lexical' && <>{c.model} embeddings · </>}
-            {c.chunking.profile} tokenizer · Child cap {c.chunking.limit} · Parent cap {c.chunking.parent_limit}
-            {c.chunking.overlap !== null && ' · Overlap ' + c.chunking.overlap}
-            {c.chunking.boundary_model && ' · Boundaries ' + c.chunking.boundary_model + ' at ' + c.chunking.threshold}
-          </p>}
-          {c.status === 'building' && <p>Wait for the build to finish, then refresh the library.</p>}
-          {c.status === 'retired' && <p>Open each PDF below to save a copy. The original collection stays read-only.</p>}
-          {c.active_digest && c.status !== 'retired' && <small>Active build {c.active_digest}</small>}
-          {c.last_error && <p className="error">{c.last_error}</p>}
-        </div>
-        {!isPrivate(c) && c.members?.map(p => <div key={p.id}>{p.title}<small>{p.id}</small></div>)}
-        {isPrivate(c) && c.read_only && docs.map(doc => <Document key={doc.document_id} doc={doc} c={c} />)}
-        {!c.read_only && c.status !== 'building' && <>
-          <h2>Import a paper</h2>
-          <form name="upload" className="intake" onSubmit={submit}>
-            <label>PDF · up to 32 MiB and 100 pages<input type="file" name="pdf" required accept="application/pdf" /></label>
-            <button className="run-search">Import PDF</button>
+  return <main className="shelf">
+    <fieldset disabled={!!pending}>
+      <div className="results-title">
+        <div><h1>Library</h1><p className="intro">Import papers and build a searchable index.</p></div>
+        <Dialog label="New collection" action="run-search">
+          <form name="create" onSubmit={submit}>
+            <label>Collection name<input name="name" required maxLength={120} placeholder="New collection" /></label>
+            <Settings />
+            <button className="run-search">Create collection</button>
           </form>
-          <form name="arxiv" className="intake" onSubmit={submit}>
-            <label>arXiv link<input name="arxiv" type="url" required maxLength={256} placeholder="https://arxiv.org/abs/…" /></label>
-            <button className="run-search">Import from arXiv</button>
-          </form>
-          {docs.map(doc => <Document key={doc.document_id} doc={doc} c={c}
-            remove={() => apply('Remove ' + doc.reference + '?', path + '/documents/' + doc.document_id)} />)}
-          <form name="build" className="method" onSubmit={submit}>
-            <Settings key={c.id + c.model + c.preset + c.chunk_profile} collection={c} />
-            <button className="run-search" disabled={!c.member_count}>{c.status === 'failed' ? 'Retry build' : c.active_digest ? 'Rebuild' : 'Build index'}</button>
-          </form>
-          {c.active_digest && <small>Changes to the preset or encoder take effect after a rebuild.</small>}
-          <div className="actions">
-            {c.status === 'ready' && c.modes.includes('dense') && <>
+        </Dialog>
+      </div>
+      {error && <div role="alert" className="error">{error}</div>}
+      {(pending || notice) && <p className="notice" role="status">{pending || notice}</p>}
+      <div className="library">
+        <aside className="collections">
+          <div className="results-title"><h2>Collections</h2>
+            <button aria-label="Refresh library" onClick={() => {
+              progress('Refreshing…'); setItems([]); fail(''); notify(''); refresh(v => v + 1)
+            }}><Icon name="refresh" /></button>
+          </div>
+          {[...items].sort((a, b) => Number(isPrivate(b)) - Number(isPrivate(a))).map(item =>
+            <button className="pick" aria-pressed={item === c} key={item.id} title={item.status}
+              onClick={() => { if (item !== c) { progress('Loading…'); setItems([]); setDocs([]); select(item.bundle_alias); fail(''); notify('') } }}>
+              <Icon name={item.read_only ? 'lock' : 'folder'} />
+              <span>{title(item)}{item.read_only && <span>Read only</span>}
+                {item.status !== 'ready' && item !== c && <span>{item.status}</span>}
+              </span>
+            </button>)}
+        </aside>
+        {c ? <section key={c.id}>
+          <div className="collection-title">
+            <h2>{title(c)}</h2>
+            {editable && <Dialog label="Collection actions">
+              <p>{c.name}</p>
+              {!c.active_digest && <p className="hint">{description}</p>}
+              <button className="danger" onClick={() => apply('Remove collection “' + c.name + '”?', path)}>Remove collection</button>
+            </Dialog>}
+            {c.status === 'ready' && <button className="run-search" onClick={() => explore(c.bundle_alias)}>Explore collection →</button>}
+          </div>
+          <p className="collection-meta">{isPrivate(c) ? 'Private' : 'Read-only benchmark'}<span>·</span>{c.member_count} document{c.member_count !== 1 && 's'}</p>
+          {c.status !== 'building' && (editable || docs.length > 0 || !!c.members?.length) && <div className="results-title papers">
+            <h3>Papers</h3>
+            {editable && <Dialog label="Import paper" action="outline">
+              <form name="upload" onSubmit={submit}>
+                <label>PDF · up to 32 MiB and 100 pages<input type="file" name="pdf" required accept="application/pdf" /></label>
+                <button className="run-search">Import PDF</button>
+              </form>
+              <form name="arxiv" onSubmit={submit}>
+                <label>arXiv link<input name="arxiv" type="url" required maxLength={256} placeholder="https://arxiv.org/abs/…" /></label>
+                <button className="run-search">Import from arXiv</button>
+              </form>
+            </Dialog>}
+          </div>}
+          {!isPrivate(c) && c.members?.map(p => <div className="document" key={p.id}>{p.title}<small>{p.id}</small></div>)}
+          {isPrivate(c) && c.status !== 'building' && docs.map(doc => <Document key={doc.document_id} doc={doc} c={c}
+            remove={editable ? () => apply('Remove ' + doc.reference + '?', path + '/documents/' + doc.document_id) : undefined} />)}
+          <div className="index">
+            <div className="actions"><h3>Index</h3><span className={c.status}>{{
+              dirty: 'Needs indexing', empty: 'Empty', failed: 'Build failed', building: 'Building',
+              ready: 'Ready', retired: 'Retired', unavailable: 'Unavailable',
+            }[c.status]}</span></div>
+            {c.status === 'dirty' && <p>Build the index to include {c.member_count === 1 ? 'this paper' : 'these papers'} in search.</p>}
+            {c.status === 'empty' && <p>Import a PDF or arXiv paper to get started.</p>}
+            {c.status === 'building' && <p>Wait for the build to finish, then refresh the library.</p>}
+            {c.status === 'retired' && <p>Open each PDF to save a copy. The original collection stays read-only.</p>}
+            {c.last_error && <p className="error">{c.last_error}</p>}
+            {(!editable || c.active_digest) && <p className="hint">{description}</p>}
+            {c.chunking && <p className="hint">
+              {c.model !== 'lexical' && <>{c.model} embeddings · </>}
+              {c.chunking.profile} tokenizer · Child cap {c.chunking.limit} · Parent cap {c.chunking.parent_limit}
+              {c.chunking.overlap !== null && ' · Overlap ' + c.chunking.overlap}
+              {c.chunking.boundary_model && ' · Boundaries ' + c.chunking.boundary_model + ' at ' + c.chunking.threshold}
+            </p>}
+            {c.active_digest && c.status !== 'retired' && <small>Active build {c.active_digest}</small>}
+          </div>
+          {editable && <>
+            <form name="build" onSubmit={submit}>
+              <details><summary><Icon name="settings" />Index settings<Icon name="down" /></summary>
+                <Settings key={c.id + c.model + c.preset + c.chunk_profile} collection={c} />
+                {c.active_digest && <small>Changes to the preset or encoder take effect after a rebuild.</small>}
+              </details>
+              <button className="run-search" disabled={!c.member_count}>
+                {c.status === 'failed' ? 'Retry build' : c.active_digest ? 'Rebuild' : 'Build index'}<Icon name="arrow" />
+              </button>
+            </form>
+            {c.status === 'ready' && c.modes.includes('dense') && <div className="actions">
               {!projected && <button onClick={() => apply('Verifying projection…', path + '/projection', {})}>Enable Qdrant</button>}
               <button onClick={() => {
                 if (window.confirm('Rebuild this collection’s owned Qdrant projection?')) {
                   apply('Repairing projection…', path + '/projection', { repair: true })
                 }
               }}>Repair Qdrant</button>
-            </>}
-            <button className="danger" onClick={() => apply('Remove collection “' + c.name + '”?', path)}>Remove collection</button>
-          </div>
-        </>}
-      </div> : !pending && <div className="examples"><div className="example-heading"><div>
-        <h2>Import your first paper</h2><p>Choose a name and create a collection. Add a PDF with selectable text, then build its index to explore the evidence.</p>
-      </div></div></div>}
+            </div>}
+          </>}
+        </section> : !pending && <section>
+          <h2>Import your first paper</h2>
+          <p>Choose a name and create a collection. Add a PDF with selectable text, then build its index to explore the evidence.</p>
+        </section>}
+      </div>
     </fieldset>
   </main>
 }

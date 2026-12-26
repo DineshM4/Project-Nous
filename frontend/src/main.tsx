@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { SearchLab } from './SearchLab'
 import { Library } from './Library'
 import type { Run } from './searchApi'
+import { Icon } from './Icon'
 import './style.css'
 
 type View = 'Library' | 'Explore' | 'Lab'
@@ -11,19 +12,11 @@ function Header({ view, go }: { view: View; go: (view: View) => void }) {
   const guide = useRef<HTMLDialogElement>(null)
   return <header>
     <div className="bar">
-      <span className="brand">
-        <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
-          <rect width="36" height="36" rx="9" fill="currentColor" />
-          <path d="M8 23l10 5 10-5M8 18l10 5 10-5M8 13l10 5 10-5-10-5z"
-            fill="none" stroke="#f7f9ec" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
-        </svg>Project Nous
-      </span>
-      <span className="local">Local search</span>
-      <button className="guide" onClick={() => guide.current?.showModal()}>
-        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
-          <path d="M10 5Q6 2 1.5 4v12Q6 14 10 17q4-3 8.5-1V4Q14 2 10 5v12" fill="none" stroke="currentColor" strokeWidth="1.4"/>
-        </svg>Lab guide
-      </button>
+      <span className="brand"><Icon name="layers" /><span>nous<span>.</span></span></span>
+      <div className="tools">
+        <span className="local"><Icon name="search" />Local search</span>
+        <button className="guide" onClick={() => guide.current?.showModal()}><Icon name="book" />Lab guide</button>
+      </div>
       <nav aria-label="Workspace">{(['Library', 'Explore', 'Lab'] as const).map(page =>
         <button key={page} aria-current={page === view ? 'page' : undefined} onClick={() => go(page)}>{page}</button>)}</nav>
     </div>

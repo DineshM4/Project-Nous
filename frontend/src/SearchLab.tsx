@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { loadCatalog, search, StaleBundle, type Bundle, type Hit, type Run } from './searchApi'
+import { Icon } from './Icon'
 
 const names: Record<string, string> = {
   'nous-fixture': 'Synthetic papers', 'nous-approved-papers': 'Approved papers', 'beir-scifact': 'BEIR SciFact',
 }
 
-function Source({ hit, expanded = false }: { hit: Hit; expanded?: boolean }) {
+function Source({ hit, expanded = false, children }: { hit: Hit; expanded?: boolean; children?: ReactNode }) {
   const loc = hit.locator
   const credit = hit.attribution
   if (loc.kind === 'pdf_slices') {
@@ -17,6 +18,7 @@ function Source({ hit, expanded = false }: { hit: Hit; expanded?: boolean }) {
         Open private PDF{page ? ' at page ' + page : ''} ↗
       </a>)}
       <details className="source-info"><summary>Source details</summary>
+        {children}
         <blockquote>{hit.text}</blockquote>
         <small>{hit.document_id}{!expanded && ' · Passage ' + hit.passage_id}</small>
         <p>Revision {loc.revision} · {typeof credit === 'string' && credit}</p>
@@ -35,6 +37,7 @@ function Source({ hit, expanded = false }: { hit: Hit; expanded?: boolean }) {
       </a>}
     <details className="source-info">
       <summary>{loc.kind === 'pdf_page' ? 'Source details' : 'Open record ' + loc.record_id}</summary>
+      {children}
       <blockquote>{hit.text}</blockquote>
       <small>{hit.document_id}{!expanded && ' · Passage ' + hit.passage_id}</small>
       {loc.element_range && <p>Element {loc.element_id} [{loc.element_range.join(', ')})</p>}
@@ -77,33 +80,36 @@ function Passage({ hit, trace, previous, comparing, branches, before, block }: {
   return <li className="hit" data-passage-id={hit.passage_id}>
     <div className="hit-head">
       <strong>#{hit.rank}</strong>
-      <code title={'Score ' + hit.score}>{before ? 'From #' + before + ' · Logit' : 'Score'} {Number(hit.score.toPrecision(6))}</code>
+      <h3>{title ?? hit.document_id}</h3>
       <span className={selected ? 'selected' : 'omitted'}>{membership(trace)}</span>
     </div>
-    {branches.lexical && branches.dense && <div className="components">
-      {Object.entries(branches).map(([name, list]) => {
-        const row = list.find(candidate => candidate.passage_id === hit.passage_id)
-        return <small key={name}>{name === 'dense' ? 'Cosine' : 'BM25'} {row
-          ? '#' + row.rank + ' · ' + Number(row.score.toPrecision(5)) + (row.contribution ? ' · RRF +' + row.contribution.toFixed(6) : '')
-          : 'outside candidate list · RRF +0'}</small>
-      })}
-    </div>}
-    {comparing && <p className="delta">{previous
-      ? (previous.rank === hit.rank ? 'Rank unchanged' : 'Rank ' + previous.rank + ' → ' + hit.rank)
-        + ' · ' + (membership(previous) === membership(trace) ? 'Selection unchanged' :
-          membership(previous) + ' → ' + membership(trace))
-      : 'New in ranking'}</p>}
-    <h3>{title ?? hit.document_id}</h3>
-    <p className="excerpt">{hit.locator.kind === 'dataset_record' && hit.title && hit.text.startsWith(hit.title + '\n')
-      ? hit.text.slice(hit.title.length).trimStart() : hit.text}</p>
-    {trace.attempts.map(a => <p className="reason" key={a.proposal}>
-      {a.proposal === 'core' ? 'Packing · core' : a.proposal} · {a.reason.replaceAll('_', ' ')}
-      {a.tokens_before !== null && ' · ' + a.tokens_before + ' tokens before'}
-      {a.trial_tokens !== null && ' · ' + a.trial_tokens + ' tokens if added'}
-    </p>)}
-    {trace.duplicate_of && <small>Same text as {trace.duplicate_of}</small>}
-    {trace.evidence_id && <small>Supplied in block [{block}] · Evidence {trace.evidence_id}</small>}
-    <Source hit={hit} />
+    <div className="excerpt">
+      <p>{hit.locator.kind === 'dataset_record' && hit.title && hit.text.startsWith(hit.title + '\n')
+        ? hit.text.slice(hit.title.length).trimStart() : hit.text}</p>
+    </div>
+    <Source hit={hit}>
+      <code title={'Score ' + hit.score}>{before ? 'From #' + before + ' · Logit' : 'Score'} {Number(hit.score.toPrecision(6))}</code>
+      {branches.lexical && branches.dense && <div className="components">
+        {Object.entries(branches).map(([name, list]) => {
+          const row = list.find(candidate => candidate.passage_id === hit.passage_id)
+          return <small key={name}>{name === 'dense' ? 'Cosine' : 'BM25'} {row
+            ? '#' + row.rank + ' · ' + Number(row.score.toPrecision(5)) + (row.contribution ? ' · RRF +' + row.contribution.toFixed(6) : '')
+            : 'outside candidate list · RRF +0'}</small>
+        })}
+      </div>}
+      {comparing && <p className="delta">{previous
+        ? (previous.rank === hit.rank ? 'Rank unchanged' : 'Rank ' + previous.rank + ' → ' + hit.rank)
+          + ' · ' + (membership(previous) === membership(trace) ? 'Selection unchanged' :
+            membership(previous) + ' → ' + membership(trace))
+        : 'New in ranking'}</p>}
+      {trace.attempts.map(a => <p className="reason" key={a.proposal}>
+        {a.proposal === 'core' ? 'Packing · core' : a.proposal} · {a.reason.replaceAll('_', ' ')}
+        {a.tokens_before !== null && ' · ' + a.tokens_before + ' tokens before'}
+        {a.trial_tokens !== null && ' · ' + a.trial_tokens + ' tokens if added'}
+      </p>)}
+      {trace.duplicate_of && <small>Same text as {trace.duplicate_of}</small>}
+      {trace.evidence_id && <small>Supplied in block [{block}] · Evidence {trace.evidence_id}</small>}
+    </Source>
   </li>
 }
 
@@ -137,23 +143,29 @@ function candidateOutcomes(run: Run) {
   return outcomes
 }
 
+function Budget({ run, label }: { run: Run; label: string }) {
+  const { used_tokens, cap_tokens, supplied_ids } = run.context
+  return <span className="usage">
+    <strong>{label}</strong>
+    <span>{run.results.length} ranked <span className="dot">·</span> {supplied_ids.length} selected</span>
+    {used_tokens === null ? <span>Ranking only</span> : <>
+      <span>{used_tokens.toLocaleString('en-US')} / {cap_tokens.toLocaleString('en-US')} tokens</span>
+      <progress aria-label={label + ' context tokens used'} max={cap_tokens} value={used_tokens} />
+    </>}
+  </span>
+}
+
 function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, string> }) {
   const c = run.config
-  return <>
-    <p className="run-query">“{c.query}”</p>
-    <p className="run-meta">{modeNames[c.mode]}{c.dense_backend && ' · ' + engines[c.dense_backend]}
-      {c.mode === 'hybrid' && ' · depth ' + c.component_depth + ' · constant ' + c.rrf_constant}
-      {run.reranker && ' · MiniLM reranked ' + run.reranker.movements.length + ' candidates'}
-      {' · '}{names[run.dataset_id] ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
-      {' · k = '}{c.k} · {run.results.length} ranked · {run.context.supplied_ids.length} selected</p>
-    {run.context.used_tokens === null
-      ? <p className="notice">Ranking only. Install the pinned MiniLM tokenizer to assemble evidence.</p>
-      : <div className="usage">
-        <progress aria-label="Context tokens used" max={c.context_tokens} value={run.context.used_tokens} />
-        <strong>{run.context.used_tokens} / {c.context_tokens} tokens</strong>
-      </div>}
+  return (
     <details className="run-details">
       <summary>Run details</summary>
+      <p className="run-query">“{c.query}”</p>
+      <p className="run-meta">{modeNames[c.mode]}{c.dense_backend && ' · ' + engines[c.dense_backend]}
+        {c.mode === 'hybrid' && ' · depth ' + c.component_depth + ' · constant ' + c.rrf_constant}
+        {run.reranker && ' · MiniLM reranked ' + run.reranker.movements.length + ' candidates'}
+        {' · '}{names[run.dataset_id] ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
+        {' · k = '}{c.k} · {run.results.length} ranked · {run.context.supplied_ids.length} selected</p>
       <p><strong>Candidate retrieval</strong> · {outcomes.size} distinct {outcomes.size === 1 ? 'passage' : 'passages'} across the returned lists.
         {' '}A paper filter applies before retrieval.</p>
       {c.mode === 'hybrid' && <p><strong>Fusion</strong> · RRF adds 1 / ({c.rrf_constant} + rank) for each
@@ -193,7 +205,7 @@ function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, string> })
         <button className="save-run" onClick={() => saveRun(run, true)}>Save full text JSON</button>
       </details>
     </details>
-  </>
+  )
 }
 
 function Evidence({ run }: { run: Run }) {
@@ -266,9 +278,11 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
   const ids = new Set(run.results.map(h => h.passage_id))
   const dropped = previous?.context.decisions.filter(d => !ids.has(d.passage_id)) ?? []
   return <>
-    <div className="results-title"><h2>Ranked passages</h2><span>{run.retrieval_ms.toFixed(2)} ms retrieval</span></div>
+    <div className="results-title"><h2>Ranked passages</h2><span>Top k {run.config.k}</span></div>
+    <Budget run={run} label="Current run" />
+    {run.context.used_tokens === null && <p className="notice">Ranking only. Install the pinned MiniLM tokenizer to assemble evidence.</p>}
     {previous && <details className="previous">
-      <summary>Previous run · {previous.context.cap_tokens} tokens · {previous.context.supplied_ids.length} selected</summary>
+      <summary><Budget run={previous} label="Previous run" /></summary>
       <p className="hint">Same build only. Lab matches passage IDs across the last two successful runs.
         Changing collections or rebuilding with a new digest clears the comparison.</p>
       <p>Changed settings · {Object.entries(run.config)
@@ -291,7 +305,7 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
       run.context.used_tokens !== null && !run.context.supplied_ids.length && <p className="notice">No passages selected. Increase the token budget to fit a passage.</p>}
     <Answer run={run} />
     {run.context.evidence.length > 0 && <details className="evidence" open={!!run.answer?.claims.length}>
-      <summary>Supplied evidence · {run.context.evidence.length} blocks · {run.config.expansion}</summary>
+      <summary>Supplied evidence<span> · {run.context.evidence.length} blocks · {run.config.expansion}</span></summary>
       <p className="hint">Selected passages can share a block. Bracketed numbers identify blocks in this run.
         A claim can cite a block only if it was supplied.</p>
       <Evidence run={run} />
@@ -306,7 +320,7 @@ function Ranking({ run, previous }: { run: Run; previous?: Run }) {
 
 const examples: Record<string, string[]> = {
   'nous-fixture': ['training inference plain text passages', 'Which method retrieves evidence before generation?', 'inference time'],
-  'nous-approved-papers': ['How can retrieval help a frozen language model?', 'When should a model retrieve more evidence?', 'Adaptive retrieval for complex questions'],
+  'nous-approved-papers': ['Why does RETRO precompute its nearest neighbors?', 'When should a model retrieve more evidence?', 'Adaptive retrieval for complex questions'],
   'beir-scifact': ['How does sleep affect memory?', 'Physical activity and cardiovascular health', 'What factors influence cell growth?'],
 }
 
@@ -325,29 +339,11 @@ function coverage(b: Bundle) {
 function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) => void }) {
   if (corpus.bundle_alias.startsWith('u_')) return <p>Enter a query to search {corpus.name}.</p>
   return <section className="examples" aria-labelledby="examples">
-    <div className="example-heading">
-      <div>
-        <h2 id="examples">Try an example</h2>
-        <p>Choose a query to run with your current settings.</p>
-      </div>
-      <svg viewBox="0 0 144 86" aria-hidden="true" fill="none" strokeWidth="1.6" strokeLinejoin="round">
-        <g stroke="#54806c">
-          <rect x="58" y="9" width="53" height="64" rx="4" fill="#bad1bb" transform="rotate(16 85 41)" />
-          <rect x="44" y="6" width="53" height="64" rx="4" fill="#e0ebd8" transform="rotate(3 71 38)" />
-          <g transform="rotate(-11 56 45)">
-            <rect x="26" y="11" width="55" height="68" rx="4" fill="#fffef9" />
-            <path d="M36 25h21m-21 9h35m-35 8h30m-30 8h34m-34 8h26m-26 8h19" strokeLinecap="round"/>
-          </g>
-        </g>
-        <g stroke="#174e40" strokeWidth="3">
-          <circle cx="81" cy="47" r="19" fill="#fcfdf5" />
-          <path d="M95 61l18 16" strokeWidth="7" strokeLinecap="round"/>
-          <path d="M72 42h18m-18 9h13" stroke="#bc7c36" strokeWidth="4"/>
-        </g>
-      </svg>
-    </div>
-    {(examples[corpus.dataset_id] ?? []).map(q =>
-      <button className="example" key={q} onClick={() => choose(q)}>{q}<span aria-hidden="true">↗</span></button>)}
+    <h2 id="examples">Examples</h2>
+    {(examples[corpus.dataset_id] ?? []).map((q, i) =>
+      <button className="example" key={q} onClick={() => choose(q)}>
+        <Icon name={(['book', 'layers', 'nodes'] as const)[i]} />{q}<Icon name="open" />
+      </button>)}
   </section>
 }
 
@@ -409,7 +405,9 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
     if (mode === 'hybrid' && depth < (rerank ? Math.max(k, 20) : k)) {
       setError(rerank ? 'Reranking requires depth of at least ' + Math.max(k, 20) + '.' :
         'Depth must be at least Top k. Increase depth or reduce Top k.')
-      event.currentTarget.querySelector<HTMLInputElement>('[name=depth]')?.focus()
+      const field = event.currentTarget.querySelector<HTMLInputElement>('[name=depth]')!
+      field.closest('details')!.open = true
+      field.focus()
       return
     }
     await execute({
@@ -451,78 +449,90 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
     }
   }
 
-  return <div className="workspace">
+  const action = <button className="run-search" type="submit">
+    {pending ? 'Searching…' : explore ? 'Search' : runs.length ? 'Run again' : 'Run search'}<Icon name="arrow" />
+  </button>
+  return <>
     <form className="search" onSubmit={submit} onChange={() => { resetRequest(); setDraft(true) }}>
       <div className="query">
-        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-          <circle cx="10" cy="10" r="7"/><path d="M15.5 15.5L21 21" strokeLinecap="round"/>
-        </svg>
-        <input type="search" name="query" defaultValue={initial?.config.query} ref={input} required aria-label="Query" placeholder="Ask a question or search for terms…" />
-        <button className="run-search" type="submit">{pending ? 'Searching…' : explore ? 'Search' : runs.length ? 'Run again' : 'Run search'} <span aria-hidden="true">→</span></button>
+        {!explore && <Icon name="search" />}
+        <input type="search" name="query" defaultValue={initial?.config.query} ref={input} required
+          aria-label="Query" placeholder="Search for a term or ask a question…" />
+        {!explore && action}
       </div>
-      <div className="library">
-        <h2>
-          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-            <path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/>
-          </svg>Search settings
-        </h2>
-        <div>
-          <label>Collection<select value={corpus.bundle_alias} onChange={e => select(e.target.value)}>
+      <div className="filters">
+        <label className="filter" title={coverage(corpus)}>
+          <Icon name="folder" />
+          <select aria-label="Collection" aria-describedby="coverage" value={corpus.bundle_alias} onChange={e => select(e.target.value)}>
             {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{b.name ?? names[b.dataset_id] ?? b.bundle_alias}</option>)}
-          </select></label>
-          <p className="hint">{coverage(corpus)}</p>
-        </div>
-        {corpus.papers.length > 0 && <label>Paper<select key={corpus.bundle_alias} name="paper" defaultValue={initial?.config.document_ids?.[0]}>
-          <option value="">All papers</option>
-          {corpus.papers.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
-        </select></label>}
-        {explore ? <div className="method">
-          <strong>{hybrid ? 'Hybrid · NumPy exact' : 'Lexical · BM25'}</strong>
-          <p className="hint">Top 5 · 1,024 tokens · Parent expansion</p>
-        </div> : <>
-        <div className="method">
-          <label>Retrieval mode<select disabled={corpus.modes.length === 1} value={mode} onChange={e =>
-            setMode(e.target.value as Run['config']['mode'])}>
+          </select><Icon name="down" />
+        </label>
+        {corpus.papers.length > 0 && <label className="filter">
+          <Icon name="file" />
+          <select aria-label="Paper" name="paper" defaultValue={initial?.config.document_ids?.[0]}>
+            <option value="">All papers</option>
+            {corpus.papers.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+          </select><Icon name="down" />
+        </label>}
+        {explore ? <>
+          <span className="mode">{hybrid ? 'Hybrid' : 'Lexical · BM25'}
+            {hybrid && <span className={corpus.bundle_alias.startsWith('u_') ? '' : 'sr-only'}> · NumPy exact</span>}
+          </span>
+          {action}
+        </> : <label className="filter">
+          <Icon name="layers" />
+          <select aria-label="Retrieval mode" disabled={corpus.modes.length === 1} value={mode}
+            onChange={e => setMode(e.target.value as Run['config']['mode'])}>
             {corpus.modes.map(m => <option key={m} value={m}>{modeNames[m]}</option>)}
-          </select></label>
+          </select>
+          {corpus.modes.length > 1 && <Icon name="down" />}
+        </label>}
+      </div>
+      {!explore && <details className="advanced" onInvalidCapture={e => { e.currentTarget.open = true }}>
+        <summary><Icon name="settings" />Settings</summary>
+        <div className="method">
+          {runs.length > 0 && <p className="hint" id="coverage">{coverage(corpus)}</p>}
           <p className="hint">{corpus.modes.length === 1 ? 'Add encoder vectors to enable dense and hybrid search.' :
             { lexical: 'BM25 ranks matches to your search terms.', dense: 'The selected encoder ranks passages by cosine similarity.',
               hybrid: 'Combine lexical and dense ranks. Depth must be at least Top k.' }[mode]}</p>
-        </div>
-        {mode !== 'lexical' && <label>Dense backend<select name="engine" defaultValue="numpy">
-          {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
-        </select></label>}
-        {mode === 'hybrid' && <div className="limits">
-          <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
-          <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
-        </div>}
-        <label>Evidence expansion<select name="expansion" defaultValue={initial?.config.expansion ?? 'flat'}>
-          <option value="flat">Matches only</option>
-          <option value="neighbors">Adjacent passages</option>
-          <option value="parent">Parent with fallback</option>
-        </select></label>
-        {corpus.modes.includes('dense') && <label>MMR weight (optional)
-          <input name="mmr" type="number" min="0" max="1" step="any" placeholder="Off · 0 to 1" />
-        </label>}
-        <label>Reranking<select name="rerank" defaultValue="off">
-          <option value="off">Off</option>
-          <option value="on">MiniLM cross-encoder</option>
-        </select></label>
-        <div>
-          <div className="limits">
-            <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
-            <label>Token budget<input name="budget" type="number" min="10" max="32768" required defaultValue="1024" /></label>
+          {mode !== 'lexical' && <label>Dense backend<select name="engine" defaultValue="numpy">
+            {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
+          </select></label>}
+          {mode === 'hybrid' && <div className="limits">
+            <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
+            <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
+          </div>}
+          <label>Evidence expansion<select name="expansion" defaultValue={initial?.config.expansion ?? 'flat'}>
+            <option value="flat">Matches only</option>
+            <option value="neighbors">Adjacent passages</option>
+            <option value="parent">Parent with fallback</option>
+          </select></label>
+          {corpus.modes.includes('dense') && <label>MMR weight (optional)
+            <input name="mmr" type="number" min="0" max="1" step="any" placeholder="Off · 0 to 1" />
+          </label>}
+          <label>Reranking<select name="rerank" defaultValue="off">
+            <option value="off">Off</option>
+            <option value="on">MiniLM cross-encoder</option>
+          </select></label>
+          <div>
+            <div className="limits">
+              <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
+              <label>Token budget<input name="budget" type="number" min="10" max="32768" required defaultValue="1024" /></label>
+            </div>
+            <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
           </div>
-          <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
         </div>
-        </>}
-      </div>
+      </details>}
     </form>
+    {explore ? <details className="preset">
+      <summary title="Collection coverage">Top 5 · 1,024 tokens · Parent expansion</summary>
+      <p id="coverage">{coverage(corpus)}{hybrid && ' · NumPy exact'}</p>
+    </details> : !runs.length && <p className="hint" id="coverage">{coverage(corpus)}</p>}
     <section className="results" aria-label="Search results" tabIndex={-1} ref={results}>
       {error && <div className="error" role="alert">{error}{runs.length > 0 && ' Showing the last successful run.'}</div>}
       <div role="status" className="sr-only">{pending ? 'Searching…' : runs.length ?
         runs[0].results.length + ' ranked, ' + runs[0].context.supplied_ids.length + ' selected' : ''}</div>
-      {draft && runs.length > 0 && <p className="hint">Showing the last completed search. Submit to apply your changes.</p>}
+      {draft && runs.length > 0 && <p className="hint">Showing the last completed search for “{runs[0].config.query}”. Submit to apply your changes.</p>}
       {explore && !draft && runs[0]?.context.evidence.length > 0 && !runs[0].answer && <div className="notice">
         <p>Optional answer for “{runs[0].config.query}”</p>
         <p className="hint">This reruns the displayed search and sends its question and selected evidence to Google Gemini, including any private passages. The PDF stays local.</p>
@@ -533,7 +543,7 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
       {runs.length > 0 ? explore ? <ExploreResult run={runs[0]} inspect={inspect} /> : <Ranking key={runs[0].request_id} run={runs[0]} previous={runs[1]} /> :
         <Examples corpus={corpus} choose={choose} />}
     </section>
-  </div>
+  </>
 }
 
 export function SearchLab({ alias, select, explore, initial, inspect, library }: Workspace & {
@@ -583,10 +593,10 @@ export function SearchLab({ alias, select, explore, initial, inspect, library }:
 
   useEffect(() => { if (catalog.length) clearSeed(undefined) }, [catalog])
 
-  return <main className="lab">
+  return <main className={explore ? 'explore' : 'lab'}>
     <h1>{explore ? 'Explore' : 'Retrieval Lab'}</h1>
-    <p className="intro">{explore ? 'Ask a question, read the evidence and follow it back to the source.' :
-      'Follow candidates through Run details, then check which ranked passages fit the evidence budget.'}</p>
+    <p className="intro">{explore ? 'Find passages and open the original source.' :
+      'Compare rankings and see which passages fit the token budget.'}</p>
     {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={refresh}>Retry</button> · <button onClick={library}>Open Library</button></div>
       : corpus ? <Inspector key={[corpus.bundle_alias, corpus.bundle_id, ...corpus.modes, ...corpus.dense_backends].join('/')}
           initial={seed?.bundle_id === corpus.bundle_id && seed.config.bundle_alias === alias ? seed : undefined}

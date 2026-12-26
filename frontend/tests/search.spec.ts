@@ -3,6 +3,8 @@ import { expect, test, type Page } from '@playwright/test'
 import type { Run } from '../src/searchApi'
 import walkthrough from '../../tests/fixtures/search/walkthrough.json' with { type: 'json' }
 
+const settings = (page: Page) => page.getByText('Settings', { exact: true })
+
 async function submit(page: Page, query: string): Promise<Run> {
   await page.getByRole('searchbox').fill(query)
   const reply = page.waitForResponse('**/search')
@@ -10,7 +12,8 @@ async function submit(page: Page, query: string): Promise<Run> {
   const response = await reply
   expect(response.status()).toBe(200)
   const run = await response.json()
-  await expect(page.locator('.results > .run-query')).toHaveText('“' + query + '”')
+  await expect(page.locator('.results > .run-details')).toContainText(run.request_id)
+  await expect(page.locator('.results > .run-details > .run-query')).toHaveText('“' + query + '”')
   return run
 }
 
@@ -30,6 +33,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(hits.nth(2)).toContainText('Alpha retrieves passages of one hundred words.')
   await expect(hits.nth(2)).toContainText('Supplied in block [3]')
   await page.getByText('Supplied evidence · 5 blocks').click()
+  await expect(page.getByText('· 5 blocks · flat', { exact: true })).toBeVisible()
   await expect(page.locator('.evidence article')).toHaveCount(5)
   await expect(page.locator('.evidence article').first()).toContainText(first.results[0].text)
   const source = hits.first().getByRole('link', { name: /Open PDF at page 2/ })
@@ -45,10 +49,12 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   expect(first.context.used_tokens).toBe(372)
   const cap = first.context.decisions[0].attempts[0].trial_tokens!
   expect(cap).toBe(83)
+  await settings(page).click()
   await page.getByLabel('Token budget').fill(String(cap))
   await expect(page.locator('.results .previous')).toHaveCount(0)
   const next = await submit(page, query)
-  await expect(page.getByText(/Previous run · 1024 tokens/)).toBeVisible()
+  await expect(page.getByText('Previous run', { exact: true })).toBeVisible()
+  await expect(page.locator('.previous > summary').getByText('372 / 1,024 tokens', { exact: true })).toBeVisible()
   await page.locator('.previous > summary').click()
   await expect(page.locator('.previous')).toContainText('Same build only')
   await page.locator('.previous > summary').click()
@@ -63,7 +69,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
     const row = hits.nth(i)
     await expect(row).toHaveAttribute('data-passage-id', decision.passage_id)
     await expect(row.locator('.hit-head span')).toHaveText(decision.decision === 'supplied' ? 'Selected' : 'Omitted')
-    await expect(row.locator('.hit-head code')).toHaveAttribute('title', 'Score ' + next.results[i].score)
+    await expect(row.locator('.source-info code')).toHaveAttribute('title', 'Score ' + next.results[i].score)
     await expect(row).toContainText(decision.attempts[0].trial_tokens + ' tokens if added')
     if (i) await expect(row).toContainText('Rank unchanged · Selected → Omitted')
   }
@@ -95,10 +101,53 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(page.getByRole('searchbox')).toBeVisible()
 })
 
+test('each budget bar uses its own successful run, including with Settings closed', async ({ page }) => {
+  await page.getByLabel('Collection', { exact: true }).selectOption(walkthrough.bundle_alias)
+  const first = await submit(page, walkthrough.query)
+  await expect(page.getByRole('progressbar')).toHaveCount(1)
+  await expect(page.locator('.previous')).toHaveCount(0)
+  await settings(page).click()
+  await page.getByLabel('Token budget').fill('160')
+  await settings(page).click()
+  await expect(page.getByRole('progressbar')).toHaveAttribute('max', '1024')
+  const second = await submit(page, walkthrough.query)
+  expect(second.bundle_id).toBe(first.bundle_id)
+  expect(second.context.used_tokens).toBe(152)
+  expect(second.context.supplied_ids).toHaveLength(2)
+  for (const [name, run] of [['Current run', second], ['Previous run', first]] as const) {
+    const bar = page.getByRole('progressbar', { name: name + ' context tokens used' })
+    await expect(bar).toHaveAttribute('value', String(run.context.used_tokens))
+    await expect(bar).toHaveAttribute('max', String(run.context.cap_tokens))
+  }
+  await expect(page.locator('.hit .selected')).toHaveCount(2)
+  await expect(page.locator('.hit .omitted')).toHaveCount(3)
+  const third = page.locator('.hit').nth(2)
+  await third.getByText('Source details').click()
+  await expect(third.locator('.reason')).toContainText('over budget')
+  await expect(third.locator('.delta')).toBeVisible()
+})
+
+test('an Explore example keeps the paper filter and invalidates consent on edit', async ({ page }) => {
+  await page.getByRole('button', { name: 'Explore', exact: true }).click()
+  await page.getByLabel('Collection', { exact: true }).selectOption(walkthrough.bundle_alias)
+  await page.getByLabel('Paper', { exact: true }).selectOption('synthetic-alpha-v1')
+  const response = page.waitForResponse('**/search')
+  await page.getByRole('button', { name: walkthrough.query }).click()
+  const run = await (await response).json()
+  expect(run.config).toMatchObject({ bundle_alias: 'fixture', document_ids: ['synthetic-alpha-v1'],
+    k: 5, context_tokens: 1024, expansion: 'parent', generate: false })
+  const consent = page.getByRole('button', { name: 'Send to Google and answer' })
+  await expect(consent).toBeVisible()
+  await page.getByRole('searchbox').fill('A different query')
+  await expect(consent).toHaveCount(0)
+  await expect(page.locator('.run-query')).toHaveText('“' + walkthrough.query + '”')
+})
+
 test('distinguish no hits, empty context, and a failed rerun', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await submit(page, 'zzzeroxtest')
   await expect(page.getByText(/No matching passages/)).toBeVisible()
+  await settings(page).click()
   await page.getByLabel('Token budget').fill('13')
   await submit(page, 'inference')
   await expect(page.getByText(/No passages selected/)).toBeVisible()
@@ -149,7 +198,10 @@ test('late responses cannot replace the most recent successful run', async ({ pa
 
 for (const fault of ['source', 'citation revision', 'decision', 'membership', 'envelope', 'bundle', 'alias', 'candidate', 'omitted trial size']) {
   test('reject a mismatched ' + fault, async ({ page }) => {
-    if (fault === 'omitted trial size') await page.getByLabel('Token budget').fill('13')
+    if (fault === 'omitted trial size') {
+      await settings(page).click()
+      await page.getByLabel('Token budget').fill('13')
+    }
     await page.route('**/search', async route => {
       const data = await (await route.fetch()).json()
       if (fault === 'omitted trial size') data.context.decisions[0].attempts[0].trial_tokens = 1
@@ -174,6 +226,7 @@ for (const fault of ['source', 'citation revision', 'decision', 'membership', 'e
 test('local reranking exports the full pool and rejects inconsistent rank changes', async ({ page }) => {
   test.skip(process.env.NOUS_RERANK_TEST !== '1', 'requires the pinned MiniLM cross-encoder')
   await page.getByRole('combobox', { name: 'Collection', exact: true }).selectOption('fixture')
+  await settings(page).click()
   await page.getByLabel('Top k').fill('3')
   await page.getByRole('combobox', { name: 'Reranking' }).selectOption('on')
   const run = await submit(page, walkthrough.query)
@@ -198,6 +251,7 @@ test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
   test.setTimeout(90000)
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('scifact')
   await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('dense')
+  await settings(page).click()
   const engine = page.getByRole('combobox', { name: 'Dense backend' })
   await expect(engine).toHaveValue('numpy')
   for (const backend of ['qdrant-exact', 'qdrant', 'numpy']) {
@@ -219,6 +273,7 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('fixture')
   const mode = page.getByRole('combobox', { name: 'Retrieval mode' })
   await mode.selectOption('dense')
+  await settings(page).click()
   await expect(page.getByLabel('Depth')).toHaveCount(0)
   const query = 'Which method finds passages before writing an answer?'
   const exact = await submit(page, query)
@@ -283,7 +338,7 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   const example = page.getByRole('button', { name: walkthrough.query })
   await example.focus()
   await page.keyboard.press('Enter')
-  await expect(page.locator('.results > .run-query')).toHaveText('“' + walkthrough.query + '”')
+  await expect(page.locator('.results > .run-details > .run-query')).toHaveText('“' + walkthrough.query + '”')
   await expect(page.locator('.results')).toBeFocused()
   await expect(page.locator('.hit').first()).toBeInViewport()
   await page.keyboard.press('Tab')
@@ -327,6 +382,7 @@ test('explore approved excerpts and SciFact records separately', async ({ page }
 
 test('MMR reorders packing without changing matches', async ({ page }) => {
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('fixture')
+  await settings(page).click()
   test.skip(!await page.getByLabel('MMR weight').count(), 'requires fixture vectors')
   await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('hybrid')
   await page.getByLabel('Token budget').fill('230')
@@ -345,6 +401,7 @@ test('an approved neighbor fits at the exact cap and disappears one token below'
     b.bundle_alias === 'papers' && b.passage_count > 57), 'requires the split approved-paper index')
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('papers')
   await page.getByRole('combobox', { name: 'Paper', exact: true }).selectOption('2403.14403v2')
+  await settings(page).click()
   await page.getByLabel('Top k').fill('1')
   await page.getByRole('combobox', { name: 'Evidence expansion' }).selectOption('neighbors')
   await page.getByLabel('Token budget').fill('302')

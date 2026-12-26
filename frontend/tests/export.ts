@@ -13,6 +13,11 @@ export async function verifyExport(page: Page, run: Run) {
   expect(safe).toMatchObject({ request_id: run.request_id, ranked: run.results.length })
   expect(safe.settings).not.toHaveProperty('query')
   expect(safe.settings).not.toHaveProperty('document_ids')
+  if (run.rewrite.applied) {
+    for (const text of [run.config.query, run.rewrite.effective_query, run.rewrite.signature!]) {
+      expect(JSON.stringify(safe)).not.toContain(text)
+    }
+  }
   expect(safe).not.toHaveProperty('context')
   expect(safe).not.toHaveProperty('results')
   await details.getByText('Include private text…').click()

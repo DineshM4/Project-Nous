@@ -514,3 +514,27 @@ def test_native_and_shared_scifact_windows(tmp_path, monkeypatch, toy_counter):
     with indexing.open_index(tmp_path / "native") as index:
         assert index.dense.vectors.shape == (2, 768)
         assert "".join(row[0] for row in index.db.execute("SELECT text FROM chunks ORDER BY ordinal")) == passages[0]["text"]
+
+
+def test_one_rewrite_feeds_both_branches_and_reranking(vector_index, toy_counter, monkeypatch):
+    from unittest.mock import Mock
+    from backend import reranker, rewriting, token_windows
+    from tests.synthetic import local_client
+
+    _, path, calls = vector_index
+    provider = Mock(return_value=rewriting.Rewrite(requested=True, applied=True, status="applied", effective_query="sand"))
+    monkeypatch.setattr(rewriting, "rewrite", provider)
+    monkeypatch.setattr(token_windows.TokenBudget, "for_model", lambda key: token_windows.TokenBudget(toy_counter, 224))
+    model = Mock()
+    model.tokenizer.return_value = {"input_ids": [1, 2, 3]}
+    monkeypatch.setattr(reranker, "load", lambda: model)
+    scores = Mock(side_effect=lambda query, hits: [1.] * len(hits))
+    monkeypatch.setattr(reranker, "score", scores)
+    body = dict(bundle_alias="v", query="pebble", mode="hybrid", rerank=True, rewrite=True, mmr_lambda=.5)
+    with local_client(create_app({"v": path})) as api:
+        for bad in (dict(component_depth=10), dict(query="x " * 300)):
+            assert api.post("/search", json={**body, **bad}).status_code == 422
+        run = api.post("/search", json=body).json()
+    provider.assert_called_once_with("pebble")
+    assert calls == [(True, ["sand"])] and scores.call_args.args[0] == "sand"
+    assert [h["passage_id"] for h in run["branches"]["lexical"]] == ["c"] and run["mmr"]

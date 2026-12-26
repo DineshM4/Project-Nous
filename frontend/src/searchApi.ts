@@ -25,6 +25,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const mode = z.enum(['lexical', 'dense', 'hybrid'])
 const backend = z.enum(['numpy', 'qdrant-exact', 'qdrant'])
 const bundle = z.object({
+  rewrite_available: z.boolean().optional(),
   dense_backends: z.array(backend), name: id.optional(), encoder: id.nullish(),
   modes: z.array(mode).min(1),
   bundle_alias: id, bundle_id: digest, dataset_id: id,
@@ -95,7 +96,7 @@ const evidence = z.object({
   spans: z.array(slice).min(1), match_ids: z.array(id).min(1), context_only: z.array(slice), section_paths: z.array(z.array(id)),
 })
 const config = z.object({
-  generate: z.boolean(),
+  generate: z.boolean(), rewrite: z.boolean(),
   bundle_alias: id, expected_bundle_id: digest.nullish(), query: id, document_ids: z.array(id).nullable(), mode,
   dense_backend: backend.nullable(), rerank: z.boolean(),
   component_depth: positive.max(100).nullable(), rrf_constant: positive.max(1000).nullable(),
@@ -112,7 +113,15 @@ const answer = z.strictObject({
   model: id, prompt_version: id, estimated_input_tokens: offset.nullable(),
   input_tokens: offset.nullable(), output_tokens: offset.nullable(),
 })
+const rewrite = z.strictObject({
+  requested: z.boolean(), applied: z.boolean(), status: z.enum(['disabled', 'unchanged', 'applied', 'fallback']),
+  effective_query: id.refine(q => q.trim() === q && Array.from(q).length <= 1024),
+  model: id.nullable(), prompt_version: id.nullable(), latency_ms: z.number().nonnegative(),
+  reason: z.enum(['missing_key', 'unavailable', 'timeout', 'quota', 'provider_error', 'malformed',
+    'limit', 'input_too_long', 'pair_too_long']).nullable(), signature: digest.nullable(),
+})
 const result = z.object({
+  rewrite,
   answer: answer.nullable(),
   mmr: z.array(id).nullable(),
   reranker: z.object({
@@ -208,6 +217,12 @@ function matches(run: Run, request: Run['config'], corpus: Bundle) {
   if (config.mode !== request.mode || config.dense_backend !== request.dense_backend || config.rerank !== request.rerank ||
       config.rrf_constant !== request.rrf_constant || config.component_depth !== request.component_depth) return false
   if (config.generate !== request.generate || !!run.answer !== config.generate) return false
+  const r = run.rewrite
+  if (config.rewrite !== request.rewrite || r.requested !== config.rewrite ||
+      r.requested !== (r.status !== 'disabled') || r.requested !== !!r.signature ||
+      r.requested !== !!r.model || r.requested !== !!r.prompt_version ||
+      r.applied !== (r.status === 'applied') || r.applied !== (r.effective_query !== config.query) ||
+      (r.status === 'fallback') !== !!r.reason || (!r.requested && r.latency_ms !== 0)) return false
   if (run.answer) {
     const { claims, status } = run.answer
     const ids = new Set(run.context.evidence.map(e => e.id))
@@ -281,10 +296,10 @@ function validContext(run: Run, corpus: Bundle) {
 
 const retiredMessage = 'This encoder is retired. Create a new collection and import your PDFs.'
 
-export async function search(corpus: Bundle, request: Run['config'], signal: AbortSignal) {
+export async function search(corpus: Bundle, request: Run['config'], signal: AbortSignal, reuse?: Run['rewrite']) {
   const parsed = result.safeParse(await json('/search', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-      ...request, expected_bundle_id: corpus.bundle_id,
+      ...request, reuse, expected_bundle_id: corpus.bundle_id,
     }),
   }, {
     service_unavailable: request.dense_backend?.startsWith('qdrant')
@@ -301,9 +316,11 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
     reranker_unavailable: 'Check the local MiniLM cross-encoder files or disable reranking.',
     unsupported_backend: 'Mode unavailable. Refresh the catalog and try again.',
     unknown_bundle: 'This corpus is unavailable. Reload to refresh the catalog.',
+    invalid_reuse: 'Run the search again before requesting an answer.',
     invalid_request: 'Check the query, limits and component depth. Depth must be at least k.',
   }))
-  if (!parsed.success || !matches(parsed.data, request, corpus)) {
+  if (!parsed.success || !matches(parsed.data, request, corpus) ||
+      (reuse && JSON.stringify(reuse) !== JSON.stringify(parsed.data.rewrite))) {
     throw new Error('The search response did not match the request, source or context trace.')
   }
   return parsed.data

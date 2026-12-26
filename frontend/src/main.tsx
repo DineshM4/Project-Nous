@@ -8,13 +8,15 @@ import './style.css'
 
 type View = 'Library' | 'Explore' | 'Lab'
 
-function Header({ view, go }: { view: View; go: (view: View) => void }) {
+function Header({ view, go, rewriting }: { view: View; rewriting: boolean; go: (view: View) => void }) {
   const guide = useRef<HTMLDialogElement>(null)
   return <header>
     <div className="bar">
       <span className="brand"><Icon name="layers" /><span>nous<span>.</span></span></span>
       <div className="tools">
-        <span className="local"><Icon name="search" />Local search</span>
+        <span className="local" title={rewriting ? 'Gemini rewrites your question. Retrieval stays local.' : undefined}>
+          <Icon name="search" />{rewriting ? 'Gemini on' : 'Local search'}
+        </span>
         <button className="guide" onClick={() => guide.current?.showModal()}><Icon name="book" />Lab guide</button>
       </div>
       <nav aria-label="Workspace">{(['Library', 'Explore', 'Lab'] as const).map(page =>
@@ -43,6 +45,7 @@ function Header({ view, go }: { view: View; go: (view: View) => void }) {
 
 function App() {
   const [view, setView] = useState<View>('Lab')
+  const [rewriting, setRewriting] = useState(false)
   const [alias, select] = useState('')
   const [transfer, setTransfer] = useState<Run>()
   function go(next: View, run?: Run) {
@@ -50,10 +53,10 @@ function App() {
     setView(next)
   }
   return <>
-    <Header view={view} go={go} />
+    <Header rewriting={rewriting} view={view} go={go} />
     {view === 'Library'
       ? <Library alias={alias} select={select} explore={id => { select(id); go('Explore') }} />
-      : <SearchLab key={view} alias={alias} select={select} explore={view === 'Explore'}
+      : <SearchLab onRewrite={setRewriting} key={view} alias={alias} select={select} explore={view === 'Explore'}
           initial={transfer} inspect={run => go('Lab', run)} library={() => go('Library')} />}
   </>
 }

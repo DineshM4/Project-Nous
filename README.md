@@ -84,6 +84,14 @@ To see how ranking affects the result, restore the budget to 1,024, switch to **
 
 If you have **Approved papers**, select it in **Explore**, leave **All papers** selected and click **Why does RETRO precompute its nearest neighbors?** The first Hybrid result on the approved index points to page 4. Example queries use the current paper filter. Private collections accept your own queries.
 
+### Optional Gemini features
+
+**Query rewriting starts off in Explore and Lab.** To enable it, expand the search settings below the Explore search box or open **Settings** in Lab and select **Query rewriting**. Clear the checkbox to return to local search. Switching views or collections resets the checkbox. **Inspect in Lab** preserves the completed run and its retrieval query without sending a new request.
+
+On submission, rewriting sends only your question to Gemini. Keep sensitive information off the free tier. Nous waits up to three seconds for one attempt and searches with the original question if rewriting fails. Check **Gemini query details** in Explore or **Run details** in Lab to see which query was used. Rewriting adds latency and can lower the rank of relevant passages.
+
+To use either Gemini feature, add `--group provider` to the setup sync command and set `GEMINI_API_KEY` in the server environment before starting Nous. The standard startup command does not load `.env` automatically. A key alone enables neither external operation.
+
 ## What the experiments showed
 
 On 300 queries in the [frozen SciFact run](eval/scifact-local/test), hybrid search had the strongest average results. This older study ranked one vector per title and abstract and truncated long inputs. Current indexes split long records, so these scores describe the historical experiment.
@@ -112,6 +120,6 @@ Set `NOUS_PRIVATE_TEST=1` for the real PDF round trip with both encoders and `NO
 
 - One local user, one server, no authentication. Keep `work/`, `raw/` and full exports private. Back up originals before removing documents. A missing model requires restoring the cache and restarting before retrying a build.
 - Import supports selectable text up to 32 MiB and 100 pages. OCR is disabled. Allow at least 3 GiB free memory for Docling. Check reading order and tables against the PDF.
-- For a redacted export, open **Run details** and choose **Save run JSON (redacted)**. **Include private text…** exposes a separate full export containing your question and retrieved text.
-- [Qdrant](compose.yaml) is optional with `--group qdrant`. [Gemini answers](backend/answers.py) require `--group provider` and `GEMINI_API_KEY` on the server. **Send to Google and answer** reruns the search and sends the question and selected evidence, including any private passages, to Google. The PDF stays local.
+- For a redacted export, open **Run details** and choose **Save run JSON (redacted)**. **Include private text…** exposes a separate full export containing the original question, retrieval query and retrieved text.
+- [Qdrant](compose.yaml) is optional with `--group qdrant`. [Gemini answers](backend/answers.py) require separate consent. **Send to Google and answer** reuses the retrieval query without another rewrite and sends the original question and selected evidence, including any private passages, to Google. The PDF stays local.
 - The [paper manifest](corpus/manifest.json) records sources and reuse permissions. SciFact (Wadden et al., 2020) was distributed through BEIR (Thakur et al., 2021). Review the [dataset notices](https://github.com/allenai/scifact/blob/master/LICENSE.md) before redistributing data.

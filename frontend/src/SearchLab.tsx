@@ -155,12 +155,22 @@ function Budget({ run, label }: { run: Run; label: string }) {
   </span>
 }
 
+function RewriteDetails({ run }: { run: Run }) {
+  const r = run.rewrite
+  return <p className="run-meta">Query rewriting · {r.requested ? <>
+    {r.status === 'fallback' ? 'Original used (' + r.reason!.replaceAll('_', ' ') + ')' : r.applied ? 'Applied' : 'Unchanged'}
+    {' · '}{r.latency_ms.toFixed(2)} ms · {r.model} · {r.prompt_version}
+    {r.applied && <><br />Retrieval query · “{r.effective_query}”</>}
+  </> : 'Off'}</p>
+}
+
 function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, string> }) {
   const c = run.config
   return (
     <details className="run-details">
       <summary>Run details</summary>
       <p className="run-query">“{c.query}”</p>
+      <RewriteDetails run={run} />
       <p className="run-meta">{modeNames[c.mode]}{c.dense_backend && ' · ' + engines[c.dense_backend]}
         {c.mode === 'hybrid' && ' · depth ' + c.component_depth + ' · constant ' + c.rrf_constant}
         {run.reranker && ' · MiniLM reranked ' + run.reranker.movements.length + ' candidates'}
@@ -201,7 +211,7 @@ function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, string> })
       <small>Bundle {run.bundle_id}</small>
       <button className="save-run" onClick={() => saveRun(run)}>Save run JSON (redacted)</button>
       <details><summary>Include private text…</summary>
-        <p>The full export contains your question, paper details and retrieved text. Keep it private.</p>
+        <p>The full export contains your original and retrieval queries, paper details and retrieved text. Keep it private.</p>
         <button className="save-run" onClick={() => saveRun(run, true)}>Save full text JSON</button>
       </details>
     </details>
@@ -264,6 +274,10 @@ function ExploreResult({ run, inspect }: { run: Run; inspect: (run: Run) => void
     <p className="run-query">“{run.config.query}”</p>
     <p className="run-meta">{run.results.length} matches · {run.context.evidence.length} evidence blocks · {
       run.context.used_tokens ?? 'unknown'} / {run.context.cap_tokens} tokens</p>
+    {run.rewrite.requested && <details>
+      <summary>{run.rewrite.reason ? 'Rewrite unavailable · original used' : 'Gemini query details'}</summary>
+      <RewriteDetails run={run} />
+    </details>}
     <Answer run={run} />
     {run.context.evidence.length ? <section className="evidence"><Evidence run={run} /></section>
       : <p className="notice">{!run.results.length ? 'No matching passages. Try another question or filter.' :
@@ -348,13 +362,21 @@ function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) 
 }
 
 type Workspace = {
+  onRewrite: (enabled: boolean) => void
   explore: boolean; initial?: Run; inspect: (run: Run) => void
 }
 
-function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect }: Workspace & {
+function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect, onRewrite }: Workspace & {
   catalog: Bundle[]; corpus: Bundle; select: (alias: string) => void; refresh: () => void
 }) {
   const hybrid = explore && corpus.modes.includes('hybrid') && corpus.dense_backends.includes('numpy')
+  // A transferred run describes past consent. New searches start local in each view and collection.
+  const [consent, setConsent] = useState(false)
+  const rewrite = !!corpus.rewrite_available && consent
+  useEffect(() => {
+    onRewrite(rewrite)
+    return () => onRewrite(false)
+  }, [rewrite, onRewrite])
   const [mode, setMode] = useState<Run['config']['mode']>(initial?.config.mode ?? (hybrid ? 'hybrid' : 'lexical'))
   const [runs, setRuns] = useState<Run[]>(initial ? [initial] : [])
   const [pending, setPending] = useState(false)
@@ -419,17 +441,17 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
       expansion: explore ? 'parent' : form.get('expansion') as Run['config']['expansion'],
       mmr_lambda: form.get('mmr') ? Number(form.get('mmr')) : null,
       k, rerank, context_tokens: explore ? 1024 : Number(form.get('budget')),
-      generate: false,
+      generate: false, rewrite,
     })
   }
 
-  async function execute(config: Run['config']) {
+  async function execute(config: Run['config'], reuse?: Run['rewrite']) {
     resetRequest()
     const request = new AbortController()
     current.current = request
     setPending(true)
     try {
-      const run = await search(corpus, config, request.signal)
+      const run = await search(corpus, config, request.signal, reuse)
       if (!request.signal.aborted) {
         setDraft(false)
         setRuns(last => [run, ...last.slice(0, 1)])
@@ -449,6 +471,17 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
     }
   }
 
+  const toggle = <div className="rewrite">
+    <label><input type="checkbox" checked={rewrite} disabled={!corpus.rewrite_available}
+      aria-describedby="rewrite-info" onChange={e => {
+        resetRequest()
+        setDraft(true)
+        setConsent(e.target.checked)
+      }} />Query rewriting</label>
+    <p className="hint" id="rewrite-info">{corpus.rewrite_available
+      ? 'Rewriting sends only your question to Gemini for searches in this view and collection. Keep sensitive information off the free tier.'
+      : 'Gemini is unavailable. Searches stay local.'}</p>
+  </div>
   const action = <button className="run-search" type="submit">
     {pending ? 'Searching…' : explore ? 'Search' : runs.length ? 'Run again' : 'Run search'}<Icon name="arrow" />
   </button>
@@ -521,12 +554,14 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
             </div>
             <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
           </div>
+          {toggle}
         </div>
       </details>}
     </form>
     {explore ? <details className="preset">
-      <summary title="Collection coverage">Top 5 · 1,024 tokens · Parent expansion</summary>
+      <summary title="Collection coverage and query rewriting">Top 5 · 1,024 tokens · Parent expansion</summary>
       <p id="coverage">{coverage(corpus)}{hybrid && ' · NumPy exact'}</p>
+      {toggle}
     </details> : !runs.length && <p className="hint" id="coverage">{coverage(corpus)}</p>}
     <section className="results" aria-label="Search results" tabIndex={-1} ref={results}>
       {error && <div className="error" role="alert">{error}{runs.length > 0 && ' Showing the last successful run.'}</div>}
@@ -536,7 +571,8 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
       {explore && !draft && runs[0]?.context.evidence.length > 0 && !runs[0].answer && <div className="notice">
         <p>Optional answer for “{runs[0].config.query}”</p>
         <p className="hint">This reruns the displayed search and sends its question and selected evidence to Google Gemini, including any private passages. The PDF stays local.</p>
-        <button className="save-run" disabled={pending} onClick={() => execute({ ...runs[0].config, generate: true })}>
+        <button className="save-run" disabled={pending} onClick={() =>
+          execute({ ...runs[0].config, generate: true }, runs[0].rewrite.requested ? runs[0].rewrite : undefined)}>
           Send to Google and answer
         </button>
       </div>}
@@ -546,7 +582,7 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
   </>
 }
 
-export function SearchLab({ alias, select, explore, initial, inspect, library }: Workspace & {
+export function SearchLab({ alias, select, explore, initial, inspect, library, onRewrite }: Workspace & {
   alias: string; select: (alias: string) => void; library: () => void
 }) {
   const [catalog, setCatalog] = useState<Bundle[]>([])
@@ -600,7 +636,7 @@ export function SearchLab({ alias, select, explore, initial, inspect, library }:
     {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={refresh}>Retry</button> · <button onClick={library}>Open Library</button></div>
       : corpus ? <Inspector key={[corpus.bundle_alias, corpus.bundle_id, ...corpus.modes, ...corpus.dense_backends].join('/')}
           initial={seed?.bundle_id === corpus.bundle_id && seed.config.bundle_alias === alias ? seed : undefined}
-          explore={explore} inspect={inspect} catalog={catalog} corpus={corpus} select={select} refresh={refresh} />
+          onRewrite={onRewrite} explore={explore} inspect={inspect} catalog={catalog} corpus={corpus} select={select} refresh={refresh} />
         : <p role="status">Loading collections…</p>}
   </main>
 }

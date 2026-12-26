@@ -3,6 +3,7 @@
 backend.app mounts this router with the UI. backend.retrieval.search owns ranking.
 """
 
+import hmac
 import json
 import logging
 import sqlite3
@@ -27,7 +28,7 @@ from ingestion import docling_parser, ingest_papers, scifact, library as catalog
 from ingestion.contracts import (ROOT, CollectionModel, Contract, Digest, EncoderKey, MIGRATION_REQUIRED,
                                  PaperLocation, Preset, PrivateLocation, RETIRED_ENCODERS, RecordLocation, Text)
 
-from . import answers, collections, dense, qdrant_index, reranker, retrieval, snapshot
+from . import answers, collections, dense, qdrant_index, reranker, retrieval, rewriting, snapshot, token_windows
 from .context import (DEFAULT_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS, Expansion,
                       SearchContext, search_with_context)
 from .indexing import SearchIndex, open_index, read_database
@@ -50,7 +51,9 @@ class SearchRequest(Contract):
     generate: bool = Field(default=False, strict=True)
     bundle_alias: BundleAlias
     expected_bundle_id: Digest | None = None
-    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=retrieval.MAX_QUERY_LENGTH)]
+    query: rewriting.Question
+    rewrite: bool = Field(default=False, strict=True)
+    reuse: rewriting.Rewrite | None = Field(default=None, exclude=True)
     document_ids: list[Annotated[Text, Field(max_length=256)]] | None = Field(
         default=None, min_length=1, max_length=retrieval.MAX_DOCUMENTS)
     mode: Literal["lexical", "dense", "hybrid"] = "lexical"
@@ -115,6 +118,7 @@ class RerankTrace(Contract):
 
 
 class SearchResult(Contract):
+    rewrite: rewriting.Rewrite
     answer: answers.Answer | None
     mmr: list[str] | None
     reranker: RerankTrace | None
@@ -131,6 +135,19 @@ class SearchResult(Contract):
     context: SearchContext
     retrieval_ms: float
     packing_ms: float
+
+
+def check_original(config, entry):
+    """Reject overlong original inputs before sending them. Pair lengths depend on retrieved text."""
+    if config.mode != "lexical" or config.mmr_lambda is not None:
+        spec = entry.manifest["dense"]["encoder"]
+        budget = token_windows.TokenBudget.for_model(spec["key"])
+        if budget.count(spec["query_prompt"] + config.query) > spec["max_wordpieces"]:
+            raise dense.InputTooLong
+    if config.rerank:
+        tokens = reranker.load().tokenizer(config.query, truncation=False, verbose=False)
+        if len(tokens["input_ids"]) + 1 >= reranker.SPEC["max_wordpieces"]:
+            raise reranker.PairTooLong
 
 
 def fingerprint(directory, originals=()):
@@ -541,7 +558,9 @@ def search_router(bundles=None, library_root=None):
 
     @api.get("/search/catalog")
     def catalog():
-        return [{**({"name": entry.manifest["source"]["name"]} if "name" in entry.manifest["source"] else {}),
+        available = rewriting.available()
+        return [{"rewrite_available": available,
+                 **({"name": entry.manifest["source"]["name"]} if "name" in entry.manifest["source"] else {}),
                  **({"approved_count": entry.approved_count} if entry.approved_count else {}),
                  "encoder": entry.manifest.get("dense", {}).get("encoder", {}).get("key"),
                  "bundle_alias": alias, "bundle_id": entry.manifest["bundle_id"],
@@ -562,6 +581,8 @@ def search_router(bundles=None, library_root=None):
 
     @api.post("/search", response_model=SearchResult)
     def run_search(config: SearchRequest, request: Request):
+        if (config.reuse is not None) != (config.rewrite and config.generate):
+            return error(request, "invalid_request", 422, "Reuse the displayed rewrite only when requesting an answer.")
         if not retrieval.supports_backend(config.mode, config.dense_backend):
             return error(request, "unsupported_backend", 422, "Lexical search does not use a dense backend.")
         # The request names a registered alias. The response also identifies the exact build.
@@ -607,12 +628,42 @@ def search_router(bundles=None, library_root=None):
                 # Reject a directory swap between the first stamp check and opening SQLite.
                 if not entry.ready():
                     return error(request, "stale_bundle", 409, "The index changed. Refresh the catalog.")
-                ranked = search_with_context(
-                    SearchIndex(db, entry.manifest, entry.vectors, entry.qdrant_collection), config.query,
-                    context_tokens=config.context_tokens, expansion=config.expansion, mmr_lambda=config.mmr_lambda,
-                    mode=config.mode, top_k=config.k, document_ids=config.document_ids,
-                    component_depth=config.component_depth, rrf_constant=config.rrf_constant,
-                    dense_backend=config.dense_backend, rerank=config.rerank)
+                index = SearchIndex(db, entry.manifest, entry.vectors, entry.qdrant_collection)
+                rewrite = rewriting.Rewrite(requested=False, effective_query=config.query)
+                if config.rewrite:
+                    resolved = retrieval.resolve_settings(db, config.mode, config.k, config.rerank, config.dense_backend,
+                                                          config.component_depth, config.rrf_constant, config.document_ids)
+                    config = config.model_copy(update=resolved)
+                    if config.reuse:
+                        rewrite = config.reuse
+                        expected = rewriting.signature(config, entry.manifest["bundle_id"], rewrite)
+                        if not hmac.compare_digest(rewrite.signature or "", expected):
+                            return error(request, "invalid_reuse", 422, "Search again before requesting an answer.")
+                    else:
+                        check_original(config, entry)
+                        if not entry.ready():
+                            return error(request, "stale_bundle", 409, "The index changed. Refresh the catalog.")
+                        rewrite = rewriting.rewrite(config.query)
+
+                def retrieve(query):
+                    return search_with_context(
+                        index, query, context_tokens=config.context_tokens, expansion=config.expansion,
+                        mmr_lambda=config.mmr_lambda, mode=config.mode, top_k=config.k, document_ids=config.document_ids,
+                        component_depth=config.component_depth, rrf_constant=config.rrf_constant,
+                        dense_backend=config.dense_backend, rerank=config.rerank)
+
+                started = perf_counter()
+                try:
+                    ranked = retrieve(rewrite.effective_query)
+                except (dense.InputTooLong, reranker.PairTooLong) as exc:
+                    if not rewrite.applied or config.reuse:
+                        raise
+                    reason = "input_too_long" if isinstance(exc, dense.InputTooLong) else "pair_too_long"
+                    rewrite = rewrite.model_copy(update=dict(effective_query=config.query, status="fallback",
+                                                             applied=False, reason=reason))
+                    failed_ms = (perf_counter() - started) * 1000
+                    ranked = retrieve(config.query)
+                    ranked["retrieval_ms"] += failed_ms
         except reranker.PairTooLong:
             return error(request, "pair_too_long", 422, f"Query and passage exceed {reranker.SPEC['max_wordpieces']} tokens. "
                          "Shorten the query or disable reranking.")
@@ -636,15 +687,18 @@ def search_router(bundles=None, library_root=None):
         if not entry.ready() or ranked["bundle_id"] != entry.manifest["bundle_id"]:
             return error(request, "stale_bundle", 409, "The index changed. Refresh the catalog.")
         settings = {name: ranked[name] for name in ("document_ids", "dense_backend", "component_depth", "rrf_constant")}
+        config = config.model_copy(update=settings)
+        if config.rewrite:
+            rewrite.signature = rewriting.signature(config, ranked["bundle_id"], rewrite)
         answer = answers.generate(config.query, ranked["context"]) if config.generate else None
         if config.generate and not entry.ready():
             return error(request, "stale_bundle", 409, "The index changed. Refresh the catalog.")
-        return SearchResult(answer=answer, mmr=ranked["mmr"], qdrant=ranked["qdrant"], reranker=ranked["reranker"],
+        return SearchResult(rewrite=rewrite, answer=answer, mmr=ranked["mmr"], qdrant=ranked["qdrant"], reranker=ranked["reranker"],
                             branches=ranked["branches"], timings_ms=ranked["timings_ms"],
                             encoder=ranked["encoder"], query_truncated=ranked["query_truncated"],
                             request_id=request.state.request_id, bundle_id=ranked["bundle_id"],
                             dataset_id=ranked["dataset_id"], results=ranked["results"],
-                            config=config.model_copy(update=settings), context=ranked["context"],
+                            config=config, context=ranked["context"],
                             retrieval_ms=ranked["retrieval_ms"], packing_ms=ranked["packing_ms"])
 
     return api

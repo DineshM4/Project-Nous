@@ -156,6 +156,24 @@ def mmr_order(rows, vector, hits, weight):
     return [keys[i] for i in selected]
 
 
+def resolve_settings(db, mode, top_k, rerank, dense_backend, component_depth, rrf_constant, document_ids):
+    """Also validate filters and resolve defaults before an optional external rewrite."""
+    pool = max(top_k, 20) if rerank else top_k
+    if mode != "lexical" and dense_backend is None:
+        dense_backend = "numpy"
+    if mode == "hybrid":
+        component_depth = max(top_k, 20) if component_depth is None else component_depth
+        rrf_constant = RRF_CONSTANT if rrf_constant is None else rrf_constant
+        if type(component_depth) is not int or not pool <= component_depth <= MAX_DEPTH:
+            raise ValueError(f"component depth must be between {pool} and {MAX_DEPTH}")
+        if type(rrf_constant) is not int or not 1 <= rrf_constant <= MAX_RRF_CONSTANT:
+            raise ValueError(f"RRF constant must be between 1 and {MAX_RRF_CONSTANT}")
+    elif component_depth is not None or rrf_constant is not None:
+        raise ValueError("fusion settings require hybrid mode")
+    return dict(dense_backend=dense_backend, component_depth=component_depth, rrf_constant=rrf_constant,
+                document_ids=_document_filter(db, document_ids))
+
+
 def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
            document_ids: list[str] | tuple[str, ...] | None = None, mode: str = "lexical",
            component_depth: int | None = None, rrf_constant: int | None = None,
@@ -175,18 +193,9 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
         raise ValueError("mode unavailable for this index")
     if not supports_backend(mode, dense_backend):
         raise ValueError("incompatible dense backend")
-    if mode != "lexical" and dense_backend is None:
-        dense_backend = "numpy"
-    if mode == "hybrid":
-        component_depth = max(top_k, 20) if component_depth is None else component_depth
-        rrf_constant = RRF_CONSTANT if rrf_constant is None else rrf_constant
-        if type(component_depth) is not int or not pool <= component_depth <= MAX_DEPTH:
-            raise ValueError(f"component depth must be between {pool} and {MAX_DEPTH}")
-        if type(rrf_constant) is not int or not 1 <= rrf_constant <= MAX_RRF_CONSTANT:
-            raise ValueError(f"RRF constant must be between 1 and {MAX_RRF_CONSTANT}")
-    elif component_depth is not None or rrf_constant is not None:
-        raise ValueError("fusion settings require hybrid mode")
-    document_ids = _document_filter(index.db, document_ids)
+    settings = resolve_settings(index.db, mode, top_k, rerank, dense_backend, component_depth, rrf_constant, document_ids)
+    dense_backend, document_ids = settings["dense_backend"], settings["document_ids"]
+    component_depth, rrf_constant = settings["component_depth"], settings["rrf_constant"]
     dataset_id = index.manifest["source"]["dataset_id"]
     query = query.strip()
     depth = component_depth or pool

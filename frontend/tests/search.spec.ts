@@ -487,3 +487,103 @@ test('clear the prior result and explain a stale response even before catalog ch
   await expect(page.getByRole('alert')).toContainText('Collection changed')
   await expect(page.locator('.hit')).toHaveCount(0)
 })
+
+test('rewrite consent, signed answer reuse and transfer to a local Lab comparison', async ({ page }) => {
+  const [fixture] = await (await page.request.get('/search/catalog')).json()
+  const privateId = 'u_' + 'a'.repeat(32)
+  await page.route('**/search/catalog', route => route.fulfill({ json: [
+    { ...fixture, rewrite_available: true },
+    { ...fixture, rewrite_available: true, bundle_alias: privateId, dataset_id: privateId, name: 'Private' },
+  ] }))
+  const requests: (Run['config'] & { reuse?: Run['rewrite'] })[] = []
+  const query = 'When is retrieval used?'
+  const effective = 'retrieval timing'
+  await page.route('**/search', async route => {
+    const body = route.request().postDataJSON()
+    requests.push(body)
+    if (!body.rewrite) return route.continue()
+    const local = { ...body, query: effective, generate: false, rewrite: false, reuse: undefined }
+    const run = await (await route.fetch({ postData: local })).json()
+    run.config = { ...run.config, query, rewrite: true, generate: body.generate }
+    run.rewrite = { requested: true, applied: true, effective_query: effective, status: 'applied', latency_ms: 17,
+      reason: null, model: 'mock', prompt_version: 'v1', signature: 'b'.repeat(64) }
+    if (body.generate) run.answer = { status: 'insufficient', claims: [], model: 'mock', prompt_version: 'v1',
+      estimated_input_tokens: null, input_tokens: null, output_tokens: null }
+    await route.fulfill({ json: run })
+  })
+  await page.reload()
+  const toggle = page.getByLabel('Query rewriting')
+  await settings(page).click()
+  await expect(toggle).not.toBeChecked()
+  await page.getByRole('button', { name: 'Explore', exact: true }).click()
+  await page.locator('.preset summary').click()
+  await expect(toggle).not.toBeChecked()
+  await toggle.check()
+  await expect(page.locator('.local')).toContainText('Gemini')
+  const collection = page.getByLabel('Collection', { exact: true })
+  await collection.selectOption(privateId)
+  await expect(page.locator('.rewrite input')).not.toBeChecked()
+  await collection.selectOption(fixture.bundle_alias)
+  await expect(page.locator('.rewrite input')).not.toBeChecked()
+  await page.locator('.preset summary').click()
+  await toggle.check()
+  const field = page.getByRole('searchbox')
+  await field.fill(query)
+  expect(requests).toHaveLength(0)
+  const reply = page.waitForResponse('**/search')
+  await field.press('Enter')
+  const first = await (await reply).json()
+  await page.getByText('Gemini query details').click()
+  await expect(page.getByText(/Retrieval query ·/)).toContainText(effective)
+  await expect(field).toHaveValue(query)
+  const answer = page.waitForResponse('**/search')
+  await page.getByText('Send to Google and answer').click()
+  const answered = await (await answer).json()
+  await expect(page.locator('.answer')).toContainText('Insufficient evidence')
+  expect(requests[1]).toEqual({ ...requests[0], generate: true, reuse: first.rewrite })
+  await page.getByText('Inspect in Lab →').click()
+  await expect(field).toHaveValue(query)
+  await settings(page).click()
+  await expect(toggle).not.toBeChecked()
+  await expect(page.locator('.results > .run-details')).toContainText(effective)
+  await expect(page.getByLabel('Evidence expansion')).toHaveValue('parent')
+  await verifyExport(page, answered)
+  expect(requests).toHaveLength(2)
+  await submit(page, query)
+  expect(requests[2]).toEqual({ ...requests[0], rewrite: false })
+  await expect(page.locator('.previous .run-details')).toContainText(effective)
+  await expect(page.locator('.results > .run-details')).toContainText('Query rewriting · Off')
+  await toggle.check()
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/search', async route => {
+    await held
+    await route.fulfill({ json: first })
+  }, { times: 1 })
+  const pending = page.waitForRequest('**/search')
+  await field.press('Enter')
+  expect((await pending).postDataJSON().rewrite).toBe(true)
+  await toggle.uncheck()
+  release()
+  await page.unrouteAll({ behavior: 'wait' })
+  await expect(page.locator('.local')).toContainText('Local search')
+  await expect(page.locator('.results > .run-details')).toContainText('Query rewriting · Off')
+})
+
+test('Explore and Lab submit local searches by default even with Gemini configured', async ({ page }) => {
+  const catalog = await (await page.request.get('/search/catalog')).json()
+  await page.route('**/search/catalog', route => route.fulfill({
+    json: [{ ...catalog[0], rewrite_available: true }],
+  }))
+  await page.reload()
+  for (const view of ['Lab', 'Explore']) {
+    if (view === 'Explore') await page.getByRole('button', { name: view, exact: true }).click()
+    const field = page.getByRole('searchbox')
+    await field.fill('retrieval')
+    const reply = page.waitForResponse('**/search')
+    await field.press('Enter')
+    const response = await reply
+    expect(response.request().postDataJSON()).toMatchObject({ rewrite: false, generate: false })
+    expect((await response.json()).rewrite).toMatchObject({ requested: false, status: 'disabled' })
+  }
+})

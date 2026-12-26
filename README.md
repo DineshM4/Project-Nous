@@ -2,17 +2,17 @@
 
 **Why did a search miss the evidence?** Nous is a local search app for scientific papers. Import a PDF, ask a question and follow a result back to the page. In Retrieval Lab you can see which passages each retriever found, how their ranks changed and which ones fit the evidence budget.
 
-| [Explore a PDF](docs/explore.png) | [Compare two searches in Retrieval Lab](docs/compare.png) |
+| [Explore a collection](docs/explore.png) | [Compare two searches in Retrieval Lab](docs/compare.png) |
 |---|---|
-| ![Explore shows a passage from a synthetic paper and a link to page 1](docs/explore.png) | ![Lab shows five ranked matches, two selected and 152 of 160 tokens used](docs/compare.png) |
+| ![Explore shows Approved papers, All papers and three example queries](docs/explore.png) | ![Lab compares two of five passages selected at 160 tokens with all five selected at 1,024 tokens](docs/compare.png) |
 
-Both screenshots use synthetic papers. No generation service is involved.
+The [walkthrough](#try-it) uses the included synthetic PDFs. The Explore screenshot shows the optional Approved papers collection. Local search needs no API key.
 
 ## How it works
 
 1. **Library** accepts text PDFs and arXiv links. [Docling extraction](ingestion/docling_parser.py) preserves page locations. The [chunker](backend/chunking.py) creates searchable passages and larger parent sections. You can compare fixed, sliding, structure-aware and semantic boundaries.
 2. **Indexing** verifies an [SQLite snapshot](backend/snapshot.py) with FTS5 postings and, for dense search, normalized vectors. MiniLM is the default CPU encoder. BGE-base supports shared short passages or its own longer boundaries.
-3. **Explore** uses [BM25, cosine similarity or reciprocal rank fusion](backend/retrieval.py). Exact NumPy search needs no database server. The [evidence packer](backend/context.py) tries ranked passages first, merges overlapping source ranges and adds surrounding text when it fits.
+3. **Explore** uses [reciprocal rank fusion](backend/retrieval.py) to combine BM25 and cosine similarity rankings when local vectors are available. Otherwise it uses BM25 alone. The [evidence packer](backend/context.py) starts with the top five matches, merges overlapping passages and adds surrounding text within a 1,024-token budget.
 4. **Retrieval Lab** compares two runs on the same build. The [React interface](frontend/src/SearchLab.tsx) calls [FastAPI](backend/search.py). The API and [CLI](backend/cli.py) share one Python search implementation. You can inspect reranking, export a trace and open the original PDF.
 
 ## Run locally
@@ -65,10 +65,24 @@ Open [Nous](http://127.0.0.1:8000/). The [API explorer](http://127.0.0.1:8000/do
 
 ## Try it
 
-- **Find a fact.** In Lab choose Synthetic papers, Hybrid RRF, all papers, Top k 5 and Matches only. Search `training inference plain text passages`. At 1,024 tokens all five fit. Rank 3 says Alpha retrieves passages of 100 words. Open page 1 to check it.
-- **Isolate a packing failure.** Lower the budget to 160. The ranks stay the same, but only two passages fit. Rank 3 is omitted. Restore 1,024 and run again.
-- **Isolate a ranking failure.** Lower Top k to 2. The Alpha passage still appears in both candidate lists under Run details. Fusion leaves it below the cutoff, so the packer never sees it.
-- **Follow a private source.** In Library create a collection, import [synthetic.pdf](tests/fixtures/corpus/synthetic.pdf) and build the index. In Explore ask `When does the fixture retrieve a passage?` Open the PDF link, then choose **Inspect in Lab**.
+### Why was a passage omitted?
+
+Nous opens in **Lab**. You can follow along in the **Lab guide** in the header. Choose **Synthetic papers**, **All papers** and **Lexical · BM25**. Open **Settings** and keep **Top k** at 5, **Evidence expansion** at **Matches only** and **Token budget** at 1,024.
+
+1. Select the example `training inference plain text passages` to run it. All five matches fit in 372 tokens. At rank 3, open the PDF at page 1 to verify that Alpha retrieves passages of 100 words.
+2. In **Settings**, change only **Token budget** to 160 and choose **Run again**. The ranking stays the same. Two passages fit in 152 tokens. Open **Source details** on rank 3 to see why it was omitted.
+3. Expand **Previous run** to check what changed. Each bar uses that run’s own limit. **Supplied evidence** shows the text that fit. Lab compares the last two successful runs on the same index build.
+
+To see how ranking affects the result, restore the budget to 1,024, switch to **Hybrid RRF** and run at **Top k** 5, then 2. Open **Run details** to find Alpha in both candidate lists. Its combined rank falls below the cutoff, so it never reaches the budget check.
+
+### Search a PDF in Library and Explore
+
+1. In **Library**, choose **New collection**, name it *Reading list* and select **Create collection**. Built-in collections are read-only.
+2. Choose **Import paper**, select [synthetic.pdf](tests/fixtures/corpus/synthetic.pdf) and click **Import PDF**. The same dialog accepts an arXiv link. [See the collection before indexing](docs/library.png).
+3. Use **Inspect structure** to check the extracted text. Keep the default **Index settings** and choose **Build index**. When the index is ready, select **Explore collection**.
+4. Search for `When does the fixture retrieve a passage?` and open the private PDF at page 1. Choose **Inspect in Lab** to examine the same search without rerunning it.
+
+If you have **Approved papers**, select it in **Explore**, leave **All papers** selected and click **Why does RETRO precompute its nearest neighbors?** The first Hybrid result on the approved index points to page 4. Example queries use the current paper filter. Private collections accept your own queries.
 
 ## What the experiments showed
 
@@ -98,5 +112,6 @@ Set `NOUS_PRIVATE_TEST=1` for the real PDF round trip with both encoders and `NO
 
 - One local user, one server, no authentication. Keep `work/`, `raw/` and full exports private. Back up originals before removing documents. A missing model requires restoring the cache and restarting before retrying a build.
 - Import supports selectable text up to 32 MiB and 100 pages. OCR is disabled. Allow at least 3 GiB free memory for Docling. Check reading order and tables against the PDF.
-- [Qdrant](compose.yaml) is optional with `--group qdrant`. [Gemini answers](backend/answers.py) require `--group provider` and `GEMINI_API_KEY` on the server. Opting in sends the question and selected evidence to Google. Local search works without generation.
+- For a redacted export, open **Run details** and choose **Save run JSON (redacted)**. **Include private text…** exposes a separate full export containing your question and retrieved text.
+- [Qdrant](compose.yaml) is optional with `--group qdrant`. [Gemini answers](backend/answers.py) require `--group provider` and `GEMINI_API_KEY` on the server. **Send to Google and answer** reruns the search and sends the question and selected evidence, including any private passages, to Google. The PDF stays local.
 - The [paper manifest](corpus/manifest.json) records sources and reuse permissions. SciFact (Wadden et al., 2020) was distributed through BEIR (Thakur et al., 2021). Review the [dataset notices](https://github.com/allenai/scifact/blob/master/LICENSE.md) before redistributing data.

@@ -25,14 +25,14 @@ function Header({ view, go }: { view: View; go: (view: View) => void }) {
       <h2 id="guide">Compare two runs</h2>
       <p>Lab compares passage IDs from the last two successful runs on the same build. Change one setting at a time.</p>
       <h3>1. Find the passage</h3>
-      <p>In Synthetic papers, use lexical search for “training inference plain text passages” with Top k 5 and 1,024 tokens.
-        Find Alpha’s passage length at rank 3. Check the PDF.</p>
-      <h3>2. Locate the cutoff</h3>
-      <p>Lower Top k to 2. Alpha’s passage drops out before packing. For a closer look with fixture vectors,
-        compare Hybrid RRF at k 5 and k 2. Open Run details to see the passage in both candidate lists.</p>
-      <h3>3. Check the budget</h3>
-      <p>Return to lexical at k 5. With the pinned tokenizer, lower only the budget to 83. Rank 3 stays in the list but its core no longer fits.
-        Compare Previous run and Supplied evidence.</p>
+      <p>Choose Synthetic papers, All papers and Lexical · BM25. In Settings, use Top k 5, Matches only and 1,024 tokens.
+        Select “training inference plain text passages” under Examples. Open the PDF at rank 3.</p>
+      <h3>2. Check the budget</h3>
+      <p>In Settings, lower Token budget to 160 and choose Run again. Two of five passages fit. At 83 tokens, only one fits.
+        Open Source details at rank 3 to see why it was omitted. Expand Previous run to compare limits and Supplied evidence to read what fit.</p>
+      <h3>3. Locate the cutoff</h3>
+      <p>Restore 1,024 tokens and run again. Lower Top k to 2 and rerun. Alpha now drops out before the budget check.
+        If Hybrid RRF is available, repeat at Top k 5 and 2. Open Run details to find Alpha in both candidate lists.</p>
       <h3>4. Check the claim</h3>
       <p>Alpha retrieves passages of 100 words. A claim that Alpha retrieves 100 passages could cite the right block
         and still get the fact wrong.</p>

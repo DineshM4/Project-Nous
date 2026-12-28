@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './searchApi'
+import { vectorMessages, change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './searchApi'
 import { Icon } from './Icon'
 
 const benchmarks: Record<string, string> = { fixture: 'Synthetic papers', papers: 'Approved papers', scifact: 'BEIR SciFact' }
@@ -13,6 +13,7 @@ const title = (c: Collection) => isPrivate(c) ? c.name : benchmarks[c.id] ?? c.n
 const failure = (e: unknown) => e instanceof Error && e.name === 'Error' ? e.message : 'Could not read the library. Check the local service.'
 
 function Settings({ collection }: { collection?: Collection }) {
+  if (collection?.pending) collection = { ...collection, ...collection.pending }
   const [lexical, setLexical] = useState(collection?.model === 'lexical')
   const [model, setModel] = useState(collection?.model === 'bge-base' ? 'bge-base' : 'minilm')
   const [preset, setPreset] = useState(collection?.preset ?? 'structure')
@@ -118,7 +119,6 @@ export function Library({ alias, select, explore }: {
   const [version, refresh] = useState(0)
   const c = selection(items, alias)
   const path = c ? '/' + c.id : ''
-  const projected = c?.dense_backends.includes('qdrant')
   const editable = c && !c.read_only && c.status !== 'building'
   const description = c && [c.passage_count + ' chunks', c.preset, c.model, ...c.modes, ...c.dense_backends].filter(Boolean).join(' · ')
 
@@ -232,6 +232,8 @@ export function Library({ alias, select, explore }: {
             {c.status === 'building' && <p>Wait for the build to finish, then refresh the library.</p>}
             {c.status === 'retired' && <p>Open each PDF to save a copy. The original collection stays read-only.</p>}
             {c.last_error && <p className="error">{c.last_error}</p>}
+            {!c.last_error && c.vector_error && <p className="hint">Lexical search only. {vectorMessages[c.vector_error]}</p>}
+            {c.pending && c.active_digest && <p className="hint">The last verified build remains active. Retry with the pending settings below.</p>}
             {(!editable || c.active_digest) && <p className="hint">{description}</p>}
             {c.chunking && <p className="hint">
               {c.model !== 'lexical' && <>{c.model} embeddings · </>}
@@ -248,17 +250,9 @@ export function Library({ alias, select, explore }: {
                 {c.active_digest && <small>Changes to the preset or encoder take effect after a rebuild.</small>}
               </details>
               <button className="run-search" disabled={!c.member_count}>
-                {c.status === 'failed' ? 'Retry build' : c.active_digest ? 'Rebuild' : 'Build index'}<Icon name="arrow" />
+                {c.pending || c.status === 'failed' ? 'Retry build' : c.active_digest ? 'Rebuild' : 'Build index'}<Icon name="arrow" />
               </button>
             </form>
-            {c.status === 'ready' && c.modes.includes('dense') && <div className="actions">
-              {!projected && <button onClick={() => apply('Verifying projection…', path + '/projection', {})}>Enable Qdrant</button>}
-              <button onClick={() => {
-                if (window.confirm('Rebuild this collection’s owned Qdrant projection?')) {
-                  apply('Repairing projection…', path + '/projection', { repair: true })
-                }
-              }}>Repair Qdrant</button>
-            </div>}
           </>}
         </section> : !pending && <section>
           <h2>Import your first paper</h2>

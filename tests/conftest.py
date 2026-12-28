@@ -36,3 +36,20 @@ def toy_counter(monkeypatch):
     budget = TokenBudget(tok, 224)
     monkeypatch.setattr(context, "counter", lambda: budget)
     return budget.tokenizer
+
+
+@pytest.fixture
+def service(monkeypatch):
+    """Run storage/HTTP fault injection without the optional SDK or a network connection."""
+    import sys
+    from types import SimpleNamespace
+    from backend import qdrant_index
+    from tests.synthetic import PointService
+
+    models = SimpleNamespace(**{name: SimpleNamespace for name in (
+        "VectorParams", "HnswConfigDiff", "OptimizersConfigDiff", "PointStruct",
+        "Filter", "HasIdCondition", "FieldCondition", "MatchAny", "SearchParams")})
+    monkeypatch.setitem(sys.modules, "qdrant_client", SimpleNamespace(models=models))
+    instance = PointService()
+    monkeypatch.setattr(qdrant_index, "client", lambda: instance)
+    return instance

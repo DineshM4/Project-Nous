@@ -135,10 +135,9 @@ def test_offline_counter_absent_still_ranks(lexical_bundle, monkeypatch):
 
 def test_mmr_endpoints_and_rank_tie():
     matrix = np.array([[.8, .6], [1., 0.], [-1., 0.]], dtype=np.float32)
-    rows = dense.DenseRows(matrix, tuple("abc"), dict(a=0, b=1, c=2), tuple("abc"))
     hits = [{"passage_id": key} for key in "abc"]
-    assert retrieval.mmr_order(rows, matrix[1:2], hits, 1.) == ["b", "a", "c"]
-    assert retrieval.mmr_order(rows, matrix[1:2], hits, 0.) == ["a", "c", "b"]
+    assert retrieval.mmr_order(matrix, matrix[1:2], hits, 1.) == ["b", "a", "c"]
+    assert retrieval.mmr_order(matrix, matrix[1:2], hits, 0.) == ["a", "c", "b"]
 
 
 @pytest.mark.optional

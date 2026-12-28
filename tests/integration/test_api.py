@@ -159,12 +159,11 @@ def test_default_fixture_rejects_changed_attribution(lexical_bundle, tmp_path, m
         assert client.get("/search/catalog").json() == []
 
 
-def test_collection_uses_one_verified_snapshot_per_startup(lexical_bundle, tmp_path, monkeypatch):
+def test_collection_uses_one_verified_snapshot_per_startup(lexical_bundle, tmp_path, monkeypatch, service):
     from backend import dense, indexing, qdrant_index
 
     monkeypatch.setattr(dense, "encode", unit_vectors)
     monkeypatch.setattr(dense, "available", lambda *a: True)
-    monkeypatch.setattr(qdrant_index, "verify", lambda index: None)
     vectors = tmp_path / "dense"
     meta = indexing.add_dense(lexical_bundle, vectors)
     monkeypatch.setattr(search, "DEFAULT_BUNDLES", {"fixture": (ingest_papers.FIXTURE, vectors, lexical_bundle)})
@@ -228,3 +227,27 @@ def test_invalid_search_configuration(updates, code):
     assert error["request_id"] == response.headers["X-Request-ID"] != "caller"
     assert error["code"] == code
     assert "/tmp/secret" not in response.text
+
+
+def test_missing_collection_recovers_and_bad_manifest_is_isolated(lexical_bundle, tmp_path, service, monkeypatch):
+    from backend import dense, indexing, qdrant_index
+
+    monkeypatch.setattr(dense, "encode", unit_vectors)
+    monkeypatch.setattr(dense, "available", lambda *_: True)
+    path = tmp_path / "v4"
+    meta = indexing.add_dense(lexical_bundle, path)
+    name = qdrant_index.collection(meta)
+    config = service.configs.pop(name)
+    app = create_app({"d": path, "lex": lexical_bundle})
+    with local_client(app) as api:
+        for healthy in (False, True):
+            caps = api.get("/search/healthz").json()["capabilities"]["d"]
+            assert caps["vector_error"] == (None if healthy else "collection_missing")
+            assert bool(caps["dense_backends"]) == healthy
+            assert api.post("/search", json=dict(bundle_alias="d", query="time")).json()["bundle_id"] == meta["bundle_id"]
+            assert api.post("/search", json=dict(bundle_alias="d", query="time", mode="dense")).status_code == (
+                200 if healthy else 503)
+            service.configs[name] = config
+    (path / "bundle.json").write_text(json.dumps(dict(meta, dense=None)))
+    with local_client(app) as api:
+        assert [x["bundle_alias"] for x in api.get("/search/catalog").json()] == ["lex"]

@@ -1,6 +1,9 @@
-"""One dedicated local projection per dense bundle. Stop the app before rebuilding."""
+"""Local, versioned cosine collections. Only the staging writer may upload points."""
 
+import os
+from contextlib import contextmanager
 from functools import cache
+from hashlib import sha256
 from importlib.metadata import version
 from math import isfinite
 from time import monotonic, sleep
@@ -12,19 +15,37 @@ from ingestion.contracts import digest
 from .dense import profile, check_vectors
 
 
-URL = "http://127.0.0.1:6333"
+BATCH = 128
 TOL = 1e-5
 HNSW = {"m": 16, "ef_construct": 100}
 SCAN_ROWS = 256
 OPTIMIZER = {"indexing_threshold": 64, "default_segment_number": 1}
-CONFIG = {"version": 2, "server": "1.18.2", "client": "1.18.0", "distance": "Cosine",
+CONFIG = {"version": 3, "server": "1.18.2", "client": "1.18.0", "distance": "Cosine",
           "hnsw": HNSW, "optimizer": OPTIMIZER, "payload": {"document_id": "keyword"}}
 SEARCH_EF = 64
-BACKENDS = ("numpy", "qdrant-exact", "qdrant")
+BACKENDS = ("qdrant-exact", "qdrant")
 
 
 class Unavailable(RuntimeError):
     """Never reroute a requested Qdrant search to another engine."""
+
+
+class Missing(Unavailable):
+    """The expected collection does not exist at the local service."""
+
+
+class Stale(Unavailable):
+    """An existing collection is incomplete, unready or has the wrong identity."""
+
+
+@contextmanager
+def _service():
+    try:
+        yield client()
+    except (Unavailable, MemoryError):
+        raise
+    except Exception as exc:
+        raise Unavailable("Check local Qdrant and the pinned qdrant dependency group.") from exc
 
 
 @cache
@@ -33,7 +54,10 @@ def client():
 
     if version("qdrant-client") != CONFIG["client"]:
         raise Unavailable("incompatible Qdrant client")
-    return QdrantClient(url=URL, check_compatibility=False, timeout=3, trust_env=False)
+    port = int(os.getenv("NOUS_QDRANT_PORT", "6333"))
+    if not 1 <= port <= 65535:
+        raise Unavailable("invalid local Qdrant port")
+    return QdrantClient(url=f"http://127.0.0.1:{port}", check_compatibility=False, timeout=5, trust_env=False)
 
 
 def configuration(manifest):
@@ -42,32 +66,33 @@ def configuration(manifest):
     return dict(CONFIG, size=width, hnsw=dict(HNSW, full_scan_threshold=SCAN_ROWS * width * 4 // 1024))
 
 
+def _binding(manifest):
+    config = configuration(manifest)
+    signature = digest(config)
+    owner = dict(bundle_id=manifest["bundle_id"], dataset_id=manifest["source"]["dataset_id"],
+                 config_sha256=signature)
+    return config, "nous_" + manifest["bundle_id"] + "_" + signature, owner
+
+
 def collection(manifest):
-    return "nous_" + manifest["bundle_id"] + "_" + digest(configuration(manifest))
+    return _binding(manifest)[1]
 
 
 def ownership(manifest):
-    return dict(bundle_id=manifest["bundle_id"], dataset_id=manifest["source"]["dataset_id"],
-                config_sha256=digest(configuration(manifest)))
+    return _binding(manifest)[2]
 
 
 def remove_owned(manifest):
-    try:
-        _remove_owned(client(), manifest)
-    except Unavailable:
-        raise
-    except Exception as exc:
-        raise Unavailable("projection cleanup pending") from exc
-
-
-def _remove_owned(service, manifest):
-    name = collection(manifest)
-    if not service.collection_exists(name):
-        return
-    if service.info().version != CONFIG["server"] or service.get_collection(name).config.metadata != ownership(manifest):
-        raise Unavailable("refusing to remove an unrelated collection")
-    if not service.delete_collection(name):
-        raise Unavailable("projection cleanup pending")
+    with _service() as service:
+        _, name, owner = _binding(manifest)
+        if service.info().version != CONFIG["server"]:
+            raise Stale("wrong Qdrant server version")
+        if not service.collection_exists(name):
+            return
+        if service.get_collection(name).config.metadata != owner:
+            raise Stale("refusing to remove an unrelated collection")
+        if not service.delete_collection(name):
+            raise Unavailable("Qdrant cleanup pending")
 
 
 def payload(index, row):
@@ -80,137 +105,235 @@ def _optimized(info, count, width):
     return info.status == "green" and info.optimizer_status == "ok" and (small or info.indexed_vectors_count == count)
 
 
-def _verify_points(service, name, index):
-    """Scroll in point-ID order and check every row against the immutable local matrix."""
+def _vectors(index, points, rows):
+    """Authenticate one bounded response and restore requested order."""
+    by_id = {}
+    for point in points:
+        row = point.id
+        if type(row) is not int or not 0 <= row < len(index.dense.ids) or row in by_id:
+            raise Stale("invalid Qdrant point ID")
+        if point.payload != payload(index, row):
+            raise Stale("Qdrant mapping changed")
+        by_id[row] = point.vector
+    if len(by_id) != len(rows) or set(by_id) != set(rows):
+        raise Stale("incomplete Qdrant result")
+    try:
+        values = np.asarray([by_id[row] for row in rows], dtype=np.float32)
+        check_vectors(values, len(rows), index.manifest["dense"]["encoder"]["width"])
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise Stale("invalid Qdrant vector") from exc
+    return values
+
+
+def _hashes(index, rows, values):
+    for row, value in zip(rows, values, strict=True):
+        yield sha256(index.dense.ids[row].encode() + value.tobytes()).digest()
+
+
+def _verify_points(service, name, index, reference):
     offset = None
-    row = 0
+    hashes = []
     while True:
-        points, offset = service.scroll(name, offset=offset, limit=128, with_payload=True, with_vectors=True)
-        for point in points:
-            if (type(point.id) is not int or point.id != row or row >= len(index.dense.ids)
-                    or point.payload != payload(index, row)):
-                raise Unavailable(f"point mapping mismatch at row {row}")
-            if (np.shape(point.vector) != (index.dense.vectors.shape[1],)
-                    or not np.allclose(point.vector, index.dense.vectors[row], rtol=0, atol=TOL)):
-                raise Unavailable(f"point vector mismatch at row {row}")
-            row += 1
+        points, offset = service.scroll(name, offset=offset, limit=BATCH, with_payload=True, with_vectors=True)
+        rows = range(len(hashes), len(hashes) + len(points))
+        if not points or [p.id for p in points] != list(rows):
+            raise Stale("non-contiguous Qdrant points")
+        values = _vectors(index, points, rows)
+        if reference is not None and not np.allclose(values, reference[rows.start:rows.stop], rtol=0, atol=TOL):
+            raise Stale("Qdrant vectors differ from the legacy source")
+        hashes.extend(_hashes(index, rows, values))
         if offset is None:
             break
-    if row != len(index.dense.ids):
-        raise Unavailable("incomplete point set")
+    if len(hashes) != len(index.dense.ids):
+        raise Stale("incomplete point set")
+    if sha256(b"".join(hashes)).hexdigest() != index.manifest["vectors_sha256"]:
+        raise Stale("Qdrant vector mismatch")
+    return tuple(hashes)
 
 
-def verify(index):
-    """Enable Qdrant on this opened index only after full verification."""
-    index.qdrant_collection = None
+def _check(service, owner, name, config, count):
+    if service.info().version != CONFIG["server"]:
+        raise Stale("wrong Qdrant server version")
+    try:
+        info = service.get_collection(name)
+    except Exception as exc:
+        if getattr(exc, "status_code", None) == 404:
+            raise Missing("Qdrant collection missing. Restore a verified backup or rebuild.") from exc
+        raise
+    cfg = info.config
+    if (not _optimized(info, count, config["size"]) or cfg.metadata != owner
+            or cfg.params.shard_number != 1 or getattr(cfg.params.vectors, "size", None) != config["size"]
+            or cfg.params.vectors.distance != "Cosine"
+            or any(getattr(cfg.hnsw_config, k) != v for k, v in config["hnsw"].items())
+            or any(getattr(cfg.optimizer_config, k) != v for k, v in OPTIMIZER.items())
+            or "document_id" not in info.payload_schema or info.payload_schema["document_id"].data_type != "keyword"
+            or service.count(name, exact=True).count != count):
+        raise Stale("stale or unready Qdrant collection")
+    return info
+
+
+def verify(index, *, full=True, reference=None):
+    """Stream all points at registration, on explicit verification and after any outage."""
     if index.dense is None:
         raise ValueError("expected a verified dense bundle")
-    config = configuration(index.manifest)
-    name = collection(index.manifest)
+    config, name, owner = _binding(index.manifest)
     count = len(index.dense.ids)
-    try:
-        service = client()
-        info = service.get_collection(name)
-        cfg = info.config
-        if (service.info().version != CONFIG["server"] or not _optimized(info, count, config["size"])
-                or cfg.metadata != ownership(index.manifest)
-                or cfg.params.shard_number != 1 or cfg.params.vectors.size != config["size"]
-                or cfg.params.vectors.distance != "Cosine"
-                or any(getattr(cfg.hnsw_config, k) != v for k, v in config["hnsw"].items())
-                or any(getattr(cfg.optimizer_config, k) != v for k, v in OPTIMIZER.items())
-                or "document_id" not in info.payload_schema or info.payload_schema["document_id"].data_type != "keyword"
-                or service.count(name, exact=True).count != count):
-            raise Unavailable("stale or unready Qdrant collection")
-        _verify_points(service, name, index)
-    except Unavailable:
-        raise
-    except Exception as exc:
-        raise Unavailable("Qdrant unavailable or collection not verified") from exc
-    index.qdrant_collection = name
+    with index.dense.lock:
+        index.qdrant_collection = None
+        try:
+            with _service() as service:
+                info = _check(service, owner, name, config, count)
+                if full or reference is not None or index.dense.hashes is None:
+                    hashes = _verify_points(service, name, index, reference)
+                    # Do not accept a sweep if ownership or count changed while reading it.
+                    info = _check(service, owner, name, config, count)
+                    index.dense.hashes = hashes
+        except Unavailable:
+            index.dense.hashes = None
+            raise
+        index.qdrant_collection = name
     return {"collection": name, "bundle_id": index.manifest["bundle_id"], "config": config,
             "points": count, "indexed": info.indexed_vectors_count, "segments": info.segments_count}
 
 
+def upload(index, batches, track):
+    """Create once. Compare read-back values to each source batch while it is still in memory."""
+    meta = index.manifest
+    config, name, owner = _binding(meta)
+    with _service() as service:
+        from qdrant_client import models
+
+        if service.info().version != CONFIG["server"]:
+            raise Stale("wrong Qdrant server version")
+        if service.collection_exists(name):
+            raise Stale("refusing to replace an existing Qdrant collection")
+    track(meta)
+    with _service() as service:
+        if not service.create_collection(
+                name, vectors_config=models.VectorParams(size=config["size"], distance="Cosine"),
+                hnsw_config=models.HnswConfigDiff(**config["hnsw"]), shard_number=1,
+                optimizers_config=models.OptimizersConfigDiff(indexing_threshold=0, default_segment_number=1),
+                metadata=owner):
+            raise Unavailable("Qdrant did not acknowledge creation")
+        if service.create_payload_index(name, "document_id", field_schema="keyword", wait=True).status != "completed":
+            raise Unavailable("Qdrant did not acknowledge payload index")
+    integrity = sha256()
+    start = 0
+    for batch in batches:
+        check_vectors(batch, len(batch), config["size"])
+        rows = range(start, start + len(batch))
+        points = [models.PointStruct(id=i, vector=v.tolist(), payload=payload(index, i))
+                  for i, v in zip(rows, batch, strict=True)]
+        with _service() as service:
+            if service.upsert(name, points=points, wait=True).status != "completed":
+                raise Unavailable("Qdrant did not acknowledge batch")
+            stored = service.retrieve(name, ids=list(rows), with_vectors=True, with_payload=True)
+            values = _vectors(index, stored, rows)
+            if not np.allclose(values, batch, rtol=0, atol=TOL):
+                raise Stale("uploaded Qdrant vector mismatch")
+            for item in _hashes(index, rows, values):
+                integrity.update(item)
+        start += len(batch)
+    if start != len(index.dense.ids):
+        raise ValueError("incomplete source vectors")
+    with _service() as service:
+        service.update_collection(name, optimizers_config=models.OptimizersConfigDiff(**OPTIMIZER))
+        deadline = monotonic() + 120
+        while not _optimized(service.get_collection(name), start, config["size"]):
+            if monotonic() > deadline:
+                raise Unavailable("Qdrant optimizer did not finish")
+            sleep(.25)
+    meta["vectors_sha256"] = integrity.hexdigest()
+    return verify(index)
+
+
+def _checked_vectors(index, points, rows):
+    values = _vectors(index, points, rows)
+    hashes = index.dense.hashes
+    if hashes is None or any(
+            hashes[row] != actual for row, actual in zip(rows, _hashes(index, rows, values), strict=True)):
+        raise Stale("Qdrant vector mismatch")
+    return values
+
+
 def _checked_hits(index, points, vector, limit, document_ids):
-    if len(points) > limit:
-        raise Unavailable("too many Qdrant hits")
-    hits = {}
-    for point in points:
-        row = point.id
-        if type(row) is not int or not 0 <= row < len(index.dense.ids) or row in hits:
-            raise Unavailable("invalid Qdrant point ID")
-        if (point.payload != payload(index, row)
-                or document_ids is not None and index.dense.document_ids[row] not in document_ids):
-            raise Unavailable("Qdrant mapping changed")
+    if len(points) != limit:
+        raise Stale("incomplete Qdrant result")
+    if not points:
+        return []
+    rows = [p.id for p in points]
+    values = _checked_vectors(index, points, rows)
+    hits = []
+    for point, value in zip(points, values, strict=True):
+        if document_ids is not None and index.dense.document_ids[point.id] not in document_ids:
+            raise Stale("Qdrant filter mismatch")
         score = point.score
         if (type(score) not in (float, int) or not isfinite(score)
-                or abs(score - float(index.dense.vectors[row] @ vector[0])) > TOL):
-            raise Unavailable("Qdrant vector score mismatch")
-        hits[row] = (index.dense.ids[row], score)
-    return sorted(hits.values(), key=lambda item: (-item[1], item[0]))
+                or abs(score - float(value @ vector[0])) > TOL):
+            raise Stale("Qdrant vector score mismatch")
+        hits.append((index.dense.ids[point.id], score))
+    return hits
+
+
+@contextmanager
+def _verified(index):
+    if index.qdrant_collection != collection(index.manifest) or index.dense.hashes is None:
+        raise Stale("Qdrant collection not verified")
+    try:
+        with _service() as service:
+            yield service
+    except Unavailable:
+        index.dense.hashes = None
+        index.qdrant_collection = None
+        raise
 
 
 def query(index, vector, limit, document_ids=None, *, ef=None):
-    """Issue one search. Check returned points locally, including filtered and approximate hits."""
+    """Extend exact cutoffs through ties, then apply the stable passage-ID tie break."""
     if document_ids is not None and not document_ids:
         raise ValueError("empty Qdrant filter")
-    if index.qdrant_collection is None:
-        raise Unavailable("Qdrant collection not verified")
     from qdrant_client import models
 
-    check_vectors(vector, 1, configuration(index.manifest)["size"])
+    check_vectors(vector, 1, index.manifest["dense"]["encoder"]["width"])
     condition = None
+    eligible = len(index.dense.ids)
     if document_ids is not None:
         condition = models.Filter(must=[models.FieldCondition(
             key="document_id", match=models.MatchAny(any=document_ids))])
-    try:
-        points = client().query_points(
-            index.qdrant_collection, query=vector[0].tolist(), limit=limit, query_filter=condition,
-            search_params=models.SearchParams(exact=ef is None, hnsw_ef=ef),
-            with_payload=True, with_vectors=False).points
-        return _checked_hits(index, points, vector, limit, document_ids)
-    except Unavailable:
-        raise
-    except Exception as exc:
-        raise Unavailable("Qdrant request failed") from exc
+        selected = set(document_ids)
+        eligible = sum(doc in selected for doc in index.dense.document_ids)
+    if not eligible:
+        return []
+    with _verified(index) as service:
+        hits = []
+        seen = []
+        while len(hits) < eligible:
+            size = min(eligible - len(hits), BATCH if hits else limit + int(ef is None))
+            # Qdrant may reorder tied points across page sizes. Offset paging can repeat
+            # a hit and omit a lower passage ID. Exclude seen IDs while keeping the filter.
+            if seen:
+                condition = models.Filter(must=condition.must if condition else None,
+                                          must_not=[models.HasIdCondition(has_id=seen)])
+            points = service.query_points(
+                index.qdrant_collection, query=vector[0].tolist(), limit=size, query_filter=condition,
+                search_params=models.SearchParams(exact=ef is None, hnsw_ef=ef),
+                with_payload=True, with_vectors=True).points
+            hits.extend(_checked_hits(index, points, vector, size, document_ids))
+            if ef is not None or len(hits) <= limit or hits[limit - 1][1] != hits[-1][1]:
+                break
+            seen.extend(p.id for p in points)
+        if len({key for key, _ in hits}) != len(hits):
+            raise Stale("repeated Qdrant hit")
+        return sorted(hits, key=lambda item: (-item[1], item[0]))[:limit]
 
 
-def build(index, *, rebuild=False):
-    """Verify an existing projection or build it offline. Only replace an explicitly owned collection."""
-    from qdrant_client import models
-
-    if index.dense is None:
-        raise ValueError("expected a verified dense bundle")
-    index.qdrant_collection = None
-    service = client()
-    config = configuration(index.manifest)
-    name = collection(index.manifest)
-    if service.info().version != CONFIG["server"]:
-        raise Unavailable("wrong server version")
-    if service.collection_exists(name):
-        if not rebuild:
-            return verify(index)
-        metadata = service.get_collection(name).config.metadata or {}
-        if metadata != ownership(index.manifest):
-            raise ValueError("refusing to replace an unrelated collection")
-        remove_owned(index.manifest)
-
-    service.create_collection(name, vectors_config=models.VectorParams(size=config["size"], distance="Cosine"),
-                              hnsw_config=models.HnswConfigDiff(**config["hnsw"]), shard_number=1,
-                              optimizers_config=models.OptimizersConfigDiff(indexing_threshold=0, default_segment_number=1),
-                              metadata=ownership(index.manifest))
-    if service.create_payload_index(name, "document_id", field_schema="keyword", wait=True).status != "completed":
-        raise ValueError("Qdrant did not acknowledge payload index")
-    count = len(index.dense.ids)
-    for start in range(0, count, 128):
-        points = [models.PointStruct(id=i, vector=index.dense.vectors[i].tolist(), payload=payload(index, i))
-                  for i in range(start, min(start + 128, count))]
-        if service.upsert(name, points=points, wait=True).status != "completed":
-            raise ValueError("Qdrant did not acknowledge batch")
-    service.update_collection(name, optimizers_config=models.OptimizersConfigDiff(**OPTIMIZER))
-    deadline = monotonic() + 120
-    while not _optimized(service.get_collection(name), count, config["size"]):
-        if monotonic() > deadline:
-            raise TimeoutError("Qdrant optimizer did not finish")
-        sleep(.25)
-    return verify(index)
+def candidates(index, hits):
+    """Fetch only the final, possibly reranked, candidates in their SQLite rank order."""
+    if not hits:
+        return np.empty((0, index.manifest["dense"]["encoder"]["width"]), dtype=np.float32)
+    with _verified(index) as service:
+        rows = [index.dense.positions[h["passage_id"]] for h in hits]
+        if any(index.dense.document_ids[row] != hit["document_id"] for row, hit in zip(rows, hits, strict=True)):
+            raise Stale("candidate document mismatch")
+        points = service.retrieve(index.qdrant_collection, ids=rows, with_vectors=True, with_payload=True)
+        return _checked_vectors(index, points, rows)

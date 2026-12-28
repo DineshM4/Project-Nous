@@ -38,7 +38,7 @@ class Rewrite(Contract):
     status: Literal["disabled", "applied", "unchanged", "fallback"] = "disabled"
     model: str | None = None
     prompt_version: str | None = None
-    latency_ms: float = Field(default=0, ge=0, allow_inf_nan=False)
+    latency_ms: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     reason: Literal["missing_key", "unavailable", "timeout", "quota", "provider_error", "malformed",
                     "limit", "input_too_long", "pair_too_long"] | None = None
     signature: Digest | None = None

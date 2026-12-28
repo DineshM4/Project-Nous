@@ -3,7 +3,7 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.18.2@sha256:75eab8c4ba42096724fdcfde8b4de0b5713d529dde32f285a1f86fdcb2c9e50c
     ports:
-      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:${NOUS_QDRANT_PORT:-6333}:6333"
     environment:
       QDRANT__TELEMETRY_DISABLED: "true"
     volumes:

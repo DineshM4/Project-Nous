@@ -246,21 +246,20 @@ test('local reranking exports the full pool and rejects inconsistent rank change
   await expect(page.getByRole('alert')).toContainText('did not match')
 })
 
-test('select live Qdrant exact, default search and NumPy', async ({ page }) => {
+test('select live Qdrant exact by default and switch to approximate', async ({ page }) => {
   test.skip(process.env.NOUS_QDRANT_TEST !== '1', 'requires the verified local service')
   test.setTimeout(90000)
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('scifact')
   await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('dense')
   await settings(page).click()
   const engine = page.getByRole('combobox', { name: 'Dense backend' })
-  await expect(engine).toHaveValue('numpy')
-  for (const backend of ['qdrant-exact', 'qdrant', 'numpy']) {
+  await expect(engine).toHaveValue('qdrant-exact')
+  for (const backend of ['qdrant-exact', 'qdrant']) {
     await engine.selectOption(backend)
     const run = await submit(page, 'How does sleep affect recovery from infection?')
     await verifyExport(page, run)
     expect(run.config.dense_backend).toBe(backend)
-    if (backend === 'numpy') expect(run.qdrant).toBeNull()
-    else expect(run.qdrant).toMatchObject(backend === 'qdrant' ?
+    expect(run.qdrant).toMatchObject(backend === 'qdrant' ?
       { exact: false, ef: 64 } : { exact: true, ef: null })
     await expect(page.getByRole('alert')).toHaveCount(0)
   }
@@ -308,7 +307,7 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   await page.getByLabel('Depth').fill('12')
   await page.getByLabel('RRF constant').fill('40')
   const custom = await submit(page, walkthrough.query)
-  expect(custom.config).toMatchObject({ mode: 'hybrid', component_depth: 12, rrf_constant: 40, dense_backend: 'numpy' })
+  expect(custom.config).toMatchObject({ mode: 'hybrid', component_depth: 12, rrf_constant: 40, dense_backend: 'qdrant-exact' })
   await expect(page.locator('.components').filter({ hasText: 'Cosine #1' }).first()).toContainText('RRF +0.024390')
   await page.route('**/search', async route => {
     const run = await (await route.fetch()).json()
@@ -586,4 +585,74 @@ test('Explore and Lab submit local searches by default even with Gemini configur
     expect(response.request().postDataJSON()).toMatchObject({ rewrite: false, generate: false })
     expect((await response.json()).rewrite).toMatchObject({ requested: false, status: 'disabled' })
   }
+})
+
+test('Inspect in Lab retains the completed run when Qdrant goes offline', async ({ page }) => {
+  test.skip(process.env.NOUS_QDRANT_TEST !== '1', 'requires the verified local service')
+  await page.getByRole('button', { name: 'Explore', exact: true }).press('Enter')
+  await page.getByLabel('Collection', { exact: true }).selectOption('fixture')
+  const field = page.getByRole('searchbox')
+  await field.fill(walkthrough.query)
+  const reply = page.waitForResponse('**/search')
+  await field.press('Enter')
+  const run = await (await reply).json()
+  expect(run.config.dense_backend).toBe('qdrant-exact')
+  let transferred = false
+  await page.route('**/search/catalog', async route => {
+    const data = await (await route.fetch()).json()
+    if (transferred) Object.assign(data.find((b: { bundle_alias: string }) => b.bundle_alias === 'fixture'),
+      { modes: ['lexical'], dense_backends: [], vector_error: 'qdrant_unavailable' })
+    await route.fulfill({ json: data })
+  })
+  const inspect = page.getByRole('button', { name: 'Inspect in Lab →' })
+  await inspect.focus()
+  transferred = true
+  await inspect.press('Enter')
+  await expect(page.locator('.run-details')).toContainText(run.request_id)
+  await expect(page.getByText(/Local Qdrant is unavailable/)).toBeVisible()
+  await expect(page.getByLabel('Retrieval mode')).toHaveValue('lexical')
+  const next = await submit(page, walkthrough.query)
+  expect(next.config.mode).toBe('lexical')
+  expect(next.config.dense_backend).toBeNull()
+})
+
+test('same-build service changes preserve the Lab draft, filter and last run', async ({ page }) => {
+  test.skip(process.env.NOUS_QDRANT_TEST !== '1', 'requires a verified fixture')
+  const mode = page.getByLabel('Retrieval mode')
+  await page.getByLabel('Collection', { exact: true }).selectOption('fixture')
+  const paper = page.getByRole('combobox', { name: 'Paper', exact: true })
+  await paper.selectOption({ index: 1 })
+  const filter = await paper.inputValue()
+  const saved = await submit(page, walkthrough.query)
+  await mode.selectOption('hybrid')
+  await settings(page).click()
+  const engine = page.getByLabel('Dense backend')
+  await engine.selectOption('qdrant')
+  await page.getByLabel('MMR weight').fill('0.7')
+  const input = page.getByRole('searchbox')
+  await input.fill('a draft query')
+  let offline = true
+  await page.route('**/search/catalog', async route => {
+    const data = await (await route.fetch()).json()
+    if (offline) Object.assign(data.find((b: { bundle_alias: string }) => b.bundle_alias === 'fixture'),
+      { modes: ['lexical'], dense_backends: [], vector_error: 'qdrant_unavailable' })
+    await route.fulfill({ json: data })
+  })
+  const hint = page.getByText(/Local Qdrant is unavailable/)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(hint).toBeVisible()
+  await expect(input).toHaveValue('a draft query')
+  await expect(paper).toHaveValue(filter)
+  await expect(page.locator('.run-details')).toContainText(saved.request_id)
+  await input.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('unavailable')
+  offline = false
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(hint).toHaveCount(0)
+  await expect(mode).toHaveValue('hybrid')
+  await expect(engine).toHaveValue('qdrant')
+  await expect(page.getByLabel('MMR weight')).toHaveValue('0.7')
+  await expect(input).toHaveValue('a draft query')
+  const next = await submit(page, walkthrough.query)
+  expect(next.config).toMatchObject({ mode: 'hybrid', dense_backend: 'qdrant', document_ids: [filter], mmr_lambda: 0.7 })
 })

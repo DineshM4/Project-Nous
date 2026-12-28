@@ -3,12 +3,13 @@
 import os
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from backend import collections, context, dense, indexing, qdrant_index, retrieval, token_windows
 from ingestion.ingest_papers import import_pdf
 from ingestion.library import catalog
-from tests.synthetic import assert_exact_hits
+from tests.synthetic import assert_exact_hits, require_test_qdrant
 
 
 def _check_encoder(spec):
@@ -52,7 +53,12 @@ def _check_encoder(spec):
 
 @pytest.mark.skipif(os.getenv("NOUS_PRIVATE_TEST") != "1", reason="requires cached Docling and both embedding models")
 @pytest.mark.optional
-def test_private_round_trip(tmp_path):
+def test_private_round_trip(tmp_path, request):
+    if os.getenv("NOUS_QDRANT_TEST") != "1":
+        request.getfixturevalue("service")
+    else:
+        require_test_qdrant()
+    created = []
     root = tmp_path / "library"
     with catalog(root) as lib:
         key = lib.create("Private synthetic fixture")["id"]
@@ -63,13 +69,20 @@ def test_private_round_trip(tmp_path):
         spec = dense.PROFILES[model]
         with catalog(root) as lib:
             meta = collections.build(lib, key, model=model, chunk_profile=profile if profile == "bge-base" else None)
-            assert meta["dense"]["truncated_documents"] == 0
+            created.append(meta)
+            assert meta["version"] == 4 and not list(root.rglob("*.npy"))
             if model == profile:
                 _check_encoder(spec)
         with catalog(root) as lib, indexing.open_index(collections.active_path(lib, key)) as index:
             collections.verify_active(lib, key, index.manifest)
             rows = index.dense
-            assert rows.vectors.shape == (meta["passage_count"], spec["width"])
+            assert len(rows.ids) == meta["passage_count"]
+            assert qdrant_index.verify(index)["points"] == len(rows.ids)
+            texts = [r[0] for r in index.db.execute("SELECT text FROM chunks ORDER BY rowid")]
+            matrix, truncated = dense.encode(texts, query=False, contract=spec)
+            assert not truncated and matrix.shape == (meta["passage_count"], spec["width"])
+            hits = [dict(passage_id=k, document_id=doc) for k in rows.ids]
+            np.testing.assert_allclose(qdrant_index.candidates(index, hits), matrix, atol=1e-5, rtol=0)
             assert meta["source"]["boundaries"]["profile"] == profile
             if expected is not None:
                 if profile == "minilm":
@@ -90,18 +103,14 @@ def test_private_round_trip(tmp_path):
                     raw, = index.db.execute("SELECT text FROM elements WHERE element_id=?", (span.element_id,)).fetchone()
                     parts.append(raw[span.start:span.end])
                 assert block.text == "\n".join(parts)
-            if os.getenv("NOUS_QDRANT_TEST") == "1":
-                name = qdrant_index.collection(meta)
-                assert not qdrant_index.client().collection_exists(name)
-                try:
-                    projection = collections.project(lib, key)
-                    assert projection["points"] == len(rows.ids)
-                    qdrant_index.verify(index)
-                    vector = rows.vectors[:1]
-                    reference = rows.nearest(vector, len(rows.ids))
-                    for ef in (None, qdrant_index.SEARCH_EF):
-                        hits = qdrant_index.query(index, vector, 3, [doc], ef=ef)
-                        assert_exact_hits(reference, hits, 3)
-                finally:
-                    qdrant_index.remove_owned(meta)
-                assert not qdrant_index.client().collection_exists(name)
+            reference = sorted(zip(rows.ids, (matrix @ matrix[0]).tolist(), strict=True), key=lambda x: (-x[1], x[0]))
+            for ef in (None, qdrant_index.SEARCH_EF):
+                hits = qdrant_index.query(index, matrix[:1], 3, [doc], ef=ef)
+                assert_exact_hits(reference, hits, 3)
+    with catalog(root) as lib:
+        lib.remove(key)
+        collections.cleanup(lib)
+        assert not qdrant_index.client().collection_exists(qdrant_index.collection(created[-1]))
+    # Only this test's isolated, now-unregistered synthetic rollback resources.
+    for meta in created[:-1]:
+        qdrant_index.remove_owned(meta)

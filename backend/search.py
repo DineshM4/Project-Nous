@@ -57,7 +57,7 @@ class SearchRequest(Contract):
     document_ids: list[Annotated[Text, Field(max_length=256)]] | None = Field(
         default=None, min_length=1, max_length=retrieval.MAX_DOCUMENTS)
     mode: Literal["lexical", "dense", "hybrid"] = "lexical"
-    dense_backend: Literal["numpy", "qdrant", "qdrant-exact"] | None = None
+    dense_backend: Literal["qdrant", "qdrant-exact"] | None = None
     component_depth: int | None = Field(default=None, strict=True, ge=1, le=retrieval.MAX_DEPTH)
     rrf_constant: int | None = Field(default=None, strict=True, ge=1, le=retrieval.MAX_RRF_CONSTANT)
     rerank: bool = Field(default=False, strict=True)
@@ -165,11 +165,30 @@ class RegisteredBundle:
     manifest: dict
     stamps: tuple
     papers: list[dict]
-    vectors: dense.DenseRows | None
-    modes: tuple[str, ...]
-    qdrant_collection: str | None
+    rows: dense.DenseRows | None
+    encoder_ready: bool
     originals: tuple[Path, ...]
     approved_count: int | None
+
+    def vector_problem(self):
+        if "dense" not in self.manifest:
+            return "unsupported_backend", "This is a lexical-only bundle."
+        if self.rows is None:
+            return "migration_required", "Migrate the legacy dense build to local Qdrant."
+        if not self.encoder_ready:
+            return "encoder_unavailable", "Check the pinned encoder files and restart."
+        return None
+
+    def capabilities(self):
+        problem = self.vector_problem()
+        if not problem:
+            try:
+                qdrant_index.verify(SearchIndex(None, self.manifest, self.rows), full=False)
+            except qdrant_index.Unavailable as exc:
+                problem = collections.diagnosis(exc)
+        return dict(modes=("lexical",) if problem else retrieval.MODES,
+                    dense_backends=[] if problem else qdrant_index.BACKENDS,
+                    vector_error=problem[0] if problem and "dense" in self.manifest else None)
 
     def ready(self):
         try:
@@ -188,6 +207,8 @@ async def invalid_search(request: Request, exc: RequestValidationError):
         return error(request, "invalid_request", 422, "Check the collection name, settings and identifiers.")
     fields = {item["loc"][:2] for item in exc.errors()}
     if fields.intersection({("body", "mode"), ("body", "dense_backend"), ("body", "backend")}):
+        if any(item.get("input") == "numpy" and item["loc"][:2] == ("body", "dense_backend") for item in exc.errors()):
+            return error(request, "unsupported_backend", 422, "NumPy retired. Migrate the bundle and use qdrant-exact.")
         return error(request, "unsupported_backend", 422, "Choose an available mode and backend.")
     messages = {
         "query": f"Enter a query of 1 to {retrieval.MAX_QUERY_LENGTH} characters.",
@@ -216,7 +237,7 @@ def register(directory, dataset=None, expect_dense=None, *, library=None, key=No
         if private:
             collections.verify_active(library, key, index.manifest)
         elif dataset is not None:
-            if source["dataset_id"] != dataset or expect_dense != (index.dense is not None):
+            if source["dataset_id"] != dataset or expect_dense != ("dense" in index.manifest):
                 raise ValueError("wrong dataset or index type for alias")
             if dataset == scifact.DATASET and not scifact.matches_release(source):
                 raise ValueError("unexpected SciFact release")
@@ -225,18 +246,17 @@ def register(directory, dataset=None, expect_dense=None, *, library=None, key=No
             rows = index.db.execute("SELECT document_id, metadata FROM documents ORDER BY document_id")
             papers = [{"id": doc, "title": json.loads(data)["title"] if private
                        else json.loads(data)["attribution"]["title"]} for doc, data in rows]
-        modes = ("lexical",)
-        if index.dense and dense.available(index.manifest["dense"]["encoder"]):
-            modes = retrieval.MODES
+        encoder_ready = index.dense is not None and dense.available(index.manifest["dense"]["encoder"])
+        if encoder_ready:
             try:
                 qdrant_index.verify(index)
             except qdrant_index.Unavailable:
-                logging.info("Optional projection unavailable for %s", directory.name)
+                logging.info("Dense search unavailable. Keeping the verified SQLite snapshot.")
         approved_count = None
         if source["dataset_id"] == ingest_papers.PAPERS:
             approved_count = index.db.execute("SELECT count(*) FROM elements").fetchone()[0]
         entry = RegisteredBundle(directory, index.manifest, stamps, papers, index.dense,
-                                 modes, index.qdrant_collection, originals, approved_count)
+                                 encoder_ready, originals, approved_count)
         if not entry.ready():
             raise ValueError("snapshot changed during registration")
         return entry
@@ -257,11 +277,6 @@ class BuildRequest(Contract):
     model: CollectionModel | None = None
     chunk_profile: EncoderKey | None = None
     preset: Preset | None = None
-    project: bool = Field(default=False, strict=True)
-
-
-class ProjectRequest(Contract):
-    repair: bool = Field(default=False, strict=True)
 
 
 def pdf_response(data):
@@ -316,7 +331,7 @@ def search_router(bundles=None, library_root=None):
                     except dense.RetiredEncoder:
                         retired.add("u_" + state["id"])
                     except failures:
-                        collections.fail(library, state["id"], "Build verification failed. Check originals and rebuild.")
+                        collections.fail(library, state["id"], collections.VERIFICATION_FAILED)
             try:
                 yield
             finally:
@@ -334,10 +349,10 @@ def search_router(bundles=None, library_root=None):
         if state["status"] == "ready" and (not entry or not entry.ready()):
             state = dict(state, status="failed", active_digest=None, last_error="Build changed. Rebuild to verify.")
             entry = None
-        if entry and state["model"] != "lexical" and "dense" not in entry.modes:
-            state = dict(state, last_error="Lexical search only. Verify the local encoder files and restart.")
-        result = dict(state, read_only=alias in retired, bundle_alias=alias, modes=entry.modes if entry else [],
-                      dense_backends=backends(entry) if entry else [],
+        capabilities = entry.capabilities() if entry else dict(modes=[], dense_backends=[])
+        if entry and not state["last_error"] and (reason := entry.vector_problem()):
+            state = dict(state, last_error="Lexical search only. " + reason[1])
+        result = dict(state, read_only=alias in retired, bundle_alias=alias, pending=library.pending(key), **capabilities,
                       passage_count=entry.manifest["passage_count"] if entry else 0)
         if entry:
             result["chunking"] = collections.chunk_settings(entry.manifest)
@@ -362,7 +377,7 @@ def search_router(bundles=None, library_root=None):
                     if ready else None, member_count=entry.manifest["document_count"] if ready else 0,
                     passage_count=entry.manifest["passage_count"] if ready else 0,
                     active_digest=entry.manifest["bundle_id"] if ready else None,
-                    modes=entry.modes if ready else [], dense_backends=backends(entry) if ready else [],
+                    **(entry.capabilities() if ready else dict(modes=[], dense_backends=[])),
                     members=entry.papers if ready else [])
 
     def inspect_member(request, state, document):
@@ -388,6 +403,7 @@ def search_router(bundles=None, library_root=None):
         if not writer.acquire(blocking=False):
             return error(request, "busy", 409, "Another library operation is in progress.")
         alias = "u_" + key
+        old = None
         try:
             if action == "list":
                 return ([summary(row) for row in library.collections()] if library else []) + [
@@ -418,10 +434,6 @@ def search_router(bundles=None, library_root=None):
                 return error(request, "retired_encoder", 409, MIGRATION_REQUIRED)
             if state["status"] == "building":
                 return error(request, "busy", 409, "Wait for the build to finish, then refresh.")
-            if action == "project" and state["status"] == "ready":
-                entry = verified.get(alias)
-                if not entry or not entry.ready():
-                    return error(request, "stale_bundle", 409, "Check originals and rebuild before projection.")
             if action == "build":
                 try:
                     catalog_db.resolve_profile(options.model or state["model"], options.preset or state["preset"],
@@ -432,9 +444,6 @@ def search_router(bundles=None, library_root=None):
                 return inspect_member(request, state, options)
             if action == "build" and state["status"] == "empty":
                 return error(request, "invalid_request", 422, "Import a document before building.")
-            if (action == "project" and (state["status"] != "ready" or state["model"] == "lexical")
-                    or action == "build" and options.project and (options.model or state["model"]) == "lexical"):
-                return error(request, "invalid_request", 422, "Projection requires a dense build.")
             with guard:
                 if readers[alias]:
                     return error(request, "busy", 409, "Collection is in use.")
@@ -457,15 +466,6 @@ def search_router(bundles=None, library_root=None):
             if action == "build":
                 collections.build(library, key, model=options.model, preset=options.preset,
                                   chunk_profile=options.chunk_profile)
-            if action == "project" or options.project:
-                try:
-                    collections.project(library, key, repair=action == "project" and options.repair)
-                except failures:
-                    # Reverify local files independently before advertising any fallback.
-                    activate(key)
-                    collections.retire(library)
-                    return error(request, "projection_unavailable", 503,
-                                 "Check local Qdrant and projection ownership. Retry or use NumPy.")
             activate(key)
             return dict(summary(library.collection(key), details=True), bundle_id=verified[alias].manifest["bundle_id"],
                         cleanup_pending=collections.retire(library))
@@ -473,12 +473,19 @@ def search_router(bundles=None, library_root=None):
             if action == "source":
                 return error(request, "not_found", 404, "Source unavailable.")
             code, message = collections.diagnosis(exc)
-            if action in ("build", "project") and library is not None:
-                with guard:
-                    verified.pop(alias, None)
-                # build() records its own failures. Registration can also fail after publication.
-                if library.collection(key)["status"] == "ready":
-                    collections.fail(library, key, message)
+            if action == "build" and library is not None:
+                # Restore only a still-registered, unchanged source. A committed digest survives
+                # an error formatting the response or opening a transient service connection.
+                state = library.collection(key)
+                if state["status"] == "ready":
+                    if old and old.ready() and old.manifest["bundle_id"] == state["active_digest"]:
+                        with guard:
+                            verified[alias] = old
+                    elif alias not in verified:
+                        try:
+                            activate(key)
+                        except failures:
+                            logging.warning("Published snapshot unavailable. Verify and restart.")
             if action == "remove":
                 return error(request, "cleanup_failed", 503, "Check membership and retry pending library cleanup.")
             status = {"too_large": 413, "invalid_document": 422, "stale_bundle": 409}.get(code, 503)
@@ -489,10 +496,6 @@ def search_router(bundles=None, library_root=None):
     @api.post("/collections/{key}/build")
     def build(key: str, config: BuildRequest, request: Request):
         return manage(request, key, "build", config)
-
-    @api.post("/collections/{key}/projection")
-    def project(key: str, config: ProjectRequest, request: Request):
-        return manage(request, key, "project", config)
 
     @api.delete("/collections/{key}/documents/{document}")
     def remove_member(key: str, document: str, request: Request):
@@ -551,11 +554,6 @@ def search_router(bundles=None, library_root=None):
                 options = (unquote(request.headers.get("x-filename", "paper.pdf")), body)
             return await run_in_threadpool(manage, request, key, "import", options)
 
-    def backends(entry):
-        if "dense" not in entry.modes:
-            return []
-        return qdrant_index.BACKENDS if entry.qdrant_collection else ["numpy"]
-
     @api.get("/search/catalog")
     def catalog():
         available = rewriting.available()
@@ -565,8 +563,7 @@ def search_router(bundles=None, library_root=None):
                  "encoder": entry.manifest.get("dense", {}).get("encoder", {}).get("key"),
                  "bundle_alias": alias, "bundle_id": entry.manifest["bundle_id"],
                  "document_count": entry.manifest["document_count"], "passage_count": entry.manifest["passage_count"],
-                 "dataset_id": entry.manifest["source"]["dataset_id"], "papers": entry.papers, "modes": entry.modes,
-                 "dense_backends": backends(entry)}
+                 "dataset_id": entry.manifest["source"]["dataset_id"], "papers": entry.papers, **entry.capabilities()}
                 for alias, entry in verified.copy().items() if entry.ready()]
 
     @api.get("/search/healthz")
@@ -577,7 +574,8 @@ def search_router(bundles=None, library_root=None):
                      if alias in entries and entries[alias].ready()}
         if not available:
             response.status_code = 503
-        return {"status": "ready" if available else "unavailable", "bundles": available}
+        return {"status": "ready" if available else "unavailable", "bundles": available,
+                "capabilities": {alias: entries[alias].capabilities() for alias in available}}
 
     @api.post("/search", response_model=SearchResult)
     def run_search(config: SearchRequest, request: Request):
@@ -613,23 +611,19 @@ def search_router(bundles=None, library_root=None):
         if not entry.ready():
             return error(request, "stale_bundle", 409 if config.expected_bundle_id else 503,
                          "The index changed. Refresh the catalog and verify the build.")
-        if (entry.vectors is not None and "dense" not in entry.modes
-                and (config.mode != "lexical" or config.mmr_lambda is not None)):
-            return error(request, "encoder_unavailable", 503, "Check the pinned encoder files and restart.")
-        if config.mode not in entry.modes:
-            return error(request, "unsupported_backend", 422, "Mode unavailable for this bundle.")
-        if config.mmr_lambda is not None and "dense" not in entry.modes:
-            return error(request, "unsupported_backend", 422, "MMR requires compatible local vectors.")
-        if config.dense_backend in ("qdrant", "qdrant-exact") and not entry.qdrant_collection:
-            return error(request, "service_unavailable", 503, "Qdrant was not verified at startup. Restart after setup.")
+        needs_vectors = config.mode != "lexical" or config.mmr_lambda is not None
+        if needs_vectors and (problem := entry.vector_problem()):
+            code, message = problem
+            return error(request, code, 422 if code == "unsupported_backend" else 503, message)
         try:
             # All SQLite operations, including close, run on this synchronous worker.
             with read_database(entry.directory) as db:
                 # Reject a directory swap between the first stamp check and opening SQLite.
                 if not entry.ready():
                     return error(request, "stale_bundle", 409, "The index changed. Refresh the catalog.")
-                index = SearchIndex(db, entry.manifest, entry.vectors, entry.qdrant_collection)
+                index = SearchIndex(db, entry.manifest, entry.rows)
                 rewrite = rewriting.Rewrite(requested=False, effective_query=config.query)
+                verification_ms = 0
                 if config.rewrite:
                     resolved = retrieval.resolve_settings(db, config.mode, config.k, config.rerank, config.dense_backend,
                                                           config.component_depth, config.rrf_constant, config.document_ids)
@@ -640,6 +634,10 @@ def search_router(bundles=None, library_root=None):
                         if not hmac.compare_digest(rewrite.signature or "", expected):
                             return error(request, "invalid_reuse", 422, "Search again before requesting an answer.")
                     else:
+                        if needs_vectors:
+                            preflight = perf_counter()
+                            qdrant_index.verify(index, full=False)
+                            verification_ms = (perf_counter() - preflight) * 1000
                         check_original(config, entry)
                         if not entry.ready():
                             return error(request, "stale_bundle", 409, "The index changed. Refresh the catalog.")
@@ -664,14 +662,23 @@ def search_router(bundles=None, library_root=None):
                     failed_ms = (perf_counter() - started) * 1000
                     ranked = retrieve(config.query)
                     ranked["retrieval_ms"] += failed_ms
+                if config.generate and needs_vectors:
+                    # Packing can outlive a service or ownership change. Check before sharing evidence.
+                    checked = perf_counter()
+                    qdrant_index.verify(index, full=False)
+                    verification_ms += (perf_counter() - checked) * 1000
+                if verification_ms:
+                    ranked["timings_ms"]["verification"] += verification_ms
+                    ranked["retrieval_ms"] += verification_ms
         except reranker.PairTooLong:
             return error(request, "pair_too_long", 422, f"Query and passage exceed {reranker.SPEC['max_wordpieces']} tokens. "
                          "Shorten the query or disable reranking.")
         except reranker.Unavailable:
             return error(request, "reranker_unavailable", 503,
                          "Check the local MiniLM cross-encoder or turn off reranking.")
-        except qdrant_index.Unavailable:
-            return error(request, "service_unavailable", 503, "Qdrant unavailable. Select NumPy or verify the collection.")
+        except qdrant_index.Unavailable as exc:
+            code, message = collections.diagnosis(exc)
+            return error(request, code, 503, message)
         except dense.InputTooLong:
             return error(request, "input_too_long", 422, "Shorten the query to fit the encoder limit.")
         except (dense.EncoderUnavailable, MemoryError) as exc:

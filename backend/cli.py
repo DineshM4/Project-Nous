@@ -16,6 +16,12 @@ from . import dense, indexing, qdrant_index, reranker, retrieval
 from .context import DEFAULT_CONTEXT_TOKENS, search_with_context
 
 
+def _backend(value):
+    if value == "numpy":
+        raise argparse.ArgumentTypeError("NumPy retired. Migrate the bundle and choose qdrant-exact.")
+    return value
+
+
 def _ranking_options(search, default_k):
     search.add_argument("--query", required=True)
     search.add_argument("--context-tokens", type=int, default=DEFAULT_CONTEXT_TOKENS)
@@ -24,7 +30,8 @@ def _ranking_options(search, default_k):
     search.add_argument("--mode", choices=retrieval.MODES, default="lexical")
     search.add_argument("--component-depth", type=int)
     search.add_argument("--rrf-constant", type=int)
-    search.add_argument("--dense-backend", choices=qdrant_index.BACKENDS)
+    search.add_argument("--dense-backend", type=_backend, choices=qdrant_index.BACKENDS,
+                        help="dense/hybrid default to qdrant-exact. Use qdrant for approximate search.")
     search.add_argument("--top-k", type=int, default=default_k)
     search.add_argument("--rerank", action="store_true", help="rescore the top max(k, 20) with local MiniLM")
     search.add_argument("--document-id", action="append", dest="document_ids", help="repeat for more documents")
@@ -43,17 +50,20 @@ def parse_args(argv):
     library.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     actions = library.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
-    actions.add_parser("cleanup", help="retry removal of detached originals, indexes and projections")
+    actions.add_parser("cleanup", help="retry removal of detached originals and owned indexes")
     create = actions.add_parser("create")
     create.add_argument("name")
     _collection_options(create, create=True)
-    for action in ("build", "project", "search", "members", "import", "inspect", "chunks", "remove"):
-        sub = actions.add_parser(action)
+    help_text = {"migrate": "import the active v3 dense build offline, preserving the rollback copy",
+                 "rollback": "restore the matching protected v3 build offline for use with the previous code",
+                 "verify": "check the active snapshot, originals and any Qdrant points"}
+    for action in ("build", "verify", "migrate", "rollback", "search", "members", "import", "inspect", "chunks", "remove"):
+        sub = actions.add_parser(action, help=help_text.get(action))
         sub.add_argument("collection")
+        if action == "migrate":
+            sub.add_argument("--dry-run", action="store_true", help="read-only plan for the active v3 build")
         if action == "build":
             _collection_options(sub)
-        if action == "project":
-            sub.add_argument("--repair", action="store_true")
         if action == "search":
             _ranking_options(sub, 5)
         if action == "import":
@@ -89,12 +99,13 @@ def parse_args(argv):
     extend.add_argument("--from-bundle", type=Path, required=True)
     extend.add_argument("--out", type=Path, required=True)
 
+    migrate = commands.add_parser("migrate", help="import an offline v3 dense built-in without re-encoding")
+    migrate.add_argument("--bundle", type=Path, required=True, help="protected legacy source")
+    migrate.add_argument("--out", type=Path, required=True, help="distinct v4 destination")
+    migrate.add_argument("--dry-run", action="store_true", help="verify inputs and report the plan without writing")
     verify = commands.add_parser("verify", help="check index integrity, sources and row alignment")
-    project = commands.add_parser("build-qdrant", help="project a dense index into local Qdrant")
-    project.add_argument("--rebuild", action="store_true",
-                         help="delete and recreate the dedicated collection with the app stopped")
     search = commands.add_parser("search", help="rank passages and pack a context")
-    for command in (verify, project, search):
+    for command in (verify, search):
         command.add_argument("--bundle", type=Path, required=True)
     _ranking_options(search, retrieval.DEFAULT_TOP_K)
     args = parser.parse_args(argv)
@@ -109,8 +120,16 @@ def run_library(args):
 
     from . import collections
 
+    if args.action in ("migrate", "rollback"):
+        from . import migration
+
+        with (migration.inspect_catalog if getattr(args, "dry_run", False) else catalog)(args.root) as library:
+            if args.action == "rollback":
+                return migration.rollback(library, args.collection)
+            return migration.migrate(None, None, dry_run=args.dry_run, library=library, key=args.collection)
+
     with catalog(args.root) as library:
-        if args.action in ("build", "project", "search", "import", "remove", "inspect", "chunks"):
+        if args.action in ("build", "verify", "search", "import", "remove", "inspect", "chunks"):
             check_writable(library.collection(args.collection))
         if args.action == "build":
             meta = collections.build(library, args.collection, preset=args.preset, model=args.model,
@@ -119,15 +138,14 @@ def run_library(args):
                     "model": meta.get("dense", {}).get("encoder", {}).get("key", "lexical"),
                     "chunking": collections.chunk_settings(meta),
                     "passage_count": meta["passage_count"], "cleanup_pending": collections.retire(library)}
-        if args.action == "project":
-            return collections.project(library, args.collection, repair=args.repair)
-        if args.action == "search":
+        if args.action in ("search", "verify"):
             with indexing.open_index(collections.active_path(library, args.collection)) as index:
                 collections.verify_active(library, args.collection, index.manifest)
-                return run_search(index, args)
+                return verify_index(index) if args.action == "verify" else run_search(index, args)
         if args.action == "list":
             rows = library.collections()
             for row in rows:
+                row["pending"] = library.pending(row["id"])
                 row["read_only"] = row["model"] in RETIRED_ENCODERS
                 if row["read_only"]:
                     row.update(status="retired", last_error=MIGRATION_REQUIRED)
@@ -191,27 +209,30 @@ def run(args):
 
             records = pdf_records(FIXTURE if args.collection == "fixture" else PAPERS)
         return indexing.build_lexical(args.out, *records)
+    if args.command == "migrate":
+        from .migration import migrate
+
+        return migrate(args.bundle, args.out, dry_run=args.dry_run)
     if args.command == "add-dense":
         return indexing.add_dense(args.from_bundle, args.out, args.model, window_profile=args.window_profile)
 
     with indexing.open_index(args.bundle) as index:
-        if args.command == "verify":
-            return index.manifest
         if index.manifest["source"].get("transform") == "private-pdf-v1":
-            raise ValueError("use library search or library project with the active collection")
-        if args.command == "build-qdrant":
-            from qdrant_client.http.exceptions import ApiException
+            raise ValueError("use library search or library verify with the active collection")
+        return verify_index(index) if args.command == "verify" else run_search(index, args)
 
-            try:
-                return qdrant_index.build(index, rebuild=args.rebuild)
-            except ApiException as exc:
-                raise qdrant_index.Unavailable("check the local service and retry the offline build") from exc
-        return run_search(index, args)
+
+def verify_index(index):
+    if index.dense:
+        return dict(index.manifest, qdrant=qdrant_index.verify(index))
+    if "dense" in index.manifest:
+        raise ValueError("legacy dense build. Run migrate --dry-run before importing it into Qdrant.")
+    return index.manifest
 
 
 def run_search(index, args):
-    if args.dense_backend in ("qdrant", "qdrant-exact"):
-        qdrant_index.verify(index)
+    if "dense" in index.manifest and not index.dense and (args.mode != "lexical" or args.mmr_lambda is not None):
+        raise ValueError("legacy dense build. Migrate it to local Qdrant first.")
     trace = search_with_context(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
                                 mode=args.mode, component_depth=args.component_depth, rerank=args.rerank,
                                 rrf_constant=args.rrf_constant, dense_backend=args.dense_backend,

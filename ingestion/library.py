@@ -93,6 +93,15 @@ def catalog(root: Path = DEFAULT_ROOT):
                     collection_id TEXT, bundle_id TEXT, projection_model TEXT,
                     PRIMARY KEY(collection_id, bundle_id)
                 ) STRICT;
+                CREATE TABLE IF NOT EXISTS pending_settings (
+                    collection_id TEXT PRIMARY KEY REFERENCES collections(id) ON DELETE CASCADE,
+                    preset TEXT NOT NULL, model TEXT NOT NULL, chunk_profile TEXT NOT NULL
+                ) STRICT;
+                CREATE TABLE IF NOT EXISTS build_resources (
+                    collection_id TEXT, bundle_id TEXT, manifest TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('staging','active','rollback','cleanup')),
+                    PRIMARY KEY(collection_id, bundle_id)
+                ) STRICT;
                 CREATE TABLE IF NOT EXISTS pending_cleanup (
                     collection_id TEXT, sha256 TEXT, PRIMARY KEY(collection_id, sha256)
                 ) STRICT;
@@ -100,8 +109,13 @@ def catalog(root: Path = DEFAULT_ROOT):
             if "chunk_profile" not in {r["name"] for r in db.execute("PRAGMA table_info(collections)")}:
                 with db:
                     db.execute("ALTER TABLE collections ADD COLUMN chunk_profile TEXT")
+            recovering = [row[0] for row in db.execute(
+                "SELECT id FROM collections WHERE status='building' AND active_digest IS NOT NULL AND model NOT IN (?,?)",
+                RETIRED_ENCODERS)]
             with db:
-                db.execute("""UPDATE collections SET status='failed', active_digest=NULL,
+                # A commit updates both tables atomically. Uncommitted uploads remain retryable cleanup.
+                db.execute("UPDATE build_resources SET state='cleanup' WHERE state='staging'")
+                db.execute("""UPDATE collections SET status=CASE WHEN active_digest IS NULL THEN 'failed' ELSE 'ready' END,
                               last_error='Interrupted build. Retry.'
                               WHERE status='building' AND model NOT IN (?,?)""", RETIRED_ENCODERS)
             # A killed writer may have missed its temporary file's context manager.
@@ -109,15 +123,22 @@ def catalog(root: Path = DEFAULT_ROOT):
             for leftover in staging.glob(".intake-*.part"):
                 leftover.unlink()
             for leftover in staging.glob(".build-*"):
-                if leftover.is_dir() and not leftover.is_symlink():
+                if leftover.is_dir() and not leftover.is_symlink() and not any(leftover.rglob("documents.npy")):
                     shutil.rmtree(leftover)
-            yield Library(root, db)
+            library = Library(root, db)
+            if recovering:
+                from backend.collections import recover
+
+                for key in recovering:
+                    recover(library, key)
+            yield library
         finally:
             db.close()
 
 
 class Library:
-    def __init__(self, root: Path, db: sqlite3.Connection):
+    def __init__(self, root: Path, db: sqlite3.Connection, *, readonly=False):
+        self.readonly = readonly
         self.root = root
         self.staging = root / ".staging"
         self.db = db
@@ -132,7 +153,10 @@ class Library:
         row = self.db.execute("SELECT * FROM collections WHERE id=?", (collection_id,)).fetchone()
         if row is None:
             raise ValueError("unknown private collection")
-        return dict(row)
+        # Read-only inspection of a pre-profile catalog cannot add the missing column.
+        state = dict(row)
+        state.setdefault("chunk_profile", None)
+        return state
 
     def create(self, name: str, preset="structure", model=DEFAULT_MODEL, chunk_profile=None):
         name = name.strip()
@@ -158,13 +182,35 @@ class Library:
             raise ValueError("unknown private document")
         return dict(row)
 
+    def _folder(self, name, key):
+        parent = self.root / name
+        if self.readonly:
+            if parent.is_symlink() or (parent / key).is_symlink() or not (parent / key).is_dir():
+                raise ValueError("invalid private directory")
+            return parent / key
+        return directory(directory(parent) / key)
+
     def original(self, key: str, sha256: str) -> Path:
         if not re.fullmatch("[0-9a-f]{32}", key) or not re.fullmatch("[0-9a-f]{64}", sha256):
             raise ValueError("invalid original identifier")
-        parent = directory(directory(self.root / "originals") / key)
+        parent = self._folder("originals", key)
         return parent / f"{sha256}.pdf"
 
+    def pending(self, key):
+        if self.readonly and not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='pending_settings'").fetchone():
+            return None
+        row = self.db.execute("SELECT preset,model,chunk_profile FROM pending_settings WHERE collection_id=?",
+                              (key,)).fetchone()
+        return dict(row) if row else None
+
+    def _detach(self, key):
+        # A membership edit invalidates every managed snapshot of these sources.
+        # Old catalogs have no build_resources entry. Never infer permission to delete them.
+        self.db.execute("DELETE FROM pending_settings WHERE collection_id=?", (key,))
+        self.db.execute("UPDATE build_resources SET state='cleanup' WHERE collection_id=? AND state!='rollback'", (key,))
+
     def _invalidate(self, key):
+        self._detach(key)
         config = self.collection(key)
         ids = [row["document_id"] for row in self.members(key)]
         value = fingerprint(config["preset"], config["model"], config["chunk_profile"], ids)
@@ -174,7 +220,7 @@ class Library:
     def build_path(self, key, bundle):
         if not re.fullmatch("[0-9a-f]{32}", key) or not re.fullmatch("[0-9a-f]{64}", bundle):
             raise ValueError("invalid private build identity")
-        return directory(directory(self.root / "builds") / key) / bundle
+        return self._folder("builds", key) / bundle
 
     def remove(self, key, document_id=None):
         check_writable(self.collection(key))
@@ -183,6 +229,7 @@ class Library:
             self.db.executemany("INSERT INTO pending_cleanup VALUES (?,?)",
                                 [(key, row["sha256"]) for row in targets])
             if document_id is None:
+                self._detach(key)
                 self.db.execute("DELETE FROM collections WHERE id=?", (key,))
             else:
                 self.db.execute("DELETE FROM members WHERE collection_id=? AND document_id=?", (key, document_id))
@@ -190,14 +237,14 @@ class Library:
         self.cleanup()
 
     def retired(self):
-        # A retired encoder is never a signal to delete a local bundle or its projection.
         return self.db.execute("""
-            SELECT b.* FROM owned_builds b LEFT JOIN collections c ON b.collection_id=c.id
-            WHERE (c.id IS NULL OR (b.bundle_id IS NOT c.active_digest AND c.model NOT IN (?,?)))
+            SELECT b.*,r.manifest FROM owned_builds b JOIN build_resources r USING(collection_id,bundle_id)
+            LEFT JOIN collections c ON b.collection_id=c.id
+            WHERE r.state='cleanup' AND (c.id IS NULL OR (b.bundle_id IS NOT c.active_digest AND c.model NOT IN (?,?)))
               AND (b.projection_model IS NULL OR b.projection_model NOT IN (?,?))
         """, RETIRED_ENCODERS * 2).fetchall()
 
-    def cleanup(self, *, keep=None):
+    def cleanup(self):
         for key, sha in self.db.execute("SELECT * FROM pending_cleanup").fetchall():
             try:
                 self.original(key, sha).unlink(missing_ok=True)
@@ -205,21 +252,6 @@ class Library:
                 raise ValueError("removed from catalog, original cleanup pending, retry cleanup") from error
             with self.db:
                 self.db.execute("DELETE FROM pending_cleanup WHERE collection_id=? AND sha256=?", (key, sha))
-
-        for key, bundle, model in self.retired():
-            if (key, bundle) == keep:
-                continue
-            path = self.build_path(key, bundle)
-            if path.is_symlink():
-                raise ValueError("unsafe retired build")
-            try:
-                if path.exists():
-                    shutil.rmtree(path)
-                if model is None:
-                    with self.db:
-                        self.db.execute("DELETE FROM owned_builds WHERE collection_id=? AND bundle_id=?", (key, bundle))
-            except OSError as error:
-                raise ValueError("retired build cleanup pending") from error
 
     def read_original(self, key, document_id) -> bytes:
         """Read through a single descriptor and return only the verified bytes."""

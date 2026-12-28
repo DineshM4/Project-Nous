@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { loadCatalog, search, StaleBundle, type Bundle, type Hit, type Run } from './searchApi'
+import { loadCatalog, search, vectorMessages, StaleBundle, type Bundle, type Hit, type Run } from './searchApi'
 import { Icon } from './Icon'
 
 const names: Record<string, string> = {
@@ -65,7 +65,7 @@ function membership(d: Decision) {
   return d.evidence_id ? 'Selected' : d.decision === 'counter_unavailable' ? 'Unpacked' : 'Omitted'
 }
 
-const engines = { numpy: 'NumPy exact', 'qdrant-exact': 'Qdrant exact', qdrant: 'Qdrant' }
+const engines = { 'qdrant-exact': 'Qdrant exact', qdrant: 'Qdrant approximate' }
 type Engine = keyof typeof engines
 const modeNames = { lexical: 'Lexical · BM25', dense: 'Dense · Cosine', hybrid: 'Hybrid RRF' }
 
@@ -369,7 +369,7 @@ type Workspace = {
 function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect, onRewrite }: Workspace & {
   catalog: Bundle[]; corpus: Bundle; select: (alias: string) => void; refresh: () => void
 }) {
-  const hybrid = explore && corpus.modes.includes('hybrid') && corpus.dense_backends.includes('numpy')
+  const hybrid = explore && corpus.modes.includes('hybrid') && corpus.dense_backends.includes('qdrant-exact')
   // A transferred run describes past consent. New searches start local in each view and collection.
   const [consent, setConsent] = useState(false)
   const rewrite = !!corpus.rewrite_available && consent
@@ -377,7 +377,14 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
     onRewrite(rewrite)
     return () => onRewrite(false)
   }, [rewrite, onRewrite])
-  const [mode, setMode] = useState<Run['config']['mode']>(initial?.config.mode ?? (hybrid ? 'hybrid' : 'lexical'))
+  const initialMode = initial?.config.mode
+  const [selected, setMode] = useState<Run['config']['mode']>(
+    initialMode && corpus.modes.includes(initialMode) && (!initial?.config.dense_backend ||
+      corpus.dense_backends.includes(initial.config.dense_backend)) ? initialMode : 'lexical')
+  const mode = explore ? (hybrid ? 'hybrid' : 'lexical') : selected
+  const unavailable = !corpus.modes.includes(mode)
+  const [engine, setEngine] = useState<Engine>(initial?.config.dense_backend ?? 'qdrant-exact')
+  const [mmr, setMmr] = useState('')
   const [runs, setRuns] = useState<Run[]>(initial ? [initial] : [])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -421,6 +428,10 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
       input.current?.focus()
       return
     }
+    if (unavailable || (mmr && !corpus.modes.includes('dense'))) {
+      setError('Vector search is unavailable. Choose lexical mode and clear MMR, or retry when Qdrant recovers.')
+      return
+    }
     const rerank = form.get('rerank') === 'on'
     const k = explore ? 5 : Number(form.get('k'))
     const depth = explore ? 20 : Number(form.get('depth'))
@@ -434,12 +445,12 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
     }
     await execute({
       bundle_alias: corpus.bundle_alias, query, mode,
-      dense_backend: mode === 'lexical' ? null : explore ? 'numpy' : form.get('engine') as Engine,
+      dense_backend: mode === 'lexical' ? null : explore ? 'qdrant-exact' : engine,
       component_depth: mode === 'hybrid' ? depth : null,
       rrf_constant: mode === 'hybrid' ? (explore ? 60 : Number(form.get('constant'))) : null,
       document_ids: paper ? [String(paper)] : null,
       expansion: explore ? 'parent' : form.get('expansion') as Run['config']['expansion'],
-      mmr_lambda: form.get('mmr') ? Number(form.get('mmr')) : null,
+      mmr_lambda: mmr ? Number(mmr) : null,
       k, rerank, context_tokens: explore ? 1024 : Number(form.get('budget')),
       generate: false, rewrite,
     })
@@ -509,13 +520,14 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
         </label>}
         {explore ? <>
           <span className="mode">{hybrid ? 'Hybrid' : 'Lexical · BM25'}
-            {hybrid && <span className={corpus.bundle_alias.startsWith('u_') ? '' : 'sr-only'}> · NumPy exact</span>}
+            {hybrid && <span className={corpus.bundle_alias.startsWith('u_') ? '' : 'sr-only'}> · Qdrant exact</span>}
           </span>
           {action}
         </> : <label className="filter">
           <Icon name="layers" />
-          <select aria-label="Retrieval mode" disabled={corpus.modes.length === 1} value={mode}
+          <select aria-label="Retrieval mode" disabled={corpus.modes.length === 1 && !unavailable} value={mode}
             onChange={e => setMode(e.target.value as Run['config']['mode'])}>
+            {unavailable && <option disabled value={mode}>{modeNames[mode]} · unavailable</option>}
             {corpus.modes.map(m => <option key={m} value={m}>{modeNames[m]}</option>)}
           </select>
           {corpus.modes.length > 1 && <Icon name="down" />}
@@ -525,10 +537,11 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
         <summary><Icon name="settings" />Settings</summary>
         <div className="method">
           {runs.length > 0 && <p className="hint" id="coverage">{coverage(corpus)}</p>}
-          <p className="hint">{corpus.modes.length === 1 ? 'Add encoder vectors to enable dense and hybrid search.' :
+          <p className="hint">{corpus.modes.length === 1 ? 'Dense and hybrid search require a verified Qdrant build.' :
             { lexical: 'BM25 ranks matches to your search terms.', dense: 'The selected encoder ranks passages by cosine similarity.',
               hybrid: 'Combine lexical and dense ranks. Depth must be at least Top k.' }[mode]}</p>
-          {mode !== 'lexical' && <label>Dense backend<select name="engine" defaultValue="numpy">
+          {mode !== 'lexical' && !unavailable && <label>Dense backend<select name="engine" value={engine}
+            onChange={e => setEngine(e.target.value as Engine)}>
             {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
           </select></label>}
           {mode === 'hybrid' && <div className="limits">
@@ -540,8 +553,8 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
             <option value="neighbors">Adjacent passages</option>
             <option value="parent">Parent with fallback</option>
           </select></label>
-          {corpus.modes.includes('dense') && <label>MMR weight (optional)
-            <input name="mmr" type="number" min="0" max="1" step="any" placeholder="Off · 0 to 1" />
+          {(corpus.modes.includes('dense') || mmr) && <label>MMR weight (optional)
+            <input name="mmr" type="number" value={mmr} onChange={e => setMmr(e.target.value)} min="0" max="1" step="any" placeholder="Off · 0 to 1" />
           </label>}
           <label>Reranking<select name="rerank" defaultValue="off">
             <option value="off">Off</option>
@@ -558,9 +571,10 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
         </div>
       </details>}
     </form>
+    {corpus.vector_error && <p className="hint">Lexical search only. {vectorMessages[corpus.vector_error]}</p>}
     {explore ? <details className="preset">
       <summary title="Collection coverage and query rewriting">Top 5 · 1,024 tokens · Parent expansion</summary>
-      <p id="coverage">{coverage(corpus)}{hybrid && ' · NumPy exact'}</p>
+      <p id="coverage">{coverage(corpus)}{hybrid && ' · Qdrant exact'}</p>
       {toggle}
     </details> : !runs.length && <p className="hint" id="coverage">{coverage(corpus)}</p>}
     <section className="results" aria-label="Search results" tabIndex={-1} ref={results}>
@@ -634,7 +648,7 @@ export function SearchLab({ alias, select, explore, initial, inspect, library, o
     <p className="intro">{explore ? 'Find passages and open the original source.' :
       'Compare rankings and see which passages fit the token budget.'}</p>
     {error ? <div className="error" role="alert">Search unavailable. {error} <button onClick={refresh}>Retry</button> · <button onClick={library}>Open Library</button></div>
-      : corpus ? <Inspector key={[corpus.bundle_alias, corpus.bundle_id, ...corpus.modes, ...corpus.dense_backends].join('/')}
+      : corpus ? <Inspector key={corpus.bundle_alias + '/' + corpus.bundle_id}
           initial={seed?.bundle_id === corpus.bundle_id && seed.config.bundle_alias === alias ? seed : undefined}
           onRewrite={onRewrite} explore={explore} inspect={inspect} catalog={catalog} corpus={corpus} select={select} refresh={refresh} />
         : <p role="status">Loading collections…</p>}

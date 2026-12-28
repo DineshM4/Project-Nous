@@ -23,9 +23,17 @@ async function json(path: string, init: RequestInit, messages: Record<string, st
 const id = z.string().min(1)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const mode = z.enum(['lexical', 'dense', 'hybrid'])
-const backend = z.enum(['numpy', 'qdrant-exact', 'qdrant'])
+const backend = z.enum(['qdrant-exact', 'qdrant'])
+export const vectorMessages = {
+  encoder_unavailable: 'Verify the local encoder files and restart.',
+  migration_required: 'Migrate this index to local Qdrant to enable dense and hybrid search.',
+  qdrant_unavailable: 'Local Qdrant is unavailable. Check the service and client.',
+  collection_missing: 'The Qdrant collection is missing. Restore a verified backup or rebuild.',
+  vector_stale: 'Qdrant verification failed. Check the build and restore or rebuild it.',
+}
+const vectorError = z.enum(Object.keys(vectorMessages) as (keyof typeof vectorMessages)[]).nullish()
 const bundle = z.object({
-  rewrite_available: z.boolean().optional(),
+  rewrite_available: z.boolean().optional(), vector_error: vectorError,
   dense_backends: z.array(backend), name: id.optional(), encoder: id.nullish(),
   modes: z.array(mode).min(1),
   bundle_alias: id, bundle_id: digest, dataset_id: id,
@@ -171,6 +179,7 @@ function validBranches(run: Run) {
   const { config: c, branches, encoder } = run
   const hybrid = c.mode === 'hybrid'
   const remote = c.dense_backend === 'qdrant' || c.dense_backend === 'qdrant-exact'
+  if (remote !== (c.mode !== 'lexical') || (c.mmr_lambda !== null) !== ('mmr_fetch' in run.timings_ms)) return false
   if (remote !== !!run.qdrant || (run.qdrant &&
     (!run.qdrant.collection.startsWith('nous_' + run.bundle_id + '_') ||
       run.qdrant.exact !== (c.dense_backend === 'qdrant-exact') || run.qdrant.exact !== (run.qdrant.ef === null)))) return false
@@ -302,10 +311,8 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
       ...request, reuse, expected_bundle_id: corpus.bundle_id,
     }),
   }, {
-    service_unavailable: request.dense_backend?.startsWith('qdrant')
-      ? 'Qdrant search is unavailable. Select NumPy or verify the collection.'
-      : 'Search is unavailable. Check the index and retry.',
-    encoder_unavailable: 'Verify the local encoder files or choose lexical search.',
+    ...vectorMessages,
+    service_unavailable: 'Search is unavailable. Check the index and retry.',
     memory_limit: 'Free memory and retry the search.',
     index_unavailable: 'The search index could not be read. Verify and restart.',
     evidence_unavailable: 'Could not verify evidence. Check the index and rebuild.',
@@ -332,7 +339,8 @@ const member = z.object({
   title: z.string().nullish(), warnings: z.array(id).optional(),
 })
 const collection = z.object({
-  id, name: id, bundle_alias: id, read_only: z.boolean(),
+  id, name: id, bundle_alias: id, read_only: z.boolean(), vector_error: vectorError,
+  pending: z.object({ preset: id, model: id, chunk_profile: id }).nullish(),
   status: z.enum(['ready', 'empty', 'dirty', 'building', 'failed', 'unavailable', 'retired']),
   member_count: offset, passage_count: offset, active_digest: digest.nullable(), last_error: id.nullish(),
   chunking: z.object({
@@ -371,11 +379,10 @@ const libraryMessages = {
   download_failed: 'Check the arXiv link and connection or import a local PDF.',
   intake_unavailable: 'Install the intake or ingestion group before importing.',
   assets_unavailable: 'Install the ingestion group and verify pinned Docling and tokenizer files.',
-  encoder_unavailable: 'Check the local-model group and pinned encoder files.',
   memory_limit: 'Free memory or try a smaller PDF.',
   parser_timeout: 'Extraction timed out. Try a smaller PDF.',
   parser_failed: 'Extraction failed. Inspect the PDF and check Docling before retrying.',
-  projection_unavailable: 'Verify Qdrant and projection ownership, or use NumPy.',
+  ...vectorMessages,
   source_changed: 'Verify the original PDF against a backup before retrying.',
   cleanup_failed: 'Check membership and retry library cleanup with the server stopped.',
   busy: 'The library is busy. Retry when the current operation finishes.',

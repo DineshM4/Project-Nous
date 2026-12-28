@@ -36,7 +36,7 @@ def _inspection(member, *texts):
 
 
 @pytest.fixture
-def private(tmp_path, monkeypatch, toy_counter):
+def private(tmp_path, monkeypatch, toy_counter, service):
     root = tmp_path / "library"
     with catalog(root) as lib:
         key = lib.create("Reading", model="lexical", preset="fixed")["id"]
@@ -53,10 +53,6 @@ def private(tmp_path, monkeypatch, toy_counter):
     monkeypatch.setattr(dense, "encode", lambda texts, *, query, contract:
                         (np.eye(len(texts), contract["width"], dtype=np.float32), 0))
 
-    def offline(*args, **kwargs):
-        raise qdrant_index.Unavailable("offline")
-
-    monkeypatch.setattr(qdrant_index, "client", offline)
     return root, key, doc
 
 
@@ -92,8 +88,8 @@ def test_activate_restart_rechunk_remove(private, monkeypatch):
             ids.append({h["passage_id"] for h in result["results"]})
         assert ids[0] == {h["passage_id"] for h in hits}
         assert len(set.union(*ids)) == sum(map(len, ids))
-        assert api.post(path + "/projection", json={}).status_code == 503
-        assert api.get("/search/catalog").json()[0]["dense_backends"] == ["numpy"]
+        assert api.post(path + "/projection", json={}).status_code == 404
+        assert api.get("/search/catalog").json()[0]["dense_backends"] == list(qdrant_index.BACKENDS)
         assert api.post("/search", json=query(key, mode="dense")).status_code == 200
         rebuilt = api.post(path + "/build", json=dict(preset="sliding", model="lexical")).json()
         assert rebuilt["bundle_id"] != data["bundle_id"]
@@ -104,7 +100,9 @@ def test_activate_restart_rechunk_remove(private, monkeypatch):
         assert api.post(path + "/build", json={}).status_code == 422
         assert api.delete(path).status_code == 200
     with catalog(root) as lib:
-        assert not lib.collections() and not list(root.rglob("*.pdf")) and not list(root.rglob("bundle.json"))
+        assert not lib.collections() and not list(root.rglob("*.pdf"))
+        protected = {r[0] for r in lib.db.execute("SELECT bundle_id FROM build_resources WHERE state='rollback'")}
+        assert {p.parent.name for p in root.rglob("bundle.json")} == protected and not lib.retired()
 
 
 def test_cli_and_changed_original(private):
@@ -132,7 +130,7 @@ def test_cli_and_changed_original(private):
 def test_failed_interrupted_and_corrupt_build_retry(private, monkeypatch):
     root, key, _ = private
     with catalog(root) as lib:
-        collections.build(lib, key)
+        old = collections.build(lib, key)["bundle_id"]
         with monkeypatch.context() as m:
             def interrupted(*args):
                 raise ValueError("private details")
@@ -141,20 +139,21 @@ def test_failed_interrupted_and_corrupt_build_retry(private, monkeypatch):
             with pytest.raises(ValueError, match="private details"):
                 collections.build(lib, key, preset="structure")
         state = lib.collection(key)
-        assert state["status"] == "failed" and state["active_digest"] is None
+        assert state["status"] == "ready" and state["active_digest"] == old
         assert "private details" not in state["last_error"]
         with lib.db:
             lib.db.execute("UPDATE collections SET status='building' WHERE id=?", (key,))
         (lib.staging / ".build-test").mkdir()
 
     with catalog(root) as lib:
-        assert lib.collection(key)["status"] == "failed" and not list(lib.staging.iterdir())
+        assert lib.collection(key)["status"] == "ready" and not list(lib.staging.iterdir())
         meta = collections.build(lib, key)
         path = collections.active_path(lib, key)
         (path / "index.sqlite").write_bytes(b"corrupt")
     with local_client(create_app({}, library_root=root)) as api:
         assert api.get("/search/catalog").json() == []
-        assert api.post("/collections/" + key + "/build", json={}).json()["bundle_id"] == meta["bundle_id"]
+        assert api.post("/collections/" + key + "/build", json={}).json()["bundle_id"] != meta["bundle_id"]
+        assert (path / "index.sqlite").read_bytes() == b"corrupt"
 
 
 def test_cannot_retire_in_use_snapshot(private, monkeypatch):
@@ -183,7 +182,7 @@ def test_cannot_retire_in_use_snapshot(private, monkeypatch):
 
 
 @pytest.mark.parametrize("damage", ["tokenizer_revision", "width", "pooling", "query_prompt", "same-width", "swap"])
-def test_bad_matrix_or_profile_cannot_activate(private, damage, monkeypatch):
+def test_bad_vector_or_profile_cannot_activate(private, damage, monkeypatch, service):
     root, key, _ = private
     with catalog(root) as lib:
         inspection = _inspection(lib.members(key)[0], "retrieval " * 530 + "timing")
@@ -191,32 +190,32 @@ def test_bad_matrix_or_profile_cannot_activate(private, damage, monkeypatch):
         meta = collections.build(lib, key, model="bge-base")
         path = collections.active_path(lib, key)
     info = meta["dense"]
-    matrix = path / "documents.npy"
-    values = np.load(matrix)
-    assert values.shape == (2, 768)
+    points = service.points[qdrant_index.collection(meta)]
+    assert len(points) == 2 and len(points[0].vector) == 768
     if damage == "same-width":
         info["encoder"] = dict(dense.MINILM, width=768)
     elif damage == "swap":
-        np.save(matrix, values[::-1])
-        info["matrix_sha256"] = checksum(matrix)
+        points[0].vector, points[1].vector = points[1].vector, points[0].vector
+        with indexing.open_index(path) as index, pytest.raises(qdrant_index.Stale, match="vector mismatch"):
+            qdrant_index.verify(index)
+        return
     else:
         info["encoder"][damage] = 384 if damage == "width" else "changed"
-    del meta["bundle_id"]
-    meta["bundle_id"] = digest(meta)
+    meta["bundle_id"] = digest({k: v for k, v in meta.items() if k not in ("bundle_id", "manifest_sha256", "vectors_sha256")})
+    meta["manifest_sha256"] = digest({k: v for k, v in meta.items() if k != "manifest_sha256"})
     (path / "bundle.json").write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="encoder contract|alignment"), indexing.open_index(path):
         pass
 
 
-def test_pending_projection_cleanup_checks_exact_owner(private, monkeypatch):
+def test_pending_cleanup_checks_exact_owner(private, monkeypatch):
     root, key, _ = private
     with catalog(root) as lib:
         meta = collections.build(lib, key, model="minilm")
-        with pytest.raises(qdrant_index.Unavailable):
-            collections.project(lib, key)
+        monkeypatch.setattr(qdrant_index, "client", lambda: None)
         lib.remove(key)
         assert collections.retire(lib)
-        assert [tuple(row) for row in lib.retired()] == [(key, meta["bundle_id"], "minilm")]
+        assert [tuple(row)[:3] for row in lib.retired()] == [(key, meta["bundle_id"], "minilm")]
         deleted = []
         cfg = SimpleNamespace(metadata={"bundle_id": "foreign"})
         service = SimpleNamespace(collection_exists=lambda name: True,
@@ -245,7 +244,7 @@ def test_changed_inputs_prevent_activation(private, monkeypatch):
         with pytest.raises(ValueError, match="inputs changed"):
             collections.build(lib, key)
         assert lib.collection(key)["active_digest"] is None
-        assert lib.collection(key)["status"] == "failed"
+        assert lib.collection(key)["status"] == "dirty"
         collections.cleanup(lib)
         assert not list(root.rglob("bundle.json"))
 
@@ -291,13 +290,19 @@ def test_failed_rebuild_persists_requested_settings_across_restart(private, monk
             patch.setattr(target, method, fail)
             response = api.post(endpoint, json=desired)
         assert response.status_code == 503 and "private failure detail" not in response.text
-        assert api.get("/search/catalog").json() == []
-        assert api.post("/search", json=query(key, expected_bundle_id=old)).status_code == 409
+        valid = method != "read_original"
+        assert bool(api.get("/search/catalog").json()) == valid
+        assert api.post("/search", json=query(key, expected_bundle_id=old)).status_code == (200 if valid else 409)
 
+    listed, = cli.run(cli.parse_args(["library", "--root", str(root), "list"]))
+    assert listed["pending"] == dict(desired, chunk_profile="bge-base")
     with catalog(root) as lib:
         state = lib.collection(key)
-        assert state["status"] == "failed" and state["active_digest"] is None
-        assert state["fingerprint"] == fingerprint and "private failure detail" not in state["last_error"]
+        assert state["status"] == ("ready" if valid else "failed")
+        assert state["active_digest"] == (old if valid else None)
+        assert state["model"] == "lexical" and state["preset"] == "fixed"
+        assert lib.pending(key) == dict(desired, chunk_profile="bge-base")
+        assert state["fingerprint"] != fingerprint and "private failure detail" not in state["last_error"]
         for invalid in (dict(preset="unknown"), dict(preset="fixed", model="unknown")):
             with pytest.raises(ValueError):
                 collections.build(lib, key, **invalid)
@@ -311,7 +316,7 @@ def test_failed_rebuild_persists_requested_settings_across_restart(private, monk
     with catalog(root) as lib, indexing.open_index(collections.active_path(lib, key)) as index:
         assert index.manifest["source"]["boundaries"]["preset"] == "sliding"
         assert index.manifest["source"]["fingerprint"] == fingerprint
-        assert not lib.build_path(key, old).exists() and not lib.retired()
+        assert lib.build_path(key, old).exists() and not lib.retired()
 
 
 def test_rebuild_commits_desired_state_before_preflight(private, monkeypatch):
@@ -324,16 +329,17 @@ def test_rebuild_commits_desired_state_before_preflight(private, monkeypatch):
             def stop():
                 assert not lib.db.in_transaction
                 state = lib.collection(key)
-                assert state["status"] == "building" and state["active_digest"] is None
-                assert state["fingerprint"] == collection_fingerprint("structure", "lexical", "minilm", [doc])
+                assert state["status"] == "building" and state["active_digest"] == old["bundle_id"]
+                assert lib.pending(key)["preset"] == "structure"
+                assert state["fingerprint"] == collection_fingerprint("fixed", "lexical", "minilm", [doc])
                 raise KeyboardInterrupt
 
             patch.setattr(docling_parser, "parser_identity", stop)
             with pytest.raises(KeyboardInterrupt):
                 collections.build(lib, key, preset="structure")
         assert checksum(path / "index.sqlite") == checksum_before
-        assert lib.collection(key)["status"] == "failed"
-        assert [r["bundle_id"] for r in lib.retired()] == [old["bundle_id"]]
+        assert lib.collection(key)["status"] == "ready"
+        assert not lib.retired()
         assert collections.build(lib, key)["source"]["boundaries"]["preset"] == "structure"
 
 
@@ -408,7 +414,7 @@ def test_private_filtered_hybrid_cli_and_api_preserve_ordered_sources(private, m
         assert response.status_code == 200
         trace = response.json()
         assert trace["results"] == run["results"] and trace["branches"] == run["branches"]
-        assert set(trace["timings_ms"]) == {"lexical", "encoding", "dense", "fusion", "fetch"}
+        assert set(trace["timings_ms"]) == {"lexical", "verification", "encoding", "dense", "fusion", "fetch"}
         assert 0 <= sum(trace["timings_ms"].values()) <= trace["retrieval_ms"]
 
 
@@ -508,7 +514,10 @@ def test_shared_passages_preserve_ids_across_encoders(private, tmp_path):
         source = collections.build(lib, key, model="lexical")
         original = collections.active_path(lib, key)
         for model in dense.PROFILES:
-            meta = indexing.add_dense(original, tmp_path / model, model)
+            with pytest.raises(ValueError, match="library build"):
+                indexing.add_dense(original, tmp_path / model, model)
+            meta = indexing.add_dense(original, tmp_path / model, model,
+                                      track=lambda m: collections.track(lib, key, m))
             assert meta["chunks_sha256"] == source["chunks_sha256"]
             assert meta["row_map_sha256"] == source["row_map_sha256"]
             assert meta["dense"]["encoder"] == dense.PROFILES[model]
@@ -536,8 +545,8 @@ def test_bge_failure_never_substitutes_minilm(private, monkeypatch):
             mock.setattr(token_windows, "_file_tokenizer", missing)
             with pytest.raises(ValueError, match="missing BGE"):
                 collections.build(lib, key, model="bge-base")
-        assert lib.collection(key)["model"] == "bge-base"
-        assert lib.collection(key)["status"] == "failed"
+        assert lib.collection(key)["model"] == "minilm" and lib.pending(key)["model"] == "bge-base"
+        assert lib.collection(key)["status"] == "ready"
         meta = collections.build(lib, key)
         assert collections.chunk_settings(meta)["profile"] == "bge-base"
         assert collections.chunk_settings(meta)["limit"] == 384
@@ -609,7 +618,7 @@ def test_retired_collection_is_readable_and_never_reactivated_or_cleaned(private
             assert api.post(base+"/build", json=dict(model=retired)).status_code == 422
             for response in (api.post("/search", json=query(key)), api.post(base+"/build", json={}),
                              api.post(base+"/build", json=dict(model="minilm")),
-                             api.post(base+"/projection", json={}), api.delete(base)):
+                             api.delete(base)):
                 assert response.status_code == 409 and response.json()["error"]["code"] == "retired_encoder"
     with catalog(root) as lib:
         with pytest.raises(ValueError, match="Retired encoder"):
@@ -634,8 +643,8 @@ def test_shared_tokenizer_mismatch_rejected(private, field):
     assert tokenizer["model"] == dense.MINILM["model"]
     assert meta["dense"]["encoder"] == dense.BGE_BASE
     tokenizer[field] = "changed"
-    del meta["bundle_id"]
-    meta["bundle_id"] = digest(meta)
+    meta["bundle_id"] = digest({k: v for k, v in meta.items() if k not in ("bundle_id", "manifest_sha256", "vectors_sha256")})
+    meta["manifest_sha256"] = digest({k: v for k, v in meta.items() if k != "manifest_sha256"})
     (path / "bundle.json").write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="incompatible tokenizer profile"), indexing.open_index(path):
         pass
@@ -653,10 +662,12 @@ def test_shared_and_native_profile_identity_and_rebuild(private):
         assert shared["dense"]["encoder"] == native["dense"]["encoder"] == dense.BGE_BASE
     with local_client(create_app({}, library_root=root)) as api:
         url = "/collections/" + key + "/build"
-        assert api.post(url, json={}).json()["bundle_id"] == native["bundle_id"]
+        rebuilt = api.post(url, json={}).json()
+        assert rebuilt["bundle_id"] != native["bundle_id"] and rebuilt["chunking"]["limit"] == 384
         assert api.post(url, json=dict(model="minilm", chunk_profile="bge-base")).status_code == 422
-        assert api.post("/search", json=query(key, expected_bundle_id=native["bundle_id"])).status_code == 200
-        assert api.post(url, json=dict(chunk_profile="minilm")).json()["bundle_id"] == shared["bundle_id"]
+        assert api.post("/search", json=query(key, expected_bundle_id=rebuilt["bundle_id"])).status_code == 200
+        short = api.post(url, json=dict(chunk_profile="minilm")).json()
+        assert short["bundle_id"] != shared["bundle_id"] and short["chunking"]["limit"] == 224
 
 
 def test_legacy_balanced_catalog_retains_native_profile(private):
@@ -677,8 +688,8 @@ def test_retired_bundle_is_rejected_without_lexical_fallback(private, key):
         meta = collections.build(lib, cid, model="minilm")
         path = collections.active_path(lib, cid)
     meta["dense"]["encoder"]["key"] = key
-    del meta["bundle_id"]
-    meta["bundle_id"] = digest(meta)
+    meta["bundle_id"] = digest({k: v for k, v in meta.items() if k not in ("bundle_id", "manifest_sha256", "vectors_sha256")})
+    meta["manifest_sha256"] = digest({k: v for k, v in meta.items() if k != "manifest_sha256"})
     (path / "bundle.json").write_text(json.dumps(meta))
     with pytest.raises(dense.RetiredEncoder), indexing.open_index(path):
         pass
@@ -720,7 +731,7 @@ def test_build_diagnosis_and_retry(private, monkeypatch):
 
     with local_client(create_app({}, library_root=root)) as api:
         assert api.get(path).json()["status"] == "dirty"
-        assert api.post(path + "/projection", json={}).status_code == 422
+        assert api.post(path + "/projection", json={}).status_code == 404
         with monkeypatch.context() as patch:
             patch.setattr(docling_parser, "inspect_document", fail)
             response = api.post(path + "/build", json={})
@@ -730,7 +741,7 @@ def test_build_diagnosis_and_retry(private, monkeypatch):
             failed = api.get(path).json()
             assert failed["status"] == "failed" and not failed["modes"]
             assert failed["last_error"] == problem["message"]
-            assert api.post(path + "/projection", json={}).status_code == 422
+            assert api.post(path + "/projection", json={}).status_code == 404
             assert api.get(path + "/documents/" + doc).json()["error"]["code"] == code
         assert api.post(path + "/build", json={}).json()["status"] == "ready"
 
@@ -750,7 +761,7 @@ def test_parser_change_failure_preserves_previous_files(private, monkeypatch):
         monkeypatch.setattr(docling_parser, "inspect_document", fail)
         with pytest.raises(MemoryError):
             collections.build(lib, key)
-        assert lib.collection(key)["active_digest"] is None
+        assert lib.collection(key)["active_digest"] == directory.name
         assert lib.read_original(key, doc) == original
         assert {p.name: checksum(p) for p in directory.iterdir()} == before
 
@@ -796,28 +807,33 @@ def test_evidence_failure_is_not_an_invalid_query(private, monkeypatch):
         assert response.status_code == 503 and response.json()["error"]["code"] == "evidence_unavailable"
 
 
-def test_projection_outage_retry_and_restart(private, monkeypatch):
+def test_qdrant_outage_retry_and_restart(private, service, monkeypatch):
     root, key, _ = private
     path = "/collections/" + key
     with local_client(create_app({}, library_root=root)) as api:
-        response = api.post(path + "/build", json={"model": "minilm", "project": True})
-        assert response.status_code == 503 and response.json()["error"]["code"] == "projection_unavailable"
-        first = api.get(path).json()
-        assert first["status"] == "ready" and first["dense_backends"] == ["numpy"]
-        assert api.post("/search", json=query(key, mode="dense", dense_backend="qdrant")).status_code == 503
-        assert api.post("/search", json=query(key, mode="dense")).status_code == 200
-
-        def verified(index):
-            index.qdrant_collection = qdrant_index.collection(index.manifest)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(qdrant_index, "build", lambda index, rebuild: verified(index))
-            patch.setattr(qdrant_index, "verify", verified)
-            retried = api.post(path + "/projection", json={}).json()
-            assert "qdrant" in retried["dense_backends"] and retried["bundle_id"] == first["active_digest"]
-    with local_client(create_app({}, library_root=root)) as api:
-        assert api.get(path).json()["dense_backends"] == ["numpy"]
-        assert api.post("/search", json=query(key, mode="dense")).json()["bundle_id"] == first["active_digest"]
+        assert api.post(path + "/build", json={"model": "minilm", "project": True}).status_code == 422
+        first = api.post(path + "/build", json={"model": "minilm"}).json()["active_digest"]
+    with monkeypatch.context() as patch, local_client(create_app({}, library_root=root)) as api:
+        patch.setattr(qdrant_index, "client", lambda: None)
+        patch.setattr(search.rewriting, "rewrite", lambda *_: pytest.fail("unexpected provider"))
+        for args in (dict(mode="dense"), dict(mode="hybrid", rewrite=True), dict(mmr_lambda=.5)):
+            result = api.post("/search", json=query(key, **args))
+            assert result.status_code == 503 and result.json()["error"]["code"] == "qdrant_unavailable"
+        card = api.get(path).json()
+        assert card["modes"] == ["lexical"] and card["vector_error"] == "qdrant_unavailable"
+        assert api.post("/search", json=query(key)).json()["bundle_id"] == first
+        assert api.post(path + "/build", json={}).status_code == 503
+        assert api.get(path).json()["active_digest"] == first
+        patch.undo()
+        assert api.get(path).json()["dense_backends"] == list(qdrant_index.BACKENDS)
+        assert api.post("/search", json=query(key, mode="dense")).json()["bundle_id"] == first
+    with monkeypatch.context() as patch:
+        patch.setattr(qdrant_index, "client", lambda: None)
+        with local_client(create_app({}, library_root=root)) as api:
+            assert api.get(path).json()["active_digest"] == first
+            assert api.post("/search", json=query(key)).status_code == 200
+            patch.undo()
+            assert api.post("/search", json=query(key, mode="hybrid")).json()["bundle_id"] == first
 
 
 def test_rejected_writes_keep_unchanged_alias(private, monkeypatch):
@@ -849,15 +865,15 @@ def test_private_cli_redacts_unknown_errors(private, monkeypatch):
     assert "SECRET" not in str(exit_info.value) and "retry" in str(exit_info.value)
 
 
-def test_changed_index_blocks_projection_and_recovers_in_one_build(private):
+def test_changed_index_blocks_search_and_recovers_in_one_build(private):
     root, key, _ = private
     path = "/collections/" + key
     with local_client(create_app({}, library_root=root)) as api:
         first = api.post(path + "/build", json={"model": "minilm"}).json()["bundle_id"]
         (root / "builds" / key / first / "documents.npy").write_bytes(b"damaged")
-        assert api.post(path + "/projection", json={}).status_code == 409
+        assert api.post("/search", json=query(key, expected_bundle_id=first)).status_code == 409
         assert api.get(path).json()["status"] == "failed"
-        assert api.post(path + "/build", json={}).json()["bundle_id"] == first
+        assert api.post(path + "/build", json={}).json()["bundle_id"] != first
         assert api.post("/search", json=query(key, mode="dense")).status_code == 200
 
 
@@ -872,3 +888,156 @@ def test_missing_encoder_preserves_verified_lexical_access(private, monkeypatch)
         assert api.post("/search", json=query(key)).status_code == 200
         response = api.post("/search", json=query(key, mode="dense"))
         assert response.status_code == 503 and response.json()["error"]["code"] == "encoder_unavailable"
+
+
+@pytest.mark.parametrize("failure", ["upsert", "retrieve", "scroll", "rename", "commit"])
+def test_failed_upload_keeps_active_and_retries(private, service, monkeypatch, failure):
+    root, key, _ = private
+    with catalog(root) as lib:
+        first = collections.build(lib, key, model="minilm")
+        old = qdrant_index.collection(first)
+
+        def stop(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            if failure == "rename":
+                rename = Path.rename
+
+                def interrupt(stage, target):
+                    if target.parent.name == key:
+                        raise KeyboardInterrupt
+                    return rename(stage, target)
+
+                patch.setattr(Path, "rename", interrupt)
+            elif failure == "commit":
+                lib.db.execute("""CREATE TEMP TRIGGER reject BEFORE UPDATE OF active_digest ON collections
+                                BEGIN SELECT RAISE(ABORT,'publication interrupted'); END""")
+            else:
+                patch.setattr(service, failure, stop)
+            with pytest.raises((KeyboardInterrupt, indexing.sqlite3.IntegrityError)):
+                collections.build(lib, key, model="bge-base")
+        assert lib.collection(key)["active_digest"] == first["bundle_id"]
+        assert len(lib.retired()) == 1 and old in service.points
+    with catalog(root) as lib:
+        collections.cleanup(lib)
+        assert list(service.points) == [old]
+        assert collections.build(lib, key)["dense"]["encoder"]["key"] == "bge-base"
+        assert old in service.points
+        collections.cleanup(lib)
+        assert old in service.points and not lib.retired()
+
+
+def test_rollback_survives_cleanup_without_restoring_removed_member(private, service):
+    root, key, doc = private
+    with catalog(root) as lib:
+        first = collections.build(lib, key, model="minilm")
+        second = collections.build(lib, key, model="minilm")
+        assert first["bundle_id"] != second["bundle_id"]
+        lib.remove(key, doc)
+        collections.cleanup(lib)
+        assert qdrant_index.collection(first) in service.points
+        assert qdrant_index.collection(second) not in service.points
+        assert lib.collection(key)["active_digest"] is None
+        with pytest.raises(ValueError, match="stale collection"):
+            collections.verify_active(lib, key, first)
+
+
+def test_cleanup_refuses_unknown_files(private, service):
+    root, key, _ = private
+    with catalog(root) as lib:
+        meta = collections.build(lib, key, model="minilm")
+        sentinel = collections.active_path(lib, key) / "documents.npy"
+        sentinel.write_bytes(b"preserve")
+        lib.remove(key)
+        assert collections.retire(lib) and sentinel.read_bytes() == b"preserve"
+        assert qdrant_index.collection(meta) in service.points
+
+
+def test_partial_cleanup_checks_sqlite_before_deleting_remote(private, service):
+    root, key, _ = private
+    with catalog(root) as lib:
+        meta = collections.build(lib, key, model="minilm")
+        path = collections.active_path(lib, key)
+        lib.remove(key)
+        # A retry after the manifest was removed must not trust a different database.
+        (path / "bundle.json").unlink()
+        (path / "index.sqlite").write_bytes(b"unrelated")
+        assert collections.retire(lib) and lib.retired()
+        assert (path / "index.sqlite").read_bytes() == b"unrelated"
+        assert qdrant_index.collection(meta) in service.points
+
+
+def test_restart_preserves_interrupted_legacy_embedding_files(private):
+    root, _, _ = private
+    with catalog(root) as lib:
+        matrix = lib.staging / ".build-legacy" / "dense" / "documents.npy"
+        matrix.parent.mkdir(parents=True)
+        matrix.write_bytes(b"protected")
+    with catalog(root):
+        assert matrix.read_bytes() == b"protected"
+
+
+def test_interrupted_membership_change_cannot_restore_an_old_digest(private):
+    root, key, _ = private
+    with catalog(root) as lib:
+        collections.build(lib, key)
+        with lib.db:
+            lib.db.execute("UPDATE collections SET status='building'")
+            lib.db.execute("DELETE FROM members")
+    with catalog(root) as lib:
+        state = lib.collection(key)
+        assert state["status"] == "failed" and state["active_digest"] is None
+
+
+@pytest.mark.parametrize("profile", ["missing", "null", "minilm"])
+def test_private_legacy_import_rollback_and_resume(private, service, monkeypatch, profile):
+    from tests.test_migration import legacy_files
+
+    root, key, doc = private
+    setting = "minilm" if profile == "minilm" else None
+    with catalog(root) as lib:
+        base = collections.build(lib, key)
+        fingerprint = collection_fingerprint("fixed", "minilm", setting, [doc])
+        legacy = root / "old"
+        old = legacy_files(collections.active_path(lib, key), legacy, source=dict(base["source"], fingerprint=fingerprint))
+        source = lib.build_path(key, old["bundle_id"])
+        legacy.rename(source)
+        with lib.db:
+            lib.db.execute("UPDATE collections SET model='minilm',chunk_profile=?,active_digest=?,fingerprint=?",
+                           (setting, old["bundle_id"], fingerprint))
+            lib.db.execute("INSERT INTO owned_builds VALUES (?,?,NULL)", (key, old["bundle_id"]))
+            lib.db.execute("DROP TABLE pending_settings")
+            lib.db.execute("DROP TABLE build_resources")
+            if profile == "missing":
+                lib.db.execute("ALTER TABLE collections DROP COLUMN chunk_profile")
+
+    def run(*args):
+        return cli.run(cli.parse_args(["library", "--root", str(root), *args]))
+
+    monkeypatch.setattr(dense, "encode", lambda *a, **kw: pytest.fail("unexpected inference"))
+    before = {p: checksum(p) for p in root.rglob("*") if p.is_file()}
+    plan = run("migrate", key, "--dry-run")
+    assert before == {p: checksum(p) for p in root.rglob("*") if p.is_file()}
+    assert plan["active_digest"] == old["bundle_id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "upsert", lambda *a, **kw: None)
+        with pytest.raises(qdrant_index.Unavailable):
+            run("migrate", key)
+    assert run("migrate", key, "--dry-run")["status"] == "resume"
+    first = run("migrate", key)
+    assert first["active_digest"] == plan["bundle_id"]
+    assert run("migrate", key)["status"] == "verified" and len(service.points) == 1
+    assert run("rollback", key)["active_digest"] == old["bundle_id"]
+    with catalog(root) as lib:
+        assert lib.collection(key)["chunk_profile"] == setting
+        assert lib.collection(key)["fingerprint"] == fingerprint
+        collections.cleanup(lib)
+    assert run("migrate", key)["active_digest"] == first["active_digest"]
+    assert len(service.points) == 1
+    with catalog(root) as lib:
+        assert lib.read_original(key, doc).startswith(b"%PDF")
+        lib.remove(key, doc)
+    with pytest.raises(ValueError, match="not ready"):
+        run("rollback", key)
+    assert (source / "documents.npy").exists() and run("list")[0]["active_digest"] is None

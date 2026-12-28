@@ -106,7 +106,7 @@ def test_search_preserves_accented_words_in_decomposed_queries(tmp_path):
 
 
 @pytest.fixture
-def vector_index(tmp_path, monkeypatch):
+def vector_index(tmp_path, monkeypatch, service):
     from backend import dense
     from backend.indexing import add_dense, build_lexical
     from ingestion.scifact import corpus_records
@@ -138,7 +138,7 @@ def vector_index(tmp_path, monkeypatch):
     return base, output, calls
 
 
-@pytest.mark.parametrize("fault", ["copy", "manifest", "matrix", "missing"])
+@pytest.mark.parametrize("fault", ["copy", "manifest", "extra", "missing"])
 def test_dense_build_rechecks_staged_files_before_publication(vector_index, tmp_path, monkeypatch, fault):
     import json
     from pathlib import Path
@@ -151,7 +151,6 @@ def test_dense_build_rechecks_staged_files_before_publication(vector_index, tmp_
 
     def damage_after_hashing(path, text, **kwargs):
         if path.name == "bundle.json":
-            matrix = path.parent / "documents.npy"
             if fault == "copy":
                 (path.parent / "index.sqlite").write_bytes(b"truncated")
             elif fault == "manifest":
@@ -160,14 +159,14 @@ def test_dense_build_rechecks_staged_files_before_publication(vector_index, tmp_
                 meta["dense"]["truncated_documents"] = 1
                 meta["bundle_id"] = digest(meta)
                 text = json.dumps(meta)
-            elif fault == "matrix":
-                matrix.write_bytes(b"corrupt")
+            elif fault == "extra":
+                (path.parent / "documents.npy").write_bytes(b"unexpected")
             else:
-                matrix.unlink()
+                (path.parent / "index.sqlite").unlink()
         return write(path, text, **kwargs)
 
     monkeypatch.setattr(Path, "write_text", damage_after_hashing)
-    with pytest.raises(ValueError, match="checksum|manifest changed|incomplete dense"):
+    with pytest.raises(ValueError, match="checksum|manifest changed|incomplete dense|complete SQLite"):
         add_dense(base, output)
     assert not output.exists()
     with open_index(base) as source:
@@ -180,7 +179,7 @@ def test_exact_filtered_and_hybrid_search(vector_index):
     base, output, calls = vector_index
     with open_index(base) as lexical, open_index(output) as index:
         assert add_dense(base, output) == index.manifest
-        assert not index.dense.vectors.flags.writeable
+        assert not hasattr(index.dense, "vectors") and not (output / "documents.npy").exists()
         assert retrieval.search(index, "pebble")["results"] == retrieval.search(lexical, "pebble")["results"]
         with pytest.raises(ValueError, match="unavailable"):
             retrieval.search(lexical, "pebble", mode="dense")
@@ -215,42 +214,40 @@ def test_exact_filtered_and_hybrid_search(vector_index):
 
 
 @pytest.mark.parametrize("fault", ["zero", "bad_norm", "nan", "revision", "text", "row_map", "checksum", "empty", "count"])
-def test_invalid_dense_snapshot_never_reused(vector_index, fault):
+def test_invalid_dense_snapshot_never_reused(vector_index, fault, service):
     import json
-    from ingestion.contracts import checksum
-    from backend.indexing import add_dense, open_index
+    from backend import indexing, qdrant_index
 
     base, output, calls = vector_index
-    path = output / "documents.npy"
     metadata = output / "bundle.json"
     meta = json.loads(metadata.read_bytes())
-    if fault == "empty":
-        path.write_bytes(b"")
-        meta["dense"]["matrix_sha256"] = checksum(path)
-    elif fault == "count":
-        meta["dense"]["truncated_documents"] = True
-    elif fault == "revision":
-        meta["dense"]["encoder"]["revision"] = "wrong"
-    elif fault in ("text", "row_map"):
-        meta["dense"]["records_sha256" if fault == "text" else "row_map_sha256"] = "0" * 64
-    else:
-        matrix = np.load(path, allow_pickle=False)
-        matrix[0] *= {"zero": 0, "bad_norm": 2, "nan": np.nan, "checksum": -1}[fault]
-        np.save(path, matrix, allow_pickle=False)
-        if fault != "checksum":
-            meta["dense"]["matrix_sha256"] = checksum(path)
-    del meta["bundle_id"]
-    meta["bundle_id"] = digest(meta)
-    metadata.write_text(json.dumps(meta))
-    with pytest.raises(ValueError):
-        with open_index(output):
+    points = service.points[qdrant_index.collection(meta)]
+    if fault in ("revision", "text", "row_map", "count"):
+        if fault == "revision":
+            meta["dense"]["encoder"]["revision"] = "wrong"
+        elif fault == "count":
+            meta["dense"]["points"] += 1
+        else:
+            meta["records_sha256" if fault == "text" else "row_map_sha256"] = "0" * 64
+        metadata.write_text(json.dumps(meta))
+        with pytest.raises(ValueError), indexing.open_index(output):
             pass
-    with pytest.raises(ValueError):
-        add_dense(base, output)
+        with pytest.raises(ValueError):
+            indexing.add_dense(base, output)
+    else:
+        if fault == "empty":
+            points.clear()
+        else:
+            scale = {"zero": 0, "bad_norm": 2, "nan": np.nan, "checksum": -1}[fault]
+            points[0].vector = [v * scale for v in points[0].vector]
+        with indexing.open_index(output) as index, pytest.raises(qdrant_index.Stale):
+            qdrant_index.verify(index)
+        with pytest.raises(qdrant_index.Stale):
+            indexing.add_dense(base, output)
     assert not calls
 
 
-def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch):
+def test_api_shares_verification_and_rejects_stale_snapshot(vector_index, monkeypatch, service):
     from tests.synthetic import local_client
     from backend import dense
 
@@ -258,13 +255,14 @@ def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch
     with local_client(create_app({"vector": output, "text": base})) as client:
         catalog = {b["bundle_alias"]: b["modes"] for b in client.get("/search/catalog").json()}
         assert catalog == {"vector": ["lexical", "dense", "hybrid"], "text": ["lexical"]}
-        monkeypatch.setattr(dense, "read_matrix", lambda *_: pytest.fail("reopened matrix"))
+        monkeypatch.setattr(np, "load", lambda *_: pytest.fail("reopened matrix"))
+        monkeypatch.setattr(service, "scroll", lambda *a, **kw: pytest.fail("rescanned on request"))
         body = {"query": "pebble", "bundle_alias": "vector"}
         assert client.post("/search", json=body).status_code == 200
         assert not calls
         for mode in ("dense", "hybrid"):
             result = client.post("/search", json={**body, "mode": mode}).json()
-            assert result["encoder"] == dense.MINILM and result["config"]["dense_backend"] == "numpy"
+            assert result["encoder"] == dense.MINILM and result["config"]["dense_backend"] == "qdrant-exact"
             assert result["timings_ms"]["encoding"] >= 0
             assert result["context"]["decisions"][0]["passage_id"] == result["results"][0]["passage_id"]
             if mode == "hybrid":
@@ -273,9 +271,9 @@ def test_api_shares_vectors_and_rejects_stale_snapshot(vector_index, monkeypatch
         assert len(calls) == 2
         for options in ({"component_depth": 1}, {"rrf_constant": 0}, {"dense_backend": "unsupported"}):
             assert client.post("/search", json={**body, "mode": "hybrid", **options}).status_code == 422
-        unavailable = client.post("/search", json={**body, "mode": "dense", "dense_backend": "qdrant"})
-        assert unavailable.status_code == 503 and unavailable.json()["error"]["code"] == "service_unavailable"
-        assert client.post("/search", json={**body, "mode": "dense", "dense_backend": "numpy"}).status_code == 200
+        assert client.post("/search", json={**body, "mode": "dense", "dense_backend": "qdrant"}).status_code == 200
+        legacy = client.post("/search", json={**body, "mode": "dense", "dense_backend": "numpy"})
+        assert legacy.status_code == 422 and "qdrant-exact" in legacy.text
         (output / "documents.npy").write_bytes(b"changed")
         assert client.post("/search", json={**body, "mode": "dense"}).status_code == 503
         assert client.post("/search", json={**body, "bundle_alias": "text"}).status_code == 200
@@ -320,7 +318,7 @@ def test_rrf_equal_fractions_break_ties_by_passage_id():
 
 
 @pytest.mark.parametrize("model", ["minilm", "bge-base"])
-def test_filtered_rank_change_and_final_hydration(tmp_path, monkeypatch, model):
+def test_filtered_rank_change_and_final_hydration(tmp_path, monkeypatch, model, service):
     from hashlib import sha256
     from unittest.mock import Mock
 
@@ -390,22 +388,32 @@ def test_filtered_rank_change_and_final_hydration(tmp_path, monkeypatch, model):
                            "dataset_id": "toy", "score": pytest.approx(score, abs=1e-16)}
 
 
-def test_dense_one_float32_step_beats_id_order():
-    from backend.dense import DenseRows
+def test_dense_one_float32_step_beats_id_order(lexical_bundle, tmp_path, service, monkeypatch):
+    from backend import dense, indexing
+    from tests.synthetic import unit_vectors
 
     higher = np.nextafter(np.float32(0.5), np.float32(1))
-    values = np.array([0.5, higher, 0.5, -1], dtype=np.float32)
-    rows = np.stack([values, np.sqrt(1 - values ** 2)], axis=1)
-    ids = ("a", "z", "b", "x")
-    dense = DenseRows(rows, ids, {key: i for i, key in enumerate(ids)}, ("paper",) * len(ids))
-    assert dense.nearest(np.array([[1, 0]], dtype=np.float32), 4, reversed(ids)) == [
-        ("z", float(higher)), ("a", 0.5), ("b", 0.5), ("x", -1.0)]
+
+    def encode(texts, *, query, contract):
+        rows, _ = unit_vectors(texts, query=query, contract=contract)
+        if not query:
+            rows[:, 0] = .5
+            rows[-1, 0] = higher
+            rows[:, 1] = np.sqrt(1 - rows[:, 0] ** 2)
+        return rows, 0
+
+    monkeypatch.setattr(dense, "encode", encode)
+    indexing.add_dense(lexical_bundle, tmp_path / "dense")
+    with indexing.open_index(tmp_path / "dense") as index:
+        hits = retrieval.search(index, "query", mode="dense", top_k=4)["results"]
+        assert [h["passage_id"] for h in hits] == [index.dense.ids[-1], *index.dense.ids[:3]]
+        assert [h["score"] for h in hits] == [float(higher), .5, .5, .5]
 
 
 @pytest.mark.parametrize("mode,stages", [
     ("lexical", {"lexical", "fetch"}),
-    ("dense", {"encoding", "dense", "fetch"}),
-    ("hybrid", {"lexical", "encoding", "dense", "fusion", "fetch"}),
+    ("dense", {"verification", "encoding", "dense", "fetch"}),
+    ("hybrid", {"lexical", "verification", "encoding", "dense", "fusion", "fetch"}),
 ])
 def test_search_stage_trace_isolated_from_packing(vector_index, monkeypatch, mode, stages):
     from backend import context, indexing
@@ -486,7 +494,7 @@ def test_mmr_reuses_one_encoding_and_only_reorders_final_candidates(toy_counter,
         assert calls == [(True, ["pebble"])] and run["timings_ms"]["mmr"] >= 0
 
 
-def test_native_and_shared_scifact_windows(tmp_path, monkeypatch, toy_counter):
+def test_native_and_shared_scifact_windows(tmp_path, monkeypatch, toy_counter, service):
     import json
     from backend import dense, indexing, token_windows
     from ingestion import scifact
@@ -494,7 +502,8 @@ def test_native_and_shared_scifact_windows(tmp_path, monkeypatch, toy_counter):
 
     docs, passages = scifact.corpus_records(json.dumps(
         {"_id": "1", "title": "Café", "text": "word " * 700 + "end"}).encode())
-    source = dict(dataset_id=scifact.DATASET, archive_sha256=scifact.ARCHIVE_SHA256)
+    source = dict(dataset_id=scifact.DATASET, archive_sha256=scifact.ARCHIVE_SHA256,
+                  transform=scifact.TRANSFORM, input_sha256=scifact.INPUT_SHA256)
     lexical = tmp_path / "lexical"
     indexing.build_lexical(lexical, source, docs, passages)
     monkeypatch.setattr(token_windows, "_file_tokenizer", lambda *args: toy_counter)
@@ -512,7 +521,7 @@ def test_native_and_shared_scifact_windows(tmp_path, monkeypatch, toy_counter):
     native = indexing.add_dense(lexical, tmp_path / "native", "bge-base", window_profile="bge-base")
     assert native["dense"]["native_windows"]["limit"] == 384
     with indexing.open_index(tmp_path / "native") as index:
-        assert index.dense.vectors.shape == (2, 768)
+        assert len(index.dense.ids) == 2 and index.manifest["dense"]["config"]["size"] == 768
         assert "".join(row[0] for row in index.db.execute("SELECT text FROM chunks ORDER BY ordinal")) == passages[0]["text"]
 
 
@@ -535,6 +544,86 @@ def test_one_rewrite_feeds_both_branches_and_reranking(vector_index, toy_counter
         for bad in (dict(component_depth=10), dict(query="x " * 300)):
             assert api.post("/search", json={**body, **bad}).status_code == 422
         run = api.post("/search", json=body).json()
+        assert run["config"]["dense_backend"] == "qdrant-exact"
+        assert calls == [(True, ["sand"])]
+        calls.clear()
+        from backend import answers
+        generate = Mock(return_value=None)
+        monkeypatch.setattr(answers, "generate", generate)
+        reuse = dict(body, generate=True, reuse=run["rewrite"])
+        for settings, status in [(dict(dense_backend="qdrant"), 422), (dict(expected_bundle_id="0" * 64), 409)]:
+            assert api.post("/search", json={**reuse, **settings}).status_code == status
+        generate.assert_not_called()
+        assert api.post("/search", json={**reuse, "dense_backend": "qdrant-exact"}).status_code == 200
+        assert generate.call_count == 1 and generate.call_args.args[0] == "pebble"
     provider.assert_called_once_with("pebble")
     assert calls == [(True, ["sand"])] and scores.call_args.args[0] == "sand"
     assert [h["passage_id"] for h in run["branches"]["lexical"]] == ["c"] and run["mmr"]
+
+
+@pytest.mark.parametrize("mode", retrieval.MODES)
+def test_only_final_candidates_are_fetched_for_mmr(vector_index, service, monkeypatch, mode):
+    from backend import indexing, reranker
+
+    _, path, calls = vector_index
+    monkeypatch.setattr(reranker, "score", lambda q, hits: list(map(float, range(len(hits)))))
+    service.reads.clear()
+    with indexing.open_index(path) as index:
+        options = dict(mode=mode, rerank=True, top_k=1)
+        original = retrieval.search(index, "pebble", **options)
+        assert not service.reads
+        calls.clear()
+        run = retrieval.search(index, "pebble", mmr_lambda=.4, **options)
+        assert run["results"] == original["results"] and run["branches"] == original["branches"]
+        assert service.reads == [[index.dense.positions[run["results"][0]["passage_id"]]]]
+        assert calls == [(True, ["pebble"])] and run["timings_ms"]["mmr_fetch"] >= 0
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "missing", "bundle_id", "document_id", "passage_id", "vector"])
+def test_mmr_rejects_mismatched_reads(vector_index, service, monkeypatch, fault):
+    from backend import indexing, qdrant_index
+
+    _, path, _ = vector_index
+    fetch = service.retrieve
+
+    def corrupt(*a, **kw):
+        points = fetch(*a, **kw)
+        if fault == "duplicate":
+            points[1] = points[0]
+        elif fault == "missing":
+            points.pop()
+        elif fault == "vector":
+            points[0].vector = [-v for v in points[0].vector]
+        else:
+            points[0].payload[fault] = "wrong"
+        return points
+
+    monkeypatch.setattr(service, "retrieve", corrupt)
+    with indexing.open_index(path) as index, pytest.raises(qdrant_index.Stale):
+        retrieval.search(index, "pebble", mode="lexical", mmr_lambda=.5)
+
+
+@pytest.mark.parametrize("fault", ["ownership", "count", "packing"])
+def test_mutation_during_query_blocks_answer(vector_index, service, monkeypatch, fault):
+    from backend import answers, context, dense
+    from tests.synthetic import local_client
+
+    _, path, _ = vector_index
+    module, method = (context, "pack_ranked") if fault == "packing" else (dense, "encode")
+    original = getattr(module, method)
+    name, = service.points
+
+    def change(*a, **kw):
+        result = original(*a, **kw)
+        if fault == "count":
+            del service.points[name][0]
+        else:
+            service.configs[name].metadata = {}
+        return result
+
+    monkeypatch.setattr(module, method, change)
+    monkeypatch.setattr(answers, "generate", lambda *_: pytest.fail("unverified evidence"))
+    with local_client(create_app({"v": path})) as api:
+        body = dict(bundle_alias="v", query="pebble", mode="dense", generate=True, k=1)
+        response = api.post("/search", json=body)
+        assert response.status_code == 503 and response.json()["error"]["code"] == "vector_stale"

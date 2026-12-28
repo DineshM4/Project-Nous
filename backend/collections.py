@@ -1,13 +1,18 @@
 """Synchronous ownership, publication and recovery for private collection builds."""
 
+import json
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from ingestion import docling_parser, library as catalog
 from ingestion.contracts import MIGRATION_REQUIRED, digest
 from ingestion.ingest_papers import AcquisitionError
 from . import chunking, dense, indexing, qdrant_index, snapshot
+
+
+VERIFICATION_FAILED = "Build verification failed. Check originals and rebuild."
 
 
 def _check_fingerprint(state, members):
@@ -79,8 +84,18 @@ def _reuse(library, key, state, members, parser):
 def diagnosis(exc):
     """Translate local failures to fixed public text. Never interpolate paths or parser output."""
     reason = str(exc)
+    if reason.startswith("legacy dense build"):
+        return "migration_required", "Run library migrate --dry-run before importing the legacy build into Qdrant."
     if reason == MIGRATION_REQUIRED:
         return "retired_encoder", MIGRATION_REQUIRED
+    if reason in ("unowned private build", "expected an active imported build", "rollback SQLite mismatch",
+                  "legacy matrix checksum mismatch", "legacy vector row alignment mismatch",
+                  "incompatible legacy manifest or row map", "legacy vector shape mismatch",
+                  "expected a v3 dense source, lexical builds need no migration"):
+        return "migration_invalid", reason
+    if reason in ("resolve the pending build before migration or rollback", "legacy rollback source unavailable",
+                  "legacy source changed during import", "incompatible legacy tokenizer"):
+        return "migration_invalid", reason
     if reason == "library is busy":
         return "busy", "Stop the other library process and retry."
     if reason == "cannot build an empty collection":
@@ -106,7 +121,11 @@ def diagnosis(exc):
     if isinstance(exc, dense.EncoderUnavailable):
         return "encoder_unavailable", "Check the local-model group and pinned encoder files."
     if isinstance(exc, qdrant_index.Unavailable):
-        return "projection_unavailable", "Check local Qdrant and projection ownership. Retry or use NumPy."
+        if isinstance(exc, qdrant_index.Missing):
+            return "collection_missing", "Qdrant collection missing. Restore a verified backup or rebuild."
+        if isinstance(exc, qdrant_index.Stale):
+            return "vector_stale", "Qdrant verification failed. Check ownership and rebuild or restore a backup."
+        return "qdrant_unavailable", "Check local Qdrant and the pinned client, then retry."
     if reason.startswith(("stored original", "stored document")):
         return "source_changed", "Verify the original PDF against a backup before retrying."
     if "Docling" in reason or reason.startswith(("partial extraction", "unsupported extraction",
@@ -124,29 +143,120 @@ def fail(library, key, message):
                            (message, key))
 
 
+def recover(library, key):
+    """Only a current source membership can return to service. This never contacts Qdrant."""
+    try:
+        with indexing.open_index(active_path(library, key)) as index:
+            verify_active(library, key, index.manifest)
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+        fail(library, key, VERIFICATION_FAILED)
+
+
+def track(library, key, meta):
+    """Journal ownership before any Qdrant writes or directory promotion."""
+    bundle = meta["bundle_id"]
+    path = library.build_path(key, bundle)
+    if path.exists() or path.is_symlink():
+        raise ValueError("unowned build destination")
+    model = meta.get("dense", {}).get("encoder", {}).get("key")
+    with library.db:
+        if model is None:
+            # A deterministic lexical retry can reclaim its own failed pre-rename record.
+            deleted = library.db.execute("""DELETE FROM build_resources WHERE collection_id=? AND bundle_id=?
+                AND state='cleanup' AND manifest=?""", (key, bundle, json.dumps(meta)))
+            if deleted.rowcount:
+                library.db.execute("DELETE FROM owned_builds WHERE collection_id=? AND bundle_id=? AND projection_model IS NULL",
+                                   (key, bundle))
+        library.db.execute("INSERT INTO owned_builds VALUES (?,?,?)", (key, bundle, model))
+        library.db.execute("INSERT INTO build_resources VALUES (?,?,?,'staging')",
+                           (key, bundle, json.dumps(meta)))
+
+
+def publish(library, key, stage, meta, previous, members, desired, *, check_source=None):
+    # An import preserves the existing settings, including NULL in pre-profile catalogs.
+    pending = desired
+    if desired is None:
+        desired = {k: previous[k] for k in ("preset", "model", "chunk_profile")}
+    bundle = meta["bundle_id"]
+    path = library.build_path(key, bundle)
+    if not path.exists() and not path.is_symlink():
+        if "dense" not in meta:
+            track(library, key, meta)
+        stage.rename(path)
+    with indexing.open_index(path) as verified:
+        if verified.manifest != meta:
+            raise ValueError("different build at digest path")
+        if verified.dense:
+            qdrant_index.verify(verified)
+    if check_source:
+        check_source()
+    current, current_members = inputs(library, key)
+    if (current["active_digest"] != previous["active_digest"] or current["fingerprint"] != previous["fingerprint"]
+            or current_members != members):
+        raise ValueError("inputs changed during build")
+    fingerprint = meta["source"]["fingerprint"]
+    _check_snapshot(key, dict(desired, active_digest=bundle, fingerprint=fingerprint, status="ready"), members, meta)
+    with library.db:
+        library.db.execute("BEGIN IMMEDIATE")
+        if (library.collection(key) != current or {m["document_id"]: m["sha256"] for m in library.members(key)} != members
+                or library.pending(key) != pending):
+            raise ValueError("build superseded")
+        if not library.db.execute("SELECT 1 FROM owned_builds WHERE collection_id=? AND bundle_id=?",
+                                  (key, bundle)).fetchone():
+            raise ValueError("unowned build destination")
+        updated = library.db.execute("""UPDATE collections SET status='ready',active_digest=?,last_error=NULL,
+            preset=?,model=?,chunk_profile=?,fingerprint=?
+            WHERE id=? AND status='building' AND active_digest IS ? AND fingerprint=?""",
+            (bundle, desired["preset"], desired["model"], desired["chunk_profile"], fingerprint,
+             key, previous["active_digest"], previous["fingerprint"]))
+        if updated.rowcount != 1:
+            raise ValueError("build superseded")
+        library.db.execute("UPDATE build_resources SET state='rollback' WHERE collection_id=? AND state='active'", (key,))
+        library.db.execute("UPDATE build_resources SET state='active',manifest=? WHERE collection_id=? AND bundle_id=?",
+                           (json.dumps(meta), key, bundle))
+        library.db.execute("DELETE FROM pending_settings WHERE collection_id=?", (key,))
+    return meta
+
+
+def begin(library, key, desired):
+    with library.db:
+        if desired is not None:
+            library.db.execute("INSERT OR REPLACE INTO pending_settings VALUES (?,?,?,?)",
+                               (key, desired["preset"], desired["model"], desired["chunk_profile"]))
+        library.db.execute("UPDATE collections SET status='building' WHERE id=?", (key,))
+
+
+def interrupted(library, key, exc):
+    with library.db:
+        library.db.execute("""UPDATE build_resources SET state='cleanup'
+                              WHERE collection_id=? AND state='staging'""", (key,))
+        library.db.execute("""UPDATE collections SET last_error=?,
+            status=CASE WHEN active_digest IS NULL THEN 'failed' ELSE 'ready' END
+            WHERE id=? AND status='building'""", (diagnosis(exc)[1], key))
+    if library.db.execute("SELECT 1 FROM collections WHERE id=? AND status='ready'", (key,)).fetchone():
+        recover(library, key)
+
+
 def build(library, key, *, preset=None, model=None, chunk_profile=None):
-    """No SQL transaction spans parsing or inference. Only a verified digest can become ready."""
+    """Keep current settings and digest intact until a verified publication commits."""
     previous = library.collection(key)
     catalog.check_writable(previous)
-    preset = previous["preset"] if preset is None else preset
-    model = previous["model"] if model is None else model
-    profile = catalog.resolve_profile(model, preset, chunk_profile, previous=previous)
+    retry = library.pending(key) if preset is model is chunk_profile is None else None
+    settings = retry or previous
+    preset = settings["preset"] if preset is None else preset
+    model = settings["model"] if model is None else model
+    profile = catalog.resolve_profile(model, preset, chunk_profile, previous=settings)
+    desired = dict(preset=preset, model=model, chunk_profile=profile)
     config = chunking.ChunkConfig(preset=preset, profile=profile)
-    previous_members = library.members(key)
-    if not previous_members:
+    if not library.members(key):
         raise ValueError("cannot build an empty collection")
-    # A retry must see the requested settings even if checking the originals or parser fails.
+    begin(library, key, desired)
     try:
-        with library.db:
-            library.db.execute("UPDATE collections SET preset=?,model=?,chunk_profile=? WHERE id=?",
-                               (preset, model, profile, key))
-            library._invalidate(key)
-            library.db.execute("UPDATE collections SET status='building' WHERE id=?", (key,))
-        _check_fingerprint(previous, previous_members)
+        library.cleanup()
         state, members = inputs(library, key)
+        fingerprint = catalog.fingerprint(preset, model, profile, list(members))
         parser = digest(docling_parser.parser_identity())
         cached = _reuse(library, key, previous, members, parser)
-        keep = (key, previous["active_digest"]) if cached is not None else None
         records = []
         budget = config.budget()
         for member in library.members(key):
@@ -159,7 +269,10 @@ def build(library, key, *, preset=None, model=None, chunk_profile=None):
                             license="Unknown", reuse="Private collection")
             records.append((inspection, result, metadata))
         source = dict(dataset_id="u_" + key, name=state["name"], transform="private-pdf-v1", members=members,
-                      fingerprint=state["fingerprint"], parser=parser, boundaries=config.boundaries(budget))
+                      fingerprint=fingerprint, parser=parser, boundaries=config.boundaries(budget))
+        if cached is None or previous["status"] == "failed" and previous["last_error"] == VERIFICATION_FAILED:
+            # Preserve an unreadable owned path for inspection instead of replacing it in place.
+            source["recovery"] = uuid4().hex
         if preset == "semantic":
             source["boundary_inputs"] = sum(group.unit_count for _, group, _ in records)
         with TemporaryDirectory(dir=library.staging, prefix=".build-") as tmp:
@@ -167,68 +280,54 @@ def build(library, key, *, preset=None, model=None, chunk_profile=None):
             meta = indexing.build_rows(stage, source, snapshot.private(records))
             if model != "lexical":
                 target = Path(tmp) / "dense"
-                meta = indexing.add_dense(stage, target, model)
+                meta = indexing.add_dense(stage, target, model, track=lambda m: track(library, key, m))
                 stage = target
-            # Defer cleanup until staging succeeds. A parser change rules out reuse,
-            # but the previous verified directory still belongs to this collection.
-            library.cleanup(keep=keep)
-            bundle = meta["bundle_id"]
-            path = library.build_path(key, bundle)
-            if path.exists() or path.is_symlink():
-                owned = library.db.execute("SELECT 1 FROM owned_builds WHERE collection_id=? AND bundle_id=?",
-                                           (key, bundle)).fetchone()
-                if not owned:
-                    raise ValueError("unowned build destination")
-            else:
-                with library.db:
-                    library.db.execute("INSERT OR IGNORE INTO owned_builds VALUES (?,?,NULL)", (key, bundle))
-                stage.rename(path)
-            with indexing.open_index(path) as verified:
-                if verified.manifest != meta:
-                    raise ValueError("different build at digest path")
-            current, current_members = inputs(library, key)
-            if current != state or current_members != members:
-                raise ValueError("inputs changed during build")
-            with library.db:
-                updated = library.db.execute("""UPDATE collections SET status='ready',active_digest=?
-                    WHERE id=? AND status='building' AND fingerprint=?""", (bundle, key, state["fingerprint"]))
-                if updated.rowcount != 1:
-                    raise ValueError("build superseded")
-        return meta
+            return publish(library, key, stage, meta, previous, members, desired)
     except BaseException as exc:
-        fail(library, key, diagnosis(exc)[1])
+        interrupted(library, key, exc)
         raise
 
 
-def project(library, key, *, repair=False):
-    with indexing.open_index(active_path(library, key)) as index:
-        verify_active(library, key, index.manifest)
-        if not index.dense:
-            raise ValueError("projection requires a dense build")
-        with library.db:
-            library.db.execute("UPDATE owned_builds SET projection_model=? WHERE collection_id=? AND bundle_id=?",
-                               (index.manifest["dense"]["encoder"]["key"], key, index.manifest["bundle_id"]))
-        try:
-            return qdrant_index.build(index, rebuild=repair)
-        except Exception as exc:
-            raise qdrant_index.Unavailable("cannot verify projection, check the local service and ownership") from exc
-
-
-def cleanup(library):
-    """Retry by exact digest. A failed service cleanup leaves its ownership row intact."""
-    library.cleanup()
-    for key, bundle, model in library.retired():
+def cleanup(library, *, only=None):
+    """Retire only explicitly detached builds. Keep the journal until both stores are clean."""
+    if only is None:
+        library.cleanup()
+    for key, bundle, model, raw in library.retired():
+        if only and (key, bundle) != only:
+            continue
+        meta = json.loads(raw)
+        path = library.build_path(key, bundle)
+        if (meta.get("bundle_id") != bundle or meta["source"]["dataset_id"] != "u_" + key
+                or meta["source"]["transform"] != "private-pdf-v1" or path.is_symlink()
+                or meta.get("dense", {}).get("encoder", {}).get("key") != model
+                or model and meta.get("version") != 4):
+            raise ValueError("ambiguous build ownership")
+        if path.exists() and (path / "bundle.json").exists():
+            stored = indexing._read_artifacts(path)
+            if any(stored.get(k) != v for k, v in meta.items()):
+                raise ValueError("unrelated build at cleanup destination")
+        if path.exists() and any(p.is_symlink() or p.name not in ("bundle.json", "index.sqlite") for p in path.iterdir()):
+            raise ValueError("unexpected build artifacts")
+        # A partial retry may have lost its manifest. Check any surviving SQLite
+        # file before deleting either half of the build.
+        database = path / "index.sqlite"
+        if database.exists() and indexing.checksum(database) != meta["sqlite_sha256"]:
+            raise ValueError("unrelated SQLite file")
         if model:
-            meta = dict(bundle_id=bundle, source=dict(dataset_id="u_" + key), dense=dict(encoder=dense.PROFILES[model]))
             qdrant_index.remove_owned(meta)
-            with library.db:
-                library.db.execute("DELETE FROM owned_builds WHERE collection_id=? AND bundle_id=?", (key, bundle))
+        if path.exists():
+            (path / "bundle.json").unlink(missing_ok=True)
+            database.unlink(missing_ok=True)
+            path.rmdir()
+        with library.db:
+            library.db.execute("DELETE FROM build_resources WHERE collection_id=? AND bundle_id=?", (key, bundle))
+            library.db.execute("DELETE FROM owned_builds WHERE collection_id=? AND bundle_id=?", (key, bundle))
 
 
 def retire(library):
     """Cleanup failure must not roll back already committed membership or activation."""
     try:
         cleanup(library)
-    except (OSError, ValueError, sqlite3.Error, qdrant_index.Unavailable, ImportError):
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, qdrant_index.Unavailable, ImportError):
         return True
     return False

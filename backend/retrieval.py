@@ -78,24 +78,8 @@ def _document_filter(db: sqlite3.Connection, document_ids) -> list[str] | None:
 
 
 def _dense_hits(index: SearchIndex, vector, depth: int, document_ids: list[str] | None, backend: str):
-    if backend == "numpy":
-        # NumPy selects passage rows. Qdrant filters by the parent document ID.
-        allowed = None
-        if document_ids is not None:
-            placeholders = ",".join("?" for _ in document_ids)
-            rows = index.db.execute(
-                f"SELECT passage_id FROM chunks WHERE document_id IN ({placeholders})", document_ids)
-            allowed = [key for key, in rows]
-        return index.dense.nearest(vector, depth, allowed), None
-
     ef = qdrant_index.SEARCH_EF if backend == "qdrant" else None
     hits = qdrant_index.query(index, vector, depth, document_ids, ef=ef)
-    if len(hits) < depth:
-        # A small filter can legitimately select fewer passages than requested.
-        eligible = (len(index.dense.ids) if document_ids is None
-                    else sum(parent in document_ids for parent in index.dense.document_ids))
-        if len(hits) < min(depth, eligible):
-            raise qdrant_index.Unavailable("incomplete Qdrant result")
     return hits, {"collection": index.qdrant_collection, "exact": ef is None, "ef": ef}
 
 
@@ -135,12 +119,11 @@ def _fetch_passages(db: sqlite3.Connection, hits: list[tuple[str, float]], datas
     return results
 
 
-def mmr_order(rows, vector, hits, weight):
+def mmr_order(matrix, vector, hits, weight):
     """Greedy selection on final hits only. Ties retain the original rank."""
     keys = [h["passage_id"] for h in hits]
     if not keys:
         return []
-    matrix = rows.vectors[[rows.positions[k] for k in keys]]
     relevance = matrix @ vector[0]
     similarity = matrix @ matrix.T
     remaining = list(range(len(keys)))
@@ -160,7 +143,7 @@ def resolve_settings(db, mode, top_k, rerank, dense_backend, component_depth, rr
     """Also validate filters and resolve defaults before an optional external rewrite."""
     pool = max(top_k, 20) if rerank else top_k
     if mode != "lexical" and dense_backend is None:
-        dense_backend = "numpy"
+        dense_backend = "qdrant-exact"
     if mode == "hybrid":
         component_depth = max(top_k, 20) if component_depth is None else component_depth
         rrf_constant = RRF_CONSTANT if rrf_constant is None else rrf_constant
@@ -178,7 +161,7 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
            document_ids: list[str] | tuple[str, ...] | None = None, mode: str = "lexical",
            component_depth: int | None = None, rrf_constant: int | None = None,
            dense_backend: str | None = None, rerank: bool = False, mmr_lambda: float | None = None) -> dict:
-    """Rank a v3 snapshot once and hydrate one ordered pool before the final cutoff."""
+    """Rank a verified snapshot once and hydrate one ordered pool before the final cutoff."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= MAX_QUERY_LENGTH:
         raise ValueError(f"query must contain 1 to {MAX_QUERY_LENGTH} characters")
     if type(top_k) is not int or not 1 <= top_k <= MAX_TOP_K:
@@ -191,6 +174,8 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     pool = max(top_k, 20) if rerank else top_k
     if mode not in MODES or (mode != "lexical" and index.dense is None):
         raise ValueError("mode unavailable for this index")
+    if dense_backend == "numpy":
+        raise ValueError("incompatible dense backend. Migrate to Qdrant and choose qdrant-exact.")
     if not supports_backend(mode, dense_backend):
         raise ValueError("incompatible dense backend")
     settings = resolve_settings(index.db, mode, top_k, rerank, dense_backend, component_depth, rrf_constant, document_ids)
@@ -207,6 +192,9 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
         branches["lexical"] = lexical_hits(index.db, query, depth, document_ids)
         timings["lexical"] = (perf_counter() - start) * 1000
     if mode != "lexical" or mmr_lambda is not None:
+        start = perf_counter()
+        qdrant_index.verify(index, full=False)
+        timings["verification"] = (perf_counter() - start) * 1000
         start = perf_counter()
         vector, count = dense.encode([query], query=True, contract=index.manifest["dense"]["encoder"])
         if count:
@@ -242,8 +230,16 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     mmr = None
     if mmr_lambda is not None:
         start = perf_counter()
-        mmr = mmr_order(index.dense, vector, results[:top_k], mmr_lambda)
+        matrix = qdrant_index.candidates(index, results[:top_k])
+        timings["mmr_fetch"] = (perf_counter() - start) * 1000
+        start = perf_counter()
+        mmr = mmr_order(matrix, vector, results[:top_k], mmr_lambda)
         timings["mmr"] = (perf_counter() - start) * 1000
+    if "verification" in timings:
+        # The owner or exact count may have changed during inference or reranking.
+        start = perf_counter()
+        qdrant_index.verify(index, full=False)
+        timings["verification"] += (perf_counter() - start) * 1000
     return {"bundle_id": index.manifest["bundle_id"], "dataset_id": dataset_id,
             "mmr": mmr, "mmr_lambda": mmr_lambda,
             "component_depth": component_depth, "rrf_constant": rrf_constant,

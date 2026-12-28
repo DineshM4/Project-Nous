@@ -60,14 +60,14 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await expect(page.locator('.structure details').first()).toBeVisible()
   await expect(page.locator('.structure')).toContainText('Chunk 1')
   await button('Explore collection →').click()
-  await expect(page.getByText('Hybrid · NumPy exact')).toBeVisible()
+  await expect(page.getByText('Hybrid · Qdrant exact')).toBeVisible()
   await page.getByRole('combobox', { name: 'Paper', exact: true }).selectOption({ index: 1 })
   await page.getByRole('searchbox').fill('retrieval timing')
   const response = page.waitForResponse('**/search')
   await button('Search').click()
   const run = await (await response).json()
   expect(run.encoder.key).toBe('bge-base')
-  expect(run.config).toMatchObject({ k: 5, context_tokens: 1024, mode: 'hybrid', dense_backend: 'numpy',
+  expect(run.config).toMatchObject({ k: 5, context_tokens: 1024, mode: 'hybrid', dense_backend: 'qdrant-exact',
     document_ids: [run.results[0].document_id] })
   const link = page.getByRole('link', { name: /Open private PDF at page/ }).first()
   await expect(link).toBeVisible()
@@ -225,7 +225,7 @@ test('private controls follow the current collection state', async ({ page }) =>
     id, bundle_alias: 'u_' + id, status, name: 'Synthetic', read_only: false,
     model: 'minilm', preset: 'structure', member_count: status === 'empty' ? 0 : 1,
     passage_count: status === 'ready' ? 2 : 0, active_digest: status === 'ready' ? 'c'.repeat(64) : null,
-    modes: status === 'ready' ? ['lexical', 'dense', 'hybrid'] : [], dense_backends: status === 'ready' ? ['numpy'] : [],
+    modes: status === 'ready' ? ['lexical', 'dense', 'hybrid'] : [], dense_backends: status === 'ready' ? ['qdrant-exact', 'qdrant'] : [],
   })
   await page.route('**/collections', r => r.fulfill({ json: [card()] }))
   await page.route('**/collections/' + id, r => r.fulfill({ json: { ...card(), members: status === 'empty' ? [] : [
@@ -259,5 +259,5 @@ test('private controls follow the current collection state', async ({ page }) =>
   await button(/Refresh library/).click()
   await expect(button(/Explore collection/)).toBeEnabled()
   await expect(button(/Rebuild/)).toBeEnabled()
-  await expect(button(/Enable Qdrant/)).toBeEnabled()
+  await expect(button(/Enable Qdrant|Repair Qdrant/)).toHaveCount(0)
 })

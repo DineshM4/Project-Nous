@@ -1,7 +1,9 @@
-"""Immutable v3 search bundles with verified source extents and optional dense rows."""
+"""Immutable SQLite snapshots and versioned Qdrant manifests."""
 
+import fcntl
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -10,13 +12,12 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-import numpy as np
+from uuid import uuid4
 
 from ingestion import ingest_papers, scifact
 from ingestion.contracts import MAX_BLOCK_UTF8_BYTES, PaperLocation, RecordLocation, checksum, digest
 
-from . import dense, snapshot
+from . import dense, qdrant_index, snapshot
 from .snapshot import write_database_rows
 
 
@@ -103,7 +104,7 @@ def _read_artifacts(directory):
     names = {p.name for p in files}
     base = {"index.sqlite", "bundle.json"}
     if directory.is_symlink() or names not in (base, base | {"documents.npy"}):
-        raise ValueError("expected a complete v3 lexical bundle")
+        raise ValueError("expected a complete SQLite bundle")
     path = directory / "index.sqlite"
     manifest_path = directory / "bundle.json"
     if any(p.is_symlink() or not p.is_file() for p in files):
@@ -111,18 +112,37 @@ def _read_artifacts(directory):
     meta = json.loads(manifest_path.read_bytes())
     if not isinstance(meta, dict) or not isinstance(meta.get("source"), dict):
         raise ValueError("invalid lexical bundle manifest")
-    if ("dense" in meta) != ("documents.npy" in names):
-        raise ValueError("incomplete dense bundle")
+    if (meta.get("version") == 3 and "dense" in meta) != ("documents.npy" in names):
+        raise ValueError("incomplete dense bundle or unexpected vector file")
+    if not isinstance(meta["source"].get("boundaries", {}), dict):
+        raise ValueError("invalid source boundaries")
+    if "dense" in meta and (not isinstance(meta["dense"], dict)
+                            or not isinstance(meta["dense"].get("native_windows", {}), dict)):
+        raise ValueError("invalid dense manifest")
     dataset = meta["source"].get("dataset_id")
     if not isinstance(dataset, str) or not dataset.strip():
         raise ValueError("missing dataset ID")
-    if (meta.get("version"), meta.get("mode"), meta.get("tokenizer")) != (3, "lexical", "unicode61"):
-        raise ValueError("incompatible bundle, rebuild into a fresh directory with schema v3")
-    identity = {k: v for k, v in meta.items() if k != "bundle_id"}
+    if meta.get("mode") != "lexical" or meta.get("tokenizer") != "unicode61" or meta.get("version") not in (3, 4):
+        raise ValueError("incompatible bundle, rebuild into schema v3 lexical or v4 dense")
+    if meta["version"] == 4:
+        info = meta.get("dense", {})
+        dense.profile(info.get("encoder"))
+        if (set(info) - {"encoder", "base", "native_windows", "attempt", "config", "points", "legacy_bundle"}
+                or info.get("config") != qdrant_index.configuration(meta)
+                or info.get("points") != meta["passage_count"]
+                or not re.fullmatch("[0-9a-f]{32}", info.get("attempt", ""))
+                or not re.fullmatch("[0-9a-f]{64}", info.get("base", ""))
+                or not re.fullmatch("[0-9a-f]{64}", meta.get("vectors_sha256", ""))
+                or meta.get("manifest_sha256") != digest({k: v for k, v in meta.items() if k != "manifest_sha256"})):
+            raise ValueError("dense manifest changed")
+        identity = {k: v for k, v in meta.items() if k not in ("bundle_id", "vectors_sha256", "manifest_sha256")}
+    else:
+        identity = {k: v for k, v in meta.items() if k != "bundle_id"}
+        if "dense" in meta:
+            dense.profile(meta["dense"]["encoder"])
     if meta.get("bundle_id") != digest(identity) or checksum(path) != meta.get("sqlite_sha256"):
         raise ValueError("lexical bundle checksum mismatch")
-    matrix = dense.read_matrix(directory / "documents.npy", meta) if "dense" in meta else None
-    return meta, matrix
+    return meta
 
 
 def read_database(directory):
@@ -133,7 +153,7 @@ def read_database(directory):
 @contextmanager
 def open_index(directory):
     directory = Path(directory)
-    meta, matrix = _read_artifacts(directory)
+    meta = _read_artifacts(directory)
     with read_database(directory) as db:
         ids, document_ids = _verify_rows(db, meta)
         # FTS5 checks its postings against the content table via a write command.
@@ -144,11 +164,8 @@ def open_index(directory):
                 check.execute(FTS_INTEGRITY_CHECK)
             except sqlite3.Error as exc:
                 raise ValueError("invalid lexical FTS5 index") from exc
-        rows = None
-        if matrix is not None:
-            if dense.alignment(ids, matrix, meta["dense"]["encoder"]) != meta["dense"]["alignment_sha256"]:
-                raise ValueError("vector row alignment mismatch")
-            rows = dense.DenseRows(matrix, ids, {key: i for i, key in enumerate(ids)}, document_ids)
+        # A legacy snapshot can still serve BM25. Only the offline importer opens its matrix.
+        rows = dense.DenseRows(ids, document_ids) if meta["version"] == 4 else None
         yield SearchIndex(db, meta, rows)
 
 
@@ -185,7 +202,7 @@ def build_rows(output, source, rows, original=None):
     }
     if output.exists() or output.is_symlink():
         with open_index(output) as index:
-            if index.dense is not None or any(index.manifest[key] != val for key, val in meta.items()):
+            if "dense" in index.manifest or any(index.manifest[key] != val for key, val in meta.items()):
                 raise ValueError("different corpus or configuration at output; choose a new directory")
             return index.manifest
 
@@ -201,28 +218,32 @@ def build_rows(output, source, rows, original=None):
 
 
 def _publish(stage, output, meta):
-    meta["bundle_id"] = digest(meta)
+    if "dense" in meta:
+        meta["manifest_sha256"] = digest(meta)
+    else:
+        meta["bundle_id"] = digest(meta)
     (stage / "bundle.json").write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     if "dense" in meta:
-        # add_dense inherited the verified source's SQLite checksum and row map.
-        # Check the copy and new matrix without scanning the same rows and postings twice.
-        stored, _ = _read_artifacts(stage)
+        stored = _read_artifacts(stage)
         if stored != meta:
             raise ValueError("staged dense manifest changed")
         dataset = meta["source"]["dataset_id"]
+        if dataset == scifact.DATASET and not scifact.matches_release(meta["source"]):
+            raise ValueError("unexpected SciFact release")
         if dataset in (ingest_papers.PAPERS, ingest_papers.FIXTURE):
-            # Permissions may have changed during encoding. The SQLite rows were verified on entry.
             manifest = ingest_papers.pdf_manifest(dataset)
             if ingest_papers.pdf_metadata(dataset, manifest)[0] != meta["source"]:
                 raise ValueError("pinned PDF manifest changed during encoding")
     else:
         with open_index(stage) as checked:
             stored = checked.manifest
+            if stored != meta:
+                raise ValueError("staged lexical manifest changed")
     stage.rename(output)
     return stored
 
 
-def add_dense(source, output, model="minilm", *, window_profile=None):
+def add_dense(source, output, model="minilm", *, window_profile=None, track=None):
     """Derive bounded native children when necessary. Preserve whole-record lexical controls."""
     from .token_windows import TokenBudget
 
@@ -233,9 +254,11 @@ def add_dense(source, output, model="minilm", *, window_profile=None):
     spec = dense.PROFILES[model]
     output = Path(output)
     with open_index(source) as index:
-        if index.dense is not None:
+        if "dense" in index.manifest:
             raise ValueError("expected a lexical-only source")
         dataset = index.manifest["source"]["dataset_id"]
+        if index.manifest["source"].get("transform") == "private-pdf-v1" and track is None:
+            raise ValueError("use library build for private data")
         windows = None
         if dataset in (ingest_papers.PAPERS, scifact.DATASET):
             budget = TokenBudget.for_model(window_profile or "minilm")
@@ -249,7 +272,9 @@ def add_dense(source, output, model="minilm", *, window_profile=None):
                     raise ValueError("different source or encoder at output")
                 if info.get("native_windows") != windows:
                     raise ValueError("different window profile at output, use a fresh directory")
-                return existing.manifest
+                qdrant_index.verify(existing)
+                with staging(output):
+                    return existing.manifest
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=output.parent) as tmp:
             base = Path(tmp) / "bounded"
@@ -258,34 +283,100 @@ def add_dense(source, output, model="minilm", *, window_profile=None):
                 rows = snapshot.native(documents, passages, budget)
                 build_rows(base, index.manifest["source"], rows, index.manifest["records_sha256"])
                 with open_index(base) as bounded:
-                    return _encode(bounded, base, output, spec, index.manifest["bundle_id"], windows)
-            return _encode(index, Path(source), output, spec, index.manifest["bundle_id"])
+                    return _encode(bounded, base, output, spec, index.manifest["bundle_id"], windows, track)
+            return _encode(index, Path(source), output, spec, index.manifest["bundle_id"], None, track)
 
 
-def _encode(index, source, output, spec, base, windows=None):
+def _encode(index, source, output, spec, base, windows, track):
+    def batches():
+        cursor = index.db.execute("SELECT text FROM chunks ORDER BY rowid")
+        while texts := cursor.fetchmany(spec["batch_size"]):
+            batch, count = dense.encode([text for text, in texts], query=False, contract=spec)
+            if count:
+                raise ValueError("truncated documents are prohibited")
+            dense.check_vectors(batch, len(texts), spec["width"])
+            yield batch
+
+    meta = dense_manifest(index.manifest, spec, base, windows)
+    return store_dense(index, source, output, meta, batches(), track)
+
+
+def dense_manifest(source, spec, base, windows, *, attempt=None, legacy=None):
+    # Resolve collection identity before upload. Seal the verified vector digest separately.
+    meta = {k: v for k, v in source.items() if k not in ("bundle_id", "dense")}
+    info = dict(encoder=spec, base=base, points=meta["passage_count"], attempt=attempt or uuid4().hex)
+    if windows:
+        info["native_windows"] = windows
+    if legacy:
+        info["legacy_bundle"] = legacy
+    meta.update(version=4, dense=info)
+    info["config"] = qdrant_index.configuration(meta)
+    meta["bundle_id"] = digest(meta)
+    return meta
+
+
+def pending_build(output):
+    pending = output.with_name("." + output.name + ".pending.json")
+    if pending.is_symlink():
+        raise ValueError("unsafe build journal")
+    if not pending.exists():
+        return None
+    record = json.loads(pending.read_bytes())
+    if not isinstance(record, dict) or record.get("target") != str(output.resolve()):
+        raise ValueError("pending build belongs to another destination")
+    old = record["manifest"]
+    if (not isinstance(old, dict) or old.get("version") != 4
+            or old.get("bundle_id") != digest({k: v for k, v in old.items() if k != "bundle_id"})):
+        raise ValueError("invalid pending build")
+    return old
+
+
+@contextmanager
+def staging(output):
+    """Serialize offline writers. A completed rename wins over its unfinished journal."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    pending = output.with_name("." + output.name + ".pending.json")
+    fd = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if pending.is_symlink() or output.is_symlink():
+            raise ValueError("unsafe build destination")
+        if pending.exists():
+            old = pending_build(output)
+            if not output.exists() or _read_artifacts(output)["bundle_id"] != old["bundle_id"]:
+                qdrant_index.remove_owned(old)
+            pending.unlink()
+
+        def track(meta):
+            if output.exists() or output.is_symlink():
+                raise ValueError("build destination exists")
+            with TemporaryDirectory(dir=output.parent) as tmp:
+                path = Path(tmp) / "pending.json"
+                with path.open("x") as journal:
+                    json.dump(dict(target=str(output.resolve()), manifest=meta), journal)
+                    journal.flush()
+                    os.fsync(journal.fileno())
+                path.replace(pending)
+                os.fsync(fd)
+
+        yield track
+        pending.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+
+
+def store_dense(index, source, output, meta, batches, track, *, check_source=None):
+    if track is None:
+        with staging(output) as record:
+            return store_dense(index, source, output, meta, batches, record, check_source=check_source)
     with TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "dense"
         stage.mkdir()
         shutil.copyfile(source / "index.sqlite", stage / "index.sqlite")
-        meta = dict(index.manifest)
-        del meta["bundle_id"]
-        matrix = np.empty((meta["passage_count"], spec["width"]), dtype=np.float32)
-        cursor = index.db.execute("SELECT passage_id,text FROM chunks ORDER BY rowid")
-        ids = []
-        for start in range(0, len(matrix), spec["batch_size"]):
-            keys, texts = zip(*cursor.fetchmany(spec["batch_size"]), strict=True)
-            ids.extend(keys)
-            batch, count = dense.encode(list(texts), query=False, contract=spec)
-            if count:
-                raise ValueError("truncated documents are prohibited")
-            dense.check_vectors(batch, len(keys), spec["width"])
-            matrix[start:start + len(keys)] = batch
-        path = stage / "documents.npy"
-        np.save(path, matrix, allow_pickle=False)
-        meta["dense"] = {"encoder": spec, "matrix_sha256": checksum(path), "base": base,
-                         "records_sha256": meta["records_sha256"], "row_map_sha256": meta["row_map_sha256"],
-                         "chunks_sha256": meta["chunks_sha256"], "alignment_sha256": dense.alignment(ids, matrix, spec),
-                         "truncated_documents": 0}
-        if windows:
-            meta["dense"]["native_windows"] = windows
+        rows = index.db.execute("SELECT passage_id, document_id FROM chunks ORDER BY rowid")
+        ids, docs = zip(*rows, strict=True)
+        target = SearchIndex(index.db, meta, dense.DenseRows(ids, docs))
+        qdrant_index.upload(target, batches, track)
+        if check_source:
+            check_source()
         return _publish(stage, output, meta)

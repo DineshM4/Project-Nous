@@ -3,26 +3,30 @@
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from hashlib import sha256
+import json
+
+import numpy as np
 
 import pytest
 
-from backend import qdrant_index as db
+from backend import dense, indexing, qdrant_index as db, retrieval
 from backend.app import create_app
 from backend.indexing import open_index
-from tests.synthetic import assert_exact_hits, local_client
+from tests.synthetic import assert_exact_hits, local_client, require_test_qdrant, unit_vectors
 
 
 @pytest.mark.parametrize("fault", [
     "duplicate", "negative", "outside", "boolean", "payload", "filter", "nan", "score", "missing", "too_many",
 ])
 def test_reject_bad_hits_without_a_server(fault):
-    import numpy as np
-
-    rows = SimpleNamespace(ids=("a", "b"), document_ids=("p", "q"), vectors=np.eye(2))
-    index = SimpleNamespace(dense=rows, manifest={"bundle_id": "test", "source": {"dataset_id": "toy"}})
-    point = SimpleNamespace(id=0, payload=db.payload(index, 0), score=1.)
-    vector = rows.vectors[:1]
+    rows = dense.DenseRows(("a", "b"), ("p", "q"))
+    index = SimpleNamespace(dense=rows, manifest={"bundle_id": "test", "source": {"dataset_id": "toy"},
+                                                  "dense": {"encoder": {"width": 2}}})
+    vector = np.eye(2, dtype=np.float32)
+    rows.hashes = tuple(db._hashes(index, range(2), vector))
+    point = SimpleNamespace(id=0, payload=db.payload(index, 0), score=1., vector=vector[0].tolist())
+    vector = vector[:1]
     assert db._checked_hits(index, [point], vector, 1, ["p"]) == [("a", 1.)]
     if fault in ("negative", "outside", "boolean"):
         point.id = {"negative": -1, "outside": 2, "boolean": False}[fault]
@@ -32,106 +36,114 @@ def test_reject_bad_hits_without_a_server(fault):
         point.score = {"nan": float("nan"), "score": .95, "missing": None}[fault]
     with pytest.raises(db.Unavailable):
         db._checked_hits(index, [point, point] if fault == "duplicate" else [point], vector,
-                         0 if fault == "too_many" else 2, ["q"] if fault == "filter" else ["p"])
+                         0 if fault == "too_many" else 2 if fault == "duplicate" else 1, ["q"] if fault == "filter" else ["p"])
 
 
-@pytest.mark.skipif(os.getenv("NOUS_QDRANT_TEST") != "1", reason="requires local Qdrant and SciFact dense bundle")
+live = pytest.mark.skipif(os.getenv("NOUS_QDRANT_TEST") != "1", reason="requires isolated local Qdrant")
+
+
+@live
 @pytest.mark.optional
-def test_projection(monkeypatch):
+def test_interrupted_upload_ties_and_corruption(tmp_path, monkeypatch):
+    require_test_qdrant()
     from qdrant_client import models
 
-    monkeypatch.setattr(db, "CONFIG", {**db.CONFIG, "test": uuid4().hex})
-    bundle = Path("work/scifact-dense")
-    with open_index(bundle) as index:
-        rows, service = index.dense, db.client()
-        name = db.collection(index.manifest)
-        request = {"bundle_alias": "s", "mode": "dense", "dense_backend": "qdrant", "query": "memory loss"}
-        assert not service.collection_exists(name)
-        upsert = service.upsert
+    base, target = tmp_path / "base", tmp_path / "test"
+    docs = {k: dict(attribution=k, license="synthetic", reuse="test") for k in ("p", "q")}
+    passages = []
+    for i in range(300):
+        doc, text = "pq"[i % 2], f"Test {i}"
+        passages.append(dict(passage_id=f"{i:03}", document_id=doc, text=text,
+                             content_sha256=sha256(text.encode()).hexdigest(),
+                             locator=dict(kind="dataset_record", record_id=doc)))
+    indexing.build_lexical(base, {"dataset_id": "synthetic"}, docs, passages)
+    monkeypatch.setattr(dense, "encode", unit_vectors)
+    monkeypatch.setattr(dense, "available", lambda *_: True)
+    service = db.client()
+    upsert = service.upsert
 
-        def interrupt(*args, **kwargs):
-            assert upsert(*args, **kwargs).status == "completed"
-            raise KeyboardInterrupt
+    def interrupt(*a, **kw):
+        assert upsert(*a, **kw).status == "completed"
+        raise KeyboardInterrupt
 
-        def assert_disabled():
-            with local_client(create_app({"s": bundle})) as api:
-                assert api.get("/search/catalog").json()[0]["dense_backends"] == ["numpy"]
-                assert api.post("/search", json=request).status_code == 503
-                assert api.post("/search", json={**request, "dense_backend": "numpy"}).status_code == 200
-
-        try:
-            with monkeypatch.context() as patch:
-                patch.setattr(service, "upsert", interrupt)
-                with pytest.raises(KeyboardInterrupt):
-                    db.build(index)
-            assert service.count(name).count == 128
-            assert_disabled()
-            report = db.build(index, rebuild=True)
-            assert report["indexed"] == len(rows.ids)
-            assert db.build(index) == report
-
-            # Once startup verification passes, only query_points may touch the server.
-            with local_client(create_app({"s": bundle})) as api, monkeypatch.context() as patch:
-                calls = []
-
-                def search(*args, **kwargs):
-                    calls.append(args[0])
-                    return service.query_points(*args, **kwargs)
-
-                stub = SimpleNamespace(query_points=search)
-                patch.setattr(db, "client", lambda: stub)
-                assert api.get("/search/catalog").json()[0]["dense_backends"] == list(db.BACKENDS)
-                assert not calls
-                for docs in (None, list(rows.document_ids[1:6])):
-                    response = api.post("/search", json={**request, "mode": "hybrid", "document_ids": docs})
-                    assert response.status_code == 200
-                    result = response.json()
-                    assert result["qdrant"] == {"collection": name, "exact": False, "ef": db.SEARCH_EF}
-                    assert all(hit["document_id"] in (docs or rows.document_ids) for hit in result["results"])
-                assert calls == [name, name]
-
-                def down(*args, **kwargs):
-                    raise ConnectionError("offline")
-
-                stub.query_points = down
-                assert api.post("/search", json=request).status_code == 503
-                assert api.post("/search", json={**request, "dense_backend": "numpy"}).status_code == 200
-                assert api.post("/search", json={"bundle_alias": "s", "query": "memory"}).status_code == 200
-                stub.query_points = lambda *a, **kw: SimpleNamespace(points=[])
-                assert api.post("/search", json=request).status_code == 503
-                stub.query_points = search
-                assert api.post("/search", json={**request, "dense_backend": "qdrant-exact"}).status_code == 200
-
-            selected = list(dict.fromkeys(rows.document_ids))[:80]
-            for docs in (None, selected):
-                eligible = None if docs is None else [key for key, doc in zip(rows.ids, rows.document_ids, strict=True)
-                                                       if doc in docs]
-                ref = rows.nearest(rows.vectors[:1], len(rows.ids), eligible)
-                hits = db.query(index, rows.vectors[:1], 10, docs)
-                assert_exact_hits(ref, hits, 10)
-            assert len(selected) < len(eligible) < db.SCAN_ROWS
-            hits = db.query(index, rows.vectors[:1], 10, selected, ef=db.SEARCH_EF)
-            assert len(hits) == 10
-            assert {key for key, _ in hits} == {key for key, _ in ref[:10]}
-
-            # Corruption outside the first scroll batch must disable a same-sized projection.
-            last = len(rows.ids) - 1
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "upsert", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            indexing.add_dense(base, target)
+    old = json.loads((tmp_path / ".test.pending.json").read_text())["manifest"]
+    assert service.count(db.collection(old), exact=True).count == dense.MINILM["batch_size"]
+    meta = indexing.add_dense(base, target)
+    name = db.collection(meta)
+    body = dict(bundle_alias="s", mode="dense", query="test", k=1)
+    try:
+        assert not service.collection_exists(db.collection(old))
+        assert indexing.add_dense(base, target) == meta
+        with open_index(target) as index:
+            assert db.verify(index)["indexed"] == 300
+            for docs, expected in [(None, "000"), (["q"], "001")]:
+                run = retrieval.search(index, "test", mode="dense", top_k=1, document_ids=docs)
+                assert run["results"][0]["passage_id"] == expected
+            last = len(index.dense.ids) - 1
             service.set_payload(name, payload={"passage_id": "wrong"}, points=[last], wait=True)
-            assert_disabled()
-            service.upsert(name, points=[models.PointStruct(id=last, vector=rows.vectors[0].tolist(),
+            with local_client(create_app({"s": target})) as api:
+                assert api.get("/search/catalog").json()[0]["modes"] == ["lexical"]
+                assert api.post("/search", json=body).status_code == 503
+                assert api.post("/search", json={**body, "mode": "lexical"}).status_code == 200
+            service.upsert(name, points=[models.PointStruct(id=last, vector=[0., 1.] + [0.] * 382,
                                                             payload=db.payload(index, last))], wait=True)
-            with pytest.raises(db.Unavailable, match="vector mismatch"):
+            with pytest.raises(db.Stale, match="vector mismatch"):
                 db.verify(index)
             assert index.qdrant_collection is None
-            db.build(index, rebuild=True)
+        try:
             service.update_collection(name, metadata={"bundle_id": "unrelated"})
-            with pytest.raises(ValueError, match="unrelated"):
-                db.build(index, rebuild=True)
-            assert service.count(name).count == len(rows.ids)
-            assert_disabled()
+            with pytest.raises(db.Stale, match="unrelated"):
+                db.remove_owned(meta)
+            assert service.count(name, exact=True).count == 300
+            with pytest.raises(db.Stale):
+                indexing.add_dense(base, target)
         finally:
-            if service.collection_exists(name):
-                service.delete_collection(name)
+            service.update_collection(name, metadata=db.ownership(meta))
+    finally:
+        db.remove_owned(meta)
+    assert not service.collection_exists(name)
+
+
+@live
+@pytest.mark.optional
+def test_scifact_search_and_filters():
+    require_test_qdrant()
+    bundle = Path("work/scifact-dense")
+    with open_index(bundle) as index:
+        rows = index.dense
+        report = db.verify(index)
+        assert report["indexed"] == report["points"] == len(rows.ids) > db.SCAN_ROWS
+        # Offline oracle only. This is a read-only check on the large collection.
+        matrix = np.concatenate([db.candidates(index, [
+            dict(passage_id=key, document_id=doc) for key, doc in
+            zip(rows.ids[i:i + db.BATCH], rows.document_ids[i:i + db.BATCH], strict=True)])
+            for i in range(0, len(rows.ids), db.BATCH)])
+        scores = matrix @ matrix[0]
+        selected = list(dict.fromkeys(rows.document_ids))[:80]
+        for docs in (None, selected):
+            ref = sorted(((key, float(score)) for key, doc, score in zip(rows.ids, rows.document_ids, scores, strict=True)
+                          if docs is None or doc in docs), key=lambda hit: (-hit[1], hit[0]))
+            assert_exact_hits(ref, db.query(index, matrix[:1], 10, docs), 10)
+            hits = db.query(index, matrix[:1], 10, docs, ef=db.SEARCH_EF)
+            assert len(hits) == 10
+            if docs:
+                assert len(selected) < len(ref) < db.SCAN_ROWS
+                assert {key for key, _ in hits} == {key for key, _ in ref[:10]}
+            result = retrieval.search(index, "memory loss", mode="hybrid", dense_backend="qdrant", document_ids=docs)
+            assert result["qdrant"] == {"collection": report["collection"], "exact": False, "ef": db.SEARCH_EF}
+            assert all(hit["document_id"] in (docs or rows.document_ids) for hit in result["results"])
+
+
+@pytest.mark.parametrize("port", ["", "6333", "06333", "65536"])
+def test_live_tests_reject_missing_or_production_port(monkeypatch, port):
+    monkeypatch.setenv("NOUS_QDRANT_TEST", "1")
+    monkeypatch.setenv("NOUS_QDRANT_PORT", port)
+    with pytest.raises(RuntimeError, match="dedicated test port"):
+        require_test_qdrant()
 
 
 def test_empty_filter_never_becomes_global_search():

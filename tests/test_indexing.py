@@ -17,7 +17,7 @@ def source():
 
 
 @pytest.mark.parametrize("kind", ["lexical", "dense"])
-def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, monkeypatch, kind):
+def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, monkeypatch, kind, service):
     import errno
     from pathlib import Path
 
@@ -53,7 +53,7 @@ def test_concurrent_build_preserves_winner_and_allows_retry(source, tmp_path, mo
     build(output)
 
 
-def test_dense_publication_rechecks_pdf_manifest(lexical_bundle, tmp_path, monkeypatch):
+def test_dense_publication_rechecks_pdf_manifest(lexical_bundle, tmp_path, monkeypatch, service):
     from backend import dense
     from ingestion import ingest_papers
 

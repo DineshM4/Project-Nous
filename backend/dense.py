@@ -1,8 +1,7 @@
-"""Pinned offline CPU encoders and exact cosine search."""
+"""Pinned offline CPU encoders and the SQLite passage map."""
 
 import json
-from dataclasses import dataclass
-from hashlib import sha256
+from dataclasses import dataclass, field
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Lock
@@ -128,45 +127,14 @@ def encode(texts, *, query, contract=MINILM):
             raise EncoderUnavailable(f"Check the local-model group and pinned {spec['key']} snapshot") from exc
 
 
-@dataclass(frozen=True)
+@dataclass
 class DenseRows:
-    vectors: np.ndarray
+    """Identifiers and verified point hashes only. Qdrant owns the vectors."""
     ids: tuple[str, ...]
-    positions: dict[str, int]
     document_ids: tuple[str, ...]
+    positions: dict[str, int] = field(init=False)
+    hashes: tuple[bytes, ...] | None = None
+    lock: Lock = field(default_factory=Lock)
 
-    def nearest(self, vector, limit, allowed=None):
-        check_vectors(vector, 1, self.vectors.shape[1])
-        ids, rows = self.ids, self.vectors
-        if allowed is not None:
-            ids = tuple(allowed)
-            if not ids:
-                return []
-            rows = rows[[self.positions[key] for key in ids]]
-        scores = rows @ vector[0]
-        return sorted(zip(ids, scores.tolist(), strict=True), key=lambda h: (-h[1], h[0]))[:limit]
-
-
-def alignment(ids, matrix, spec):
-    """Bind each stable passage ID to the bytes of its own vector, independently of the file hash."""
-    rows = digest([(key, sha256(row).hexdigest()) for key, row in zip(ids, matrix, strict=True)])
-    # Preserve existing v3 digests. Bind new matrices to the full encoder even when widths coincide.
-    return rows if spec == MINILM else digest([spec, rows])
-
-
-def read_matrix(path, meta):
-    info = meta["dense"]
-    spec = profile(info["encoder"])
-    if (type(info.get("truncated_documents")) is not int or info["truncated_documents"] != 0
-            or info["records_sha256"] != meta["records_sha256"] or info["row_map_sha256"] != meta["row_map_sha256"]
-            or info["chunks_sha256"] != meta["chunks_sha256"]):
-        raise ValueError("incompatible dense manifest changed or rows misaligned")
-    if checksum(path) != info["matrix_sha256"]:
-        raise ValueError("dense matrix checksum mismatch")
-    try:
-        matrix = np.load(path, allow_pickle=False)
-    except EOFError as exc:
-        raise ValueError("incomplete dense matrix") from exc
-    check_vectors(matrix, meta["passage_count"], spec["width"])
-    matrix.setflags(write=False)
-    return matrix
+    def __post_init__(self):
+        self.positions = {key: row for row, key in enumerate(self.ids)}

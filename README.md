@@ -19,6 +19,17 @@
 
 Use **Python 3.13 with SQLite FTS5, uv 0.13.10 and Node 24 with npm**. Tested on Apple silicon macOS. Run from the repository root. The first install needs network access for packages and model files unless cached. Dense search, hybrid search and MMR require Docker with Compose and the pinned Qdrant client. Plain BM25 needs neither. No research data or API key is required.
 
+If you need uv, install the pinned version in a dedicated environment. Repeat the `export` line in each new terminal where you use uv.
+
+```sh
+python3.13 -m venv "$HOME/.local/share/nous-uv"
+"$HOME/.local/share/nous-uv/bin/python" -m pip install uv==0.13.10
+export PATH="$HOME/.local/share/nous-uv/bin:$PATH"
+uv --version
+```
+
+From the repository root, install the dependencies and build the frontend.
+
 ```sh
 uv sync --locked --python 3.13.5 --group ingestion --group local-model --group qdrant
 .venv/bin/python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE smoke USING fts5(text)')"
@@ -26,7 +37,7 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 ```
 
-Download and verify the pinned MiniLM and Docling files once. To include Balanced and optional reranking, add `bge-base rerank` after `minilm` on the first line. Use the same Hugging Face cache when running the app. For a custom cache, set `HF_HUB_CACHE` before downloading and serving so Docling can find the same files.
+Download and verify the pinned MiniLM and Docling files once (about 390 MB combined, excluding packages and optional models). To include Balanced and optional reranking, add `bge-base rerank` after `minilm` on the first line. Use the same Hugging Face cache when running the app. For a custom cache, set `HF_HUB_CACHE` before downloading and serving so Docling can find the same files.
 
 ```sh
 .venv/bin/python - minilm <<'PY'
@@ -51,6 +62,8 @@ for model, revision, files in ASSETS:
     cache("docling-project/" + model, revision, files)
 PY
 ```
+
+On macOS, **start Docker Desktop** and wait for the engine to be ready before running `docker compose`. For lexical-only search, skip Docker and follow the instructions below.
 
 For a fresh setup, start [Qdrant 1.18.2](compose.yaml), build the included three-PDF example and start one local server. The service binds only to loopback and keeps its data in the Compose volume. If port 6333 is occupied, choose an unused port and a new project with its own volume, for example `export NOUS_QDRANT_PORT=16437 COMPOSE_PROJECT_NAME=nous-isolated` in every shell. Check the endpoint before writing. On subsequent starts, start the same service and repeat the export and server commands. If you have existing v3 dense indexes, follow [migration and recovery](docs/operations/migration-and-recovery.md) before starting the new app.
 

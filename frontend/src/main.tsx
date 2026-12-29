@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { SearchLab } from './SearchLab'
+import { SearchLab } from './search/SearchLab'
 import { Library } from './Library'
-import type { Run } from './searchApi'
+import type { Run } from './api/search'
 import { Icon } from './Icon'
 import './style.css'
 

@@ -1,19 +1,44 @@
-textbooks/
-parsed/
-chroma_db/
+# Local credentials and development environments
 .env
+.env.*
+!.env.example
 node_modules/
 __pycache__/
 *.pyc
 .pytest_cache/
-raw/
-/.venv/
-/venv/
-/work/
+.ruff_cache/
+.mypy_cache/
+/.venv
+/venv
 .DS_Store
+.Rhistory
 
-# Keep local plans, engineering notes and interview material private.
-*.[mM][dD]
-!/README.md
+# Local data, SQLite sidecars and downloaded runs (32-character request IDs)
+raw/
+/work/
+/exports/
+nous-????????????????????????????????.json
+*.db
+*.sqlite
+*.sqlite3
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+
+# Frontend build and test output
 /frontend/dist/
 /frontend/test-results/
+/frontend/playwright-report/
+
+# Legacy local data from the original ingestion and Chroma workflows.
+textbooks/
+parsed/
+chroma_db/
+
+# Keep personal notes, including docs/development/challenges.md, private.
+*.[mM][dD]
+!/README.md
+!/CONTRIBUTING.md
+!/SECURITY.md
+!/docs/development/guide.md
+!/docs/operations/*.md

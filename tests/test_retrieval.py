@@ -282,7 +282,7 @@ def test_api_shares_verification_and_rejects_stale_snapshot(vector_index, monkey
 def test_encoder_failure_keeps_lexical_available_and_logs_only_request_metadata(vector_index, monkeypatch, caplog):
     import logging
     from tests.synthetic import local_client
-    from backend import dense, search
+    from backend import dense
 
     _, output, _ = vector_index
 
@@ -290,7 +290,7 @@ def test_encoder_failure_keeps_lexical_available_and_logs_only_request_metadata(
         raise dense.EncoderUnavailable("private model path")
 
     monkeypatch.setattr(dense, "encode", fail)
-    caplog.set_level(logging.INFO, logger=search.__name__)
+    caplog.set_level(logging.INFO, logger="backend.search")
     with local_client(create_app({"vector": output})) as client:
         body = {"query": "pebble private question", "bundle_alias": "vector"}
         error = client.post("/search", json={**body, "mode": "hybrid"})

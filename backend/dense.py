@@ -54,7 +54,7 @@ def profile(contract):
     return expected
 
 
-def snapshot(contract=MINILM):
+def snapshot(contract):
     return checked_snapshot(profile(contract))
 
 
@@ -69,7 +69,7 @@ def checked_snapshot(spec):
     return directory
 
 
-def available(contract=MINILM):
+def available(contract):
     try:
         return find_spec("sentence_transformers") is not None and snapshot(contract).is_dir()
     except (ImportError, OSError, ValueError):
@@ -97,14 +97,14 @@ def _load(encoder):
     return _loaded[1]
 
 
-def check_vectors(values, count, width=MINILM["width"]):
+def check_vectors(values, count, width):
     if not isinstance(values, np.ndarray) or values.shape != (count, width) or values.dtype != np.float32:
         raise ValueError("incompatible vector shape or dtype")
     if not np.isfinite(values).all() or not np.allclose(np.linalg.norm(values, axis=1), 1, atol=1e-5, rtol=0):
         raise ValueError("expected finite unit vectors")
 
 
-def encode(texts, *, query, contract=MINILM):
+def encode(texts, *, query, contract):
     spec = profile(contract)
     if not texts or any(not t.strip() for t in texts):
         raise ValueError("empty encoder input")

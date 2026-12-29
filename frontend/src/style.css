@@ -70,7 +70,7 @@ form.search::before, .collections::after {
   content: ""; display: block; background: center / contain no-repeat; image-rendering: pixelated; pointer-events: none;
 }
 form.search::before { position: absolute; }
-.explore form::before { background-image: url('./sleep.png?no-inline'); width: 98px; height: 106px; right: 22px; top: -74px; }
+.explore form::before { background-image: url('./assets/sleep.png?no-inline'); width: 98px; height: 106px; right: 22px; top: -74px; }
 .query input { min-width: 0; flex: 1; font-size: 1.17rem; height: 44px; padding: 0; background: none; border: 0; }
 .query input:not(:focus) { text-overflow: ellipsis; }
 .query input::placeholder { color: var(--muted); }
@@ -118,7 +118,7 @@ small { display: block; margin-block: 5px; }
 summary { width: fit-content; padding-block: 8px; }
 
 .lab form.search { margin-top: 20px; }
-.lab form.search::before { background-image: url('./inspect.png?no-inline'); width: 140px; height: 70px; top: -59px; right: -2px; }
+.lab form.search::before { background-image: url('./assets/inspect.png?no-inline'); width: 140px; height: 70px; top: -59px; right: -2px; }
 .lab .query { padding: 11px 18px 11px 26px; gap: 1.15em; border-radius: 14px; border-color: #cbb4e6; }
 .query .run-search { min-height: 44px; font-weight: 500; }
 .lab .filters { position: relative; margin: 26px 9rem 0 0; font-size: 1.04rem; }
@@ -172,7 +172,7 @@ progress::-moz-progress-bar { background: var(--fill, var(--accent)); border-rad
 .shelf .run-search, .shelf .outline { font-weight: 500; font-size: 1.06rem; gap: .6em; }
 .library { display: grid; grid-template-columns: 29.3% minmax(0, 1fr); gap: 3.3%; margin-top: 47px; }
 .collections { display: flex; flex-direction: column; min-height: 33.9rem; padding-right: 10.4%; border-right: 1px solid var(--line); }
-.collections::after { background-image: url('./read.png?no-inline'); width: 144px; height: 82px; margin: auto 0 20px auto; }
+.collections::after { background-image: url('./assets/read.png?no-inline'); width: 144px; height: 82px; margin: auto 0 20px auto; }
 .collections .results-title { margin-bottom: 24px; }
 .collections h2 { font-size: 1.55rem; font-weight: 600; }
 .collections .results-title button, .more { min-width: 50px; min-height: 50px; display: grid; place-items: center; }

@@ -1,4 +1,4 @@
-"""Rank passages for the Lab, CLI and benchmarks. HTTP routes live in backend.search."""
+"""Rank passages for the Lab, CLI and benchmarks. HTTP routes live in backend.api.search."""
 
 import json
 import sqlite3

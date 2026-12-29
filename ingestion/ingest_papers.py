@@ -26,6 +26,12 @@ if TYPE_CHECKING:
 
 FIXTURE = "nous-fixture"
 PAPERS = "nous-approved-papers"
+# The demo and the test suite share the same pinned documents and public URLs.
+DEMO_ROOT = "tests/fixtures"
+_MANIFEST_PATHS = {
+    FIXTURE: f"{DEMO_ROOT}/search/manifest.json",
+    PAPERS: "corpus/manifest.json",
+}
 MAX_PDF_BYTES = 32 * 1024 * 1024
 SOCKET_TIMEOUT_SECONDS = 10
 DOWNLOAD_TIMEOUT_SECONDS = 60
@@ -43,8 +49,7 @@ class RejectRedirects(HTTPRedirectHandler):
 
 def pdf_manifest(dataset: str) -> CorpusManifest:
     """Only the two curated manifests may supply PDF records."""
-    paths = {FIXTURE: "tests/fixtures/search/manifest.json", PAPERS: "corpus/manifest.json"}
-    manifest = CorpusManifest.model_validate_json((ROOT / paths[dataset]).read_bytes())
+    manifest = CorpusManifest.model_validate_json((ROOT / _MANIFEST_PATHS[dataset]).read_bytes())
     if dataset == FIXTURE:
         if manifest.kind != "fixture":
             raise ValueError("expected a synthetic fixture manifest")
@@ -248,13 +253,12 @@ def _check_pdf(path: Path) -> tuple[int, str | None]:
     raise AcquisitionError("unsupported PDF without extractable text (OCR disabled)")
 
 
-def import_pdf(library: Library, key: str, name: str, stream: BinaryIO, *,
-               media_type: str = "application/pdf", length: int | None = None):
+def import_pdf(library: Library, key: str, name: str, stream: BinaryIO):
     """A display name never becomes a filesystem path."""
     if (not name.strip() or len(name) > 255 or not name.isprintable() or name in (".", "..")
             or any(char in name for char in "/\\:")):
         raise AcquisitionError("invalid PDF display name")
-    return _receive(library, key, name, iter(lambda: stream.read(65536), b""), media_type, length)
+    return _receive(library, key, name, iter(lambda: stream.read(65536), b""), "application/pdf", None)
 
 
 def _receive(library, key, reference, chunks, media_type, length, resolved_url=None, identifier=None):

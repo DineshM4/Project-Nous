@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from tests.synthetic import local_client
 
-from backend import context, dense, evidence, indexing, retrieval, snapshot, token_windows
+from backend import context, evidence, indexing, retrieval, snapshot, token_windows
 from backend.app import create_app
 from ingestion.contracts import digest
 
@@ -86,12 +86,14 @@ def test_anchor_first_parent_fallback_and_rollback(make_pool, toy_counter):
 
 
 @pytest.mark.parametrize("barrier", [dict(sections=["a", "b"]), dict(ordinals=[0, 2]), dict(pages=[1, 2])])
-def test_never_join_or_expand_across_barriers(make_pool, toy_counter, barrier):
+@pytest.mark.parametrize("expansion", ["neighbors", "parent"])
+def test_never_join_or_expand_across_barriers(make_pool, toy_counter, barrier, expansion):
     sources, hits = make_pool(["first", "last"], **barrier)
-    packed = context.pack_ranked(sources, hits, 1024, "parent")
+    packed = context.pack_ranked(sources, hits, 1024, expansion)
     assert [e.text for e in packed.evidence] == ["first", "last"]
     for step in packed.decisions:
-        assert [a.reason for a in step.attempts[1:]] == ["missing_parent", "missing_neighbor", "missing_neighbor"]
+        expected = ["missing_parent"] if expansion == "parent" else []
+        assert [a.reason for a in step.attempts[1:]] == expected + ["missing_neighbor", "missing_neighbor"]
 
 
 def test_skip_oversized_exact_cap_and_duplicate_sources(make_pool, toy_counter):
@@ -180,6 +182,16 @@ def test_neighbors_do_not_recurse_or_reach_beyond_document_edges(make_pool, toy_
         item, = result.evidence
         assert item.text == expected and item.match_ids == [str(i)]
         assert all(span.element_id != digest(i) for span in item.context_only)
+
+
+def test_neighbor_lookup_stays_in_the_anchor_document(lexical_bundle):
+    with indexing.open_index(lexical_bundle) as index:
+        anchors = index.db.execute("SELECT passage_id, document_id FROM chunks WHERE ordinal=0").fetchall()
+        assert len(anchors) > 1
+        for key, doc in anchors:
+            sources = evidence.Sources(index, [key], "neighbors")
+            assert key in sources.children
+            assert {sources.document(c.spans) for c in sources.children.values()} == {doc}
 
 
 def test_native_blocks_are_isolated_and_lexical_only_disables_mmr(lexical_bundle, toy_counter):

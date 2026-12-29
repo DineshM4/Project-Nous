@@ -1,0 +1,206 @@
+import { useEffect, useState, type FormEvent, type RefObject } from 'react'
+import type { Bundle, Run } from '../api/search'
+import { vectorMessages } from '../api/shared'
+import { datasetNames } from '../collectionNames'
+import { Icon } from '../Icon'
+import { engines, modeNames, type Engine } from './labels'
+
+const examples: Record<string, string[]> = {
+  'nous-fixture': ['training inference plain text passages', 'Which method retrieves evidence before generation?', 'inference time'],
+  'nous-approved-papers': ['Why does RETRO precompute its nearest neighbors?', 'When should a model retrieve more evidence?', 'Adaptive retrieval for complex questions'],
+  'beir-scifact': ['How does sleep affect memory?', 'Physical activity and cardiovascular health', 'What factors influence cell growth?'],
+}
+
+function coverage(b: Bundle) {
+  const n = b.passage_count.toLocaleString('en-US')
+  if (b.dataset_id === 'beir-scifact') return b.document_count.toLocaleString('en-US') + ' titles and abstracts only'
+  if (b.dataset_id === 'nous-approved-papers') {
+    const excerpts = b.approved_count ?? b.passage_count
+    return excerpts + ' approved excerpts from ' + b.document_count + ' papers' +
+      (excerpts === b.passage_count ? '' : ' · ' + n + ' passages')
+  }
+  if (b.bundle_alias.startsWith('u_')) return n + ' private passages · ' + (b.encoder ?? 'Lexical')
+  return n + ' passages from ' + b.document_count + ' synthetic PDFs'
+}
+
+export function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) => void }) {
+  if (corpus.bundle_alias.startsWith('u_')) return <p>Enter a query to search {corpus.name}.</p>
+  return <section className="examples" aria-labelledby="examples">
+    <h2 id="examples">Examples</h2>
+    {(examples[corpus.dataset_id] ?? []).map((q, i) =>
+      <button className="example" key={q} onClick={() => choose(q)}>
+        <Icon name={(['book', 'layers', 'nodes'] as const)[i]} />{q}<Icon name="open" />
+      </button>)}
+  </section>
+}
+
+type FormProps = {
+  catalog: Bundle[]
+  corpus: Bundle
+  select: (alias: string) => void
+  explore: boolean
+  initial?: Run
+  onRewrite: (enabled: boolean) => void
+  input: RefObject<HTMLInputElement | null>
+  hasRun: boolean
+  pending: boolean
+  onEdit: () => void
+  resetRequest: () => void
+  setError: (message: string) => void
+  execute: (config: Run['config']) => Promise<void>
+}
+
+export function SearchForm({ catalog, corpus, select, explore, initial, onRewrite, input, hasRun,
+  pending, onEdit, resetRequest, setError, execute }: FormProps) {
+  const hybrid = explore && corpus.modes.includes('hybrid') && corpus.dense_backends.includes('qdrant-exact')
+  // A transferred run describes past consent. New searches start local in each view and collection.
+  const [consent, setConsent] = useState(false)
+  const rewrite = !!corpus.rewrite_available && consent
+  useEffect(() => {
+    onRewrite(rewrite)
+    return () => onRewrite(false)
+  }, [rewrite, onRewrite])
+  const initialMode = initial?.config.mode
+  const [selected, setMode] = useState<Run['config']['mode']>(
+    initialMode && corpus.modes.includes(initialMode) && (!initial?.config.dense_backend ||
+      corpus.dense_backends.includes(initial.config.dense_backend)) ? initialMode : 'lexical')
+  const mode = explore ? (hybrid ? 'hybrid' : 'lexical') : selected
+  const unavailable = !corpus.modes.includes(mode)
+  const [engine, setEngine] = useState<Engine>(initial?.config.dense_backend ?? 'qdrant-exact')
+  const [mmr, setMmr] = useState('')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    resetRequest()
+    const form = new FormData(event.currentTarget)
+    const query = String(form.get('query')).trim()
+    const paper = form.get('paper')
+    if (!query || Array.from(query).length > 1024) {
+      setError('Enter a query of 1 to 1,024 characters.')
+      input.current?.focus()
+      return
+    }
+    if (unavailable || (mmr && !corpus.modes.includes('dense'))) {
+      setError('Vector search is unavailable. Choose lexical mode and clear MMR, or retry when Qdrant recovers.')
+      return
+    }
+    const rerank = form.get('rerank') === 'on'
+    const k = explore ? 5 : Number(form.get('k'))
+    const depth = explore ? 20 : Number(form.get('depth'))
+    if (mode === 'hybrid' && depth < (rerank ? Math.max(k, 20) : k)) {
+      setError(rerank ? 'Reranking requires depth of at least ' + Math.max(k, 20) + '.' :
+        'Depth must be at least Top k. Increase depth or reduce Top k.')
+      const field = event.currentTarget.querySelector<HTMLInputElement>('[name=depth]')!
+      field.closest('details')!.open = true
+      field.focus()
+      return
+    }
+    await execute({
+      bundle_alias: corpus.bundle_alias, query, mode,
+      dense_backend: mode === 'lexical' ? null : explore ? 'qdrant-exact' : engine,
+      component_depth: mode === 'hybrid' ? depth : null,
+      rrf_constant: mode === 'hybrid' ? (explore ? 60 : Number(form.get('constant'))) : null,
+      document_ids: paper ? [String(paper)] : null,
+      expansion: explore ? 'parent' : form.get('expansion') as Run['config']['expansion'],
+      mmr_lambda: mmr ? Number(mmr) : null,
+      k, rerank, context_tokens: explore ? 1024 : Number(form.get('budget')),
+      generate: false, rewrite,
+    })
+  }
+
+  const toggle = <div className="rewrite">
+    <label><input type="checkbox" checked={rewrite} disabled={!corpus.rewrite_available}
+      aria-describedby="rewrite-info" onChange={e => {
+        onEdit()
+        setConsent(e.target.checked)
+      }} />Query rewriting</label>
+    <p className="hint" id="rewrite-info">{corpus.rewrite_available
+      ? 'Rewriting sends only your question to Gemini for searches in this view and collection. Keep sensitive information off the free tier.'
+      : 'Gemini is unavailable. Searches stay local.'}</p>
+  </div>
+  const action = <button className="run-search" type="submit">
+    {pending ? 'Searching…' : explore ? 'Search' : hasRun ? 'Run again' : 'Run search'}<Icon name="arrow" />
+  </button>
+  return <>
+    <form className="search" onSubmit={submit} onChange={onEdit}>
+      <div className="query">
+        {!explore && <Icon name="search" />}
+        <input type="search" name="query" defaultValue={initial?.config.query} ref={input} required
+          aria-label="Query" placeholder="Search for a term or ask a question…" />
+        {!explore && action}
+      </div>
+      <div className="filters">
+        <label className="filter" title={coverage(corpus)}>
+          <Icon name="folder" />
+          <select aria-label="Collection" aria-describedby="coverage" value={corpus.bundle_alias} onChange={e => select(e.target.value)}>
+            {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{b.name ?? datasetNames.get(b.dataset_id) ?? b.bundle_alias}</option>)}
+          </select><Icon name="down" />
+        </label>
+        {corpus.papers.length > 0 && <label className="filter">
+          <Icon name="file" />
+          <select aria-label="Paper" name="paper" defaultValue={initial?.config.document_ids?.[0]}>
+            <option value="">All papers</option>
+            {corpus.papers.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+          </select><Icon name="down" />
+        </label>}
+        {explore ? <>
+          <span className="mode">{hybrid ? 'Hybrid' : 'Lexical · BM25'}
+            {hybrid && <span className={corpus.bundle_alias.startsWith('u_') ? '' : 'sr-only'}> · Qdrant exact</span>}
+          </span>
+          {action}
+        </> : <label className="filter">
+          <Icon name="layers" />
+          <select aria-label="Retrieval mode" disabled={corpus.modes.length === 1 && !unavailable} value={mode}
+            onChange={e => setMode(e.target.value as Run['config']['mode'])}>
+            {unavailable && <option disabled value={mode}>{modeNames[mode]} · unavailable</option>}
+            {corpus.modes.map(m => <option key={m} value={m}>{modeNames[m]}</option>)}
+          </select>
+          {corpus.modes.length > 1 && <Icon name="down" />}
+        </label>}
+      </div>
+      {!explore && <details className="advanced" onInvalidCapture={e => { e.currentTarget.open = true }}>
+        <summary><Icon name="settings" />Settings</summary>
+        <div className="method">
+          {hasRun && <p className="hint" id="coverage">{coverage(corpus)}</p>}
+          <p className="hint">{corpus.modes.length === 1 ? 'Dense and hybrid search require a verified Qdrant build.' :
+            { lexical: 'BM25 ranks matches to your search terms.', dense: 'The selected encoder ranks passages by cosine similarity.',
+              hybrid: 'Combine lexical and dense ranks. Depth must be at least Top k.' }[mode]}</p>
+          {mode !== 'lexical' && !unavailable && <label>Dense backend<select name="engine" value={engine}
+            onChange={e => setEngine(e.target.value as Engine)}>
+            {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
+          </select></label>}
+          {mode === 'hybrid' && <div className="limits">
+            <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
+            <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
+          </div>}
+          <label>Evidence expansion<select name="expansion" defaultValue={initial?.config.expansion ?? 'flat'}>
+            <option value="flat">Matches only</option>
+            <option value="neighbors">Adjacent passages</option>
+            <option value="parent">Parent with fallback</option>
+          </select></label>
+          {(corpus.modes.includes('dense') || mmr) && <label>MMR weight (optional)
+            <input name="mmr" type="number" value={mmr} onChange={e => setMmr(e.target.value)} min="0" max="1" step="any" placeholder="Off · 0 to 1" />
+          </label>}
+          <label>Reranking<select name="rerank" defaultValue="off">
+            <option value="off">Off</option>
+            <option value="on">MiniLM cross-encoder</option>
+          </select></label>
+          <div>
+            <div className="limits">
+              <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
+              <label>Token budget<input name="budget" type="number" min="10" max="32768" required defaultValue="1024" /></label>
+            </div>
+            <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
+          </div>
+          {toggle}
+        </div>
+      </details>}
+    </form>
+    {corpus.vector_error && <p className="hint">Lexical search only. {vectorMessages[corpus.vector_error]}</p>}
+    {explore ? <details className="preset">
+      <summary title="Collection coverage and query rewriting">Top 5 · 1,024 tokens · Parent expansion</summary>
+      <p id="coverage">{coverage(corpus)}{hybrid && ' · Qdrant exact'}</p>
+      {toggle}
+    </details> : !hasRun && <p className="hint" id="coverage">{coverage(corpus)}</p>}
+  </>
+}

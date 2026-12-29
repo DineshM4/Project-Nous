@@ -1,15 +1,19 @@
-"""Shared loopback client and vector checks for synthetic tests."""
+"""Shared client, legacy index fixtures and vector checks for synthetic tests."""
 
+import json
 import os
+import shutil
 from functools import partial
+from hashlib import sha256
 from math import isclose
 from types import SimpleNamespace as Object
 
 import numpy as np
 from fastapi.testclient import TestClient
 
-from backend import dense
+from backend import dense, indexing
 from backend.qdrant_index import TOL
+from ingestion.contracts import checksum, digest
 
 
 local_client = partial(TestClient, base_url="http://127.0.0.1")
@@ -21,6 +25,30 @@ def require_test_qdrant():
     if (os.getenv("NOUS_QDRANT_TEST") != "1" or not port.isdecimal()
             or not 0 < int(port) < 65536 or int(port) == 6333):
         raise RuntimeError("Set NOUS_QDRANT_TEST=1 and NOUS_QDRANT_PORT to a dedicated test port other than 6333.")
+
+
+def legacy_files(lexical, directory, spec=dense.MINILM, *, source=None):
+    """Produce the old format independently of the importer."""
+    with indexing.open_index(lexical) as index:
+        meta = dict(index.manifest)
+        if source is not None:
+            meta["source"] = source
+        ids = [row[0] for row in index.db.execute("SELECT passage_id FROM chunks ORDER BY rowid")]
+    base = meta.pop("bundle_id")
+    if source is not None:
+        base = digest(meta)
+    directory.mkdir()
+    shutil.copyfile(lexical / "index.sqlite", directory / "index.sqlite")
+    matrix = np.eye(len(ids), spec["width"], dtype=np.float32)
+    path = directory / "documents.npy"
+    np.save(path, matrix, allow_pickle=False)
+    aligned = digest([(pid, sha256(row).hexdigest()) for pid, row in zip(ids, matrix, strict=True)])
+    meta["dense"] = dict(encoder=spec, base=base, matrix_sha256=checksum(path), truncated_documents=0,
+                         alignment_sha256=aligned if spec == dense.MINILM else digest([spec, aligned]),
+                         **{k: meta[k] for k in ("records_sha256", "row_map_sha256", "chunks_sha256")})
+    meta["bundle_id"] = digest(meta)
+    (directory / "bundle.json").write_text(json.dumps(meta))
+    return meta
 
 
 def unit_vectors(texts, *, query, contract):

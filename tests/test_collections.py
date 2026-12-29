@@ -8,10 +8,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from tests.synthetic import local_client
+from tests.synthetic import legacy_files, local_client
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from backend import cli, collections, dense, indexing, qdrant_index, search, token_windows
+from backend import (answers, cli, collections, dense, indexing, qdrant_index, registry,
+                     rewriting, search_service, token_windows)
+from backend.api.schemas import CreateRequest
 from backend.app import create_app
 from ingestion import docling_parser
 from ingestion.contracts import Element, ElementLocation, Inspection, Section, checksum, digest
@@ -159,14 +161,14 @@ def test_failed_interrupted_and_corrupt_build_retry(private, monkeypatch):
 def test_cannot_retire_in_use_snapshot(private, monkeypatch):
     root, key, _ = private
     reading, finish = Event(), Event()
-    real_search = search.search_with_context
+    real_search = search_service.search_with_context
 
     def hold(*args, **kwargs):
         reading.set()
         assert finish.wait(10)
         return real_search(*args, **kwargs)
 
-    monkeypatch.setattr(search, "search_with_context", hold)
+    monkeypatch.setattr(search_service, "search_with_context", hold)
     with local_client(create_app({}, library_root=root)) as api, ThreadPoolExecutor(1) as pool:
         path = "/collections/" + key
         assert api.post(path + "/build", json={}).status_code == 200
@@ -348,10 +350,10 @@ def test_identical_rebuild_verifies_and_reuses_owned_files(private, monkeypatch)
     with catalog(root) as lib:
         first = collections.build(lib, key)
         path = collections.active_path(lib, key)
-        stamps = search.fingerprint(path)
+        stamps = registry.fingerprint(path)
         monkeypatch.setattr(docling_parser, "inspect_document", lambda *a: pytest.fail("unnecessary reparse"))
         assert collections.build(lib, key) == first
-        assert search.fingerprint(path) == stamps
+        assert registry.fingerprint(path) == stamps
         assert not lib.retired()
 
 
@@ -526,7 +528,7 @@ def test_shared_passages_preserve_ids_across_encoders(private, tmp_path):
 def test_active_encoder_choices_and_default(tmp_path):
     assert dense.PROFILES.keys() == token_windows.CHUNK_PROFILES.keys() == {"minilm", "bge-base"}
     assert cli.parse_args(["library", "create", "New"]).model == "minilm"
-    assert search.CreateRequest(name="New").model == "minilm"
+    assert CreateRequest(name="New").model == "minilm"
     with catalog(tmp_path / "library") as lib:
         original = lib.create("Balanced", model="bge-base")
         assert lib.create("New")["model"] == "minilm"
@@ -561,7 +563,7 @@ def test_encoder_inputs(monkeypatch, key, width, limit, pooling, prompt):
     spec = dense.PROFILES[key]
     assert (spec["width"], spec["max_wordpieces"], spec["pooling"]) == (width, limit, pooling)
     assert cli.parse_args(["library", "build", "id", "--model", key]).model == key
-    assert search.CreateRequest(name="test", model=key).model == key
+    assert CreateRequest(name="test", model=key).model == key
     calls = []
 
     def tokenize(texts, **options):
@@ -771,7 +773,7 @@ def test_search_rechecks_snapshot_before_and_after_generation(private, monkeypat
     with catalog(root) as lib:
         collections.build(lib, key)
         marker = collections.active_path(lib, key) / "changed"
-    original = search.search_with_context
+    original = search_service.search_with_context
 
     def change(*args, **kwargs):
         result = original(*args, **kwargs)
@@ -780,16 +782,16 @@ def test_search_rechecks_snapshot_before_and_after_generation(private, monkeypat
 
     def generate(*args):
         marker.touch()
-        return search.answers.Answer(status="missing_key")
+        return answers.Answer(status="missing_key")
 
     body = query(key, generate=True)
     with local_client(create_app({}, library_root=root)) as api:
         with monkeypatch.context() as patch:
-            patch.setattr(search, "search_with_context", change)
-            patch.setattr(search.answers, "generate", lambda *a: pytest.fail("stale evidence sent"))
+            patch.setattr(search_service, "search_with_context", change)
+            patch.setattr(answers, "generate", lambda *a: pytest.fail("stale evidence sent"))
             assert api.post("/search", json=body).status_code == 409
         marker.unlink()
-        monkeypatch.setattr(search.answers, "generate", generate)
+        monkeypatch.setattr(answers, "generate", generate)
         response = api.post("/search", json=body)
         assert response.status_code == 409 and response.json()["error"]["code"] == "stale_bundle"
 
@@ -802,7 +804,7 @@ def test_evidence_failure_is_not_an_invalid_query(private, monkeypatch):
 
     with local_client(create_app({}, library_root=root)) as api:
         api.post("/collections/" + key + "/build", json={}).raise_for_status()
-        monkeypatch.setattr(search, "search_with_context", damaged)
+        monkeypatch.setattr(search_service, "search_with_context", damaged)
         response = api.post("/search", json=query(key))
         assert response.status_code == 503 and response.json()["error"]["code"] == "evidence_unavailable"
 
@@ -815,7 +817,7 @@ def test_qdrant_outage_retry_and_restart(private, service, monkeypatch):
         first = api.post(path + "/build", json={"model": "minilm"}).json()["active_digest"]
     with monkeypatch.context() as patch, local_client(create_app({}, library_root=root)) as api:
         patch.setattr(qdrant_index, "client", lambda: None)
-        patch.setattr(search.rewriting, "rewrite", lambda *_: pytest.fail("unexpected provider"))
+        patch.setattr(rewriting, "rewrite", lambda *_: pytest.fail("unexpected provider"))
         for args in (dict(mode="dense"), dict(mode="hybrid", rewrite=True), dict(mmr_lambda=.5)):
             result = api.post("/search", json=query(key, **args))
             assert result.status_code == 503 and result.json()["error"]["code"] == "qdrant_unavailable"
@@ -992,8 +994,6 @@ def test_interrupted_membership_change_cannot_restore_an_old_digest(private):
 
 @pytest.mark.parametrize("profile", ["missing", "null", "minilm"])
 def test_private_legacy_import_rollback_and_resume(private, service, monkeypatch, profile):
-    from tests.test_migration import legacy_files
-
     root, key, doc = private
     setting = "minilm" if profile == "minilm" else None
     with catalog(root) as lib:

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, type Page } from '@playwright/test'
-import type { Run } from '../src/searchApi'
+import type { Run } from '../src/api/search'
 
 export async function verifyExport(page: Page, run: Run) {
   const details = page.locator('.results > details.run-details')

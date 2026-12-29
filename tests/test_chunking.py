@@ -1,4 +1,5 @@
 from hashlib import sha256
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -133,14 +134,14 @@ def test_coverage_repeatability_gaps_and_seams(preset, tokenizer, monkeypatch):
     verify(doc, result, tokenizer, 6)
     assert result == build(doc, config, tokenizer=tokenizer)
     assert all("omitted" not in c.text for c in result.children)
-    assert result.children[-1].text == "n" and result.neighbors(len(result.children)-1) == (None, None)
+    assert result.children[-1].text == "n" and result.children[-1].run_start == 6
     for child in result.children:
         if "k" in child.text:
-            assert result.neighbors(child.ordinal)[0] is None
+            assert child.run_start == 3
             if preset in ("structure", "semantic"):
                 assert child.text == "k"
             else:
-                assert child.section_id is None and result.neighbors(child.ordinal) == (None, None)
+                assert child.section_id is None
 
 
 def test_captions_tables_and_forced_splits(tokenizer):
@@ -184,19 +185,13 @@ def test_semantic_hard_cap_and_failure(tokenizer, monkeypatch):
         build(doc, config, tokenizer=tokenizer)
 
 
-def test_overlap_parent_and_neighbor_permissions(tokenizer):
+def test_sliding_overlap_and_parent_extent(tokenizer):
     doc = document(" ".join(str(n) for n in range(20)))
     result = build(doc, ChunkConfig(preset="sliding", overlap=1, limit=6), tokenizer=tokenizer)
     verify(doc, result, tokenizer, 6)
     assert result.parents[0].token_count == 13 and result.parents[0].kind == "group"
-    children = result.children
-    assert result.neighbors(0) == (None, children[1])
-    assert result.neighbors(1) == (children[0], children[2])
-    assert result.neighbors(1, allowed={c.passage_id for c in children[1:]}) == (None, children[2])
-    children[2].document_id = digest("another")
-    assert result.neighbors(1) == (children[0], None)
-    with pytest.raises(ValueError):
-        result.neighbors(-1)
+    for left, right in pairwise(result.children):
+        assert left.text.split()[-1] == right.text.split()[0]
 
 
 def test_parent_token_bound_and_ids(tokenizer):
@@ -238,7 +233,7 @@ def test_oversized_prose_prefers_sentences_and_respects_sections(tokenizer):
     doc = document("First sentence. Second longer sentence.", "One.", breaks=(1,))
     result = build(doc, ChunkConfig(limit=6), tokenizer=tokenizer)
     assert [c.text for c in result.children] == ["First sentence. ", "Second longer sentence.", "One."]
-    assert result.neighbors(1)[1] is None
+    assert result.children[1].section_id != result.children[2].section_id
     assert not result.forced_splits
 
 

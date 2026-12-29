@@ -268,8 +268,10 @@ def build(library, key, *, preset=None, model=None, chunk_profile=None):
             metadata = dict(title=inspection.title or member["reference"], attribution=member["reference"],
                             license="Unknown", reuse="Private collection")
             records.append((inspection, result, metadata))
+        # Every member uses the same validated chunk configuration.
+        _, first_chunks, _ = records[0]
         source = dict(dataset_id="u_" + key, name=state["name"], transform="private-pdf-v1", members=members,
-                      fingerprint=fingerprint, parser=parser, boundaries=config.boundaries(budget))
+                      fingerprint=fingerprint, parser=parser, boundaries=first_chunks.boundaries)
         if cached is None or previous["status"] == "failed" and previous["last_error"] == VERIFICATION_FAILED:
             # Preserve an unreadable owned path for inspection instead of replacing it in place.
             source["recovery"] = uuid4().hex

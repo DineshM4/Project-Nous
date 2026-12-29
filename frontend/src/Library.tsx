@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { vectorMessages, change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './searchApi'
+import { vectorMessages } from './api/shared'
+import { change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './api/library'
 import { Icon } from './Icon'
+import { collectionNames } from './collectionNames'
 
-const benchmarks: Record<string, string> = { fixture: 'Synthetic papers', papers: 'Approved papers', scifact: 'BEIR SciFact' }
 const isPrivate = (c: Collection) => c.bundle_alias === 'u_' + c.id
 
 function selection(items: Collection[], alias: string) {
   return items.find(item => item.bundle_alias === alias) ?? items.find(item => isPrivate(item) || item.status === 'ready')
 }
 
-const title = (c: Collection) => isPrivate(c) ? c.name : benchmarks[c.id] ?? c.name
+const title = (c: Collection) => isPrivate(c) ? c.name : collectionNames.get(c.id) ?? c.name
 const failure = (e: unknown) => e instanceof Error && e.name === 'Error' ? e.message : 'Could not read the library. Check the local service.'
 
 function Settings({ collection }: { collection?: Collection }) {

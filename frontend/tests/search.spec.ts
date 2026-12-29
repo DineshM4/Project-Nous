@@ -1,6 +1,6 @@
 import { verifyExport } from './export'
 import { expect, test, type Page } from '@playwright/test'
-import type { Run } from '../src/searchApi'
+import type { Run } from '../src/api/search'
 import walkthrough from '../../tests/fixtures/search/walkthrough.json' with { type: 'json' }
 
 const settings = (page: Page) => page.getByText('Settings', { exact: true })

@@ -4,7 +4,7 @@ from hashlib import sha256
 import pytest
 from tests.synthetic import local_client, unit_vectors
 
-from backend import search
+from backend import registry
 from backend.app import create_app
 from ingestion import ingest_papers
 
@@ -35,7 +35,7 @@ def test_search_same_ranking_two_budgets(toy_counter, lexical_bundle, monkeypatc
     with open_index(lexical_bundle) as index:
         expected = rank(index, body["query"], top_k=5)
     with local_client(create_app({"demo": lexical_bundle})) as client:
-        monkeypatch.setattr(search, "open_index", lambda *_: pytest.fail("reverified on request"))
+        monkeypatch.setattr(registry, "open_index", lambda *_: pytest.fail("reverified on request"))
         health = client.get("/search/healthz?bundle_alias=demo")
         assert health.json()["bundles"] == {"demo": expected["bundle_id"]}
         wide = client.post("/search", json={**body, "context_tokens": 32768})
@@ -134,7 +134,7 @@ def test_lab_uses_verified_bundles_only(lexical_bundle, tmp_path):
 
 def test_default_alias_rejects_a_valid_bundle_with_wrong_corpus_or_mode(lexical_bundle, monkeypatch, tmp_path):
 
-    monkeypatch.setattr(search, "DEFAULT_BUNDLES", {
+    monkeypatch.setattr(registry, "DEFAULT_BUNDLES", {
         "fixture": ("nous-fixture", tmp_path / "missing", lexical_bundle),
         "scifact": ("beir-scifact", tmp_path / "missing", lexical_bundle),
         "wrong": ("nous-fixture", lexical_bundle, None),
@@ -153,7 +153,7 @@ def test_default_fixture_rejects_changed_attribution(lexical_bundle, tmp_path, m
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps(data))
     monkeypatch.setattr(ingest_papers, "ROOT", tmp_path)
-    monkeypatch.setattr(search, "DEFAULT_BUNDLES", {"fixture": ("nous-fixture", tmp_path / "missing", lexical_bundle)})
+    monkeypatch.setattr(registry, "DEFAULT_BUNDLES", {"fixture": ("nous-fixture", tmp_path / "missing", lexical_bundle)})
     with local_client(create_app()) as client:
         assert client.get("/search/healthz").status_code == 503
         assert client.get("/search/catalog").json() == []
@@ -166,7 +166,7 @@ def test_collection_uses_one_verified_snapshot_per_startup(lexical_bundle, tmp_p
     monkeypatch.setattr(dense, "available", lambda *a: True)
     vectors = tmp_path / "dense"
     meta = indexing.add_dense(lexical_bundle, vectors)
-    monkeypatch.setattr(search, "DEFAULT_BUNDLES", {"fixture": (ingest_papers.FIXTURE, vectors, lexical_bundle)})
+    monkeypatch.setattr(registry, "DEFAULT_BUNDLES", {"fixture": (ingest_papers.FIXTURE, vectors, lexical_bundle)})
     api = create_app()
     with local_client(api) as client:
         item, = client.get("/search/catalog").json()
@@ -251,3 +251,25 @@ def test_missing_collection_recovers_and_bad_manifest_is_isolated(lexical_bundle
     (path / "bundle.json").write_text(json.dumps(dict(meta, dense=None)))
     with local_client(app) as api:
         assert [x["bundle_alias"] for x in api.get("/search/catalog").json()] == ["lex"]
+
+
+def test_apps_have_independent_bundle_lifetimes(lexical_bundle):
+    with local_client(create_app({"first": lexical_bundle})) as first:
+        with local_client(create_app({"second": lexical_bundle})) as second:
+            assert set(first.get("/search/healthz").json()["bundles"]) == {"first"}
+            assert set(second.get("/search/healthz").json()["bundles"]) == {"second"}
+        assert set(first.get("/search/healthz").json()["bundles"]) == {"first"}
+
+
+def test_failed_reader_releases_build():
+    bundles = registry.BundleRegistry({})
+    entry = object()
+    bundles.restore("demo", entry)
+    with pytest.raises(RuntimeError, match="search failed"):
+        with bundles.read("demo") as current:
+            assert current is entry
+            with pytest.raises(registry.CollectionBusy):
+                bundles.detach("demo")
+            raise RuntimeError("search failed")
+    assert bundles.detach("demo") is entry
+    assert bundles.get("demo") is None

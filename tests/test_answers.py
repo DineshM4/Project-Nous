@@ -196,11 +196,11 @@ def test_rewrite_fallback_and_noop(client, monkeypatch, value, reason):
 
 @pytest.mark.parametrize("failure", ["input_too_long", "pair_too_long"])
 def test_length_retries_only_changed_query_once(client, monkeypatch, failure):
-    from backend import dense, reranker, search
+    from backend import dense, reranker, search_service
     from unittest.mock import AsyncMock, Mock
 
     exc = dense.InputTooLong if failure == "input_too_long" else reranker.PairTooLong
-    original = search.search_with_context
+    original = search_service.search_with_context
 
     def limited(index, query, **kw):
         if query != QUERY["query"]:
@@ -209,7 +209,7 @@ def test_length_retries_only_changed_query_once(client, monkeypatch, failure):
 
     rank = Mock(side_effect=limited)
     provider = AsyncMock(return_value=completion('{"query":"longer query"}'))
-    monkeypatch.setattr(search, "search_with_context", rank)
+    monkeypatch.setattr(search_service, "search_with_context", rank)
     monkeypatch.setattr(answers, "_request", provider)
     monkeypatch.setenv("GEMINI_API_KEY", "fake")
     run = client.post("/search", json=dict(QUERY, rewrite=True)).json()

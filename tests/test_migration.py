@@ -1,38 +1,14 @@
 """Synthetic v3 imports, interrupted publication and rollback. No service or model required."""
 
 import json
-import shutil
 from hashlib import sha256
 
 import numpy as np
 import pytest
+from tests.synthetic import legacy_files
 
 from backend import cli, dense, indexing, migration, qdrant_index as qdrant
 from ingestion.contracts import checksum, digest
-
-
-def legacy_files(lexical, directory, spec=dense.MINILM, *, source=None):
-    """Produce the old format independently of the importer."""
-    with indexing.open_index(lexical) as index:
-        meta = dict(index.manifest)
-        if source is not None:
-            meta["source"] = source
-        ids = [row[0] for row in index.db.execute("SELECT passage_id FROM chunks ORDER BY rowid")]
-    base = meta.pop("bundle_id")
-    if source is not None:
-        base = digest(meta)
-    directory.mkdir()
-    shutil.copyfile(lexical / "index.sqlite", directory / "index.sqlite")
-    matrix = np.eye(len(ids), spec["width"], dtype=np.float32)
-    path = directory / "documents.npy"
-    np.save(path, matrix, allow_pickle=False)
-    aligned = digest([(pid, sha256(row).hexdigest()) for pid, row in zip(ids, matrix, strict=True)])
-    meta["dense"] = dict(encoder=spec, base=base, matrix_sha256=checksum(path), truncated_documents=0,
-                         alignment_sha256=aligned if spec == dense.MINILM else digest([spec, aligned]),
-                         **{k: meta[k] for k in ("records_sha256", "row_map_sha256", "chunks_sha256")})
-    meta["bundle_id"] = digest(meta)
-    (directory / "bundle.json").write_text(json.dumps(meta))
-    return meta
 
 
 @pytest.fixture

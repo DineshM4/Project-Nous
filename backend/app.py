@@ -10,23 +10,29 @@ from fastapi.staticfiles import StaticFiles
 
 from ingestion.contracts import ROOT
 from ingestion.library import DEFAULT_ROOT
-from ingestion.ingest_papers import FIXTURE, pdf_manifest
+from ingestion.ingest_papers import DEMO_ROOT, FIXTURE, pdf_manifest
 
-from .search import identify, invalid_search, search_router
+from .api.collections import collections_router
+from .api.errors import invalid_search
+from .api.middleware import identify
+from .api.search import search_router
+from .registry import BundleRegistry
 
 
 def create_app(bundles: dict[str, Path] | None = None, *, library_root: Path | None = None, frontend_dist: Path = ROOT / "frontend/dist"):
-    api = FastAPI(title="Nous Retrieval Lab")
-    api.include_router(search_router(bundles, library_root))
+    registry = BundleRegistry(bundles, library_root)
+    api = FastAPI(title="Nous Retrieval Lab", lifespan=registry.lifespan)
+    api.include_router(collections_router(registry))
+    api.include_router(search_router(registry))
     api.add_exception_handler(RequestValidationError, invalid_search)
     api.middleware("http")(identify)
 
     # Only the pinned synthetic documents are served from the checkout.
     sources = {p.pdf.path: p.pdf.pin.sha256 for p in pdf_manifest(FIXTURE).papers}
 
-    @api.get("/tests/fixtures/{path:path}", response_class=Response, include_in_schema=False)
+    @api.get(f"/{DEMO_ROOT}/{{path:path}}", response_class=Response, include_in_schema=False)
     def source_pdf(path: str):
-        source = f"tests/fixtures/{path}"
+        source = f"{DEMO_ROOT}/{path}"
         if source not in sources:
             raise HTTPException(status_code=404)
         try:

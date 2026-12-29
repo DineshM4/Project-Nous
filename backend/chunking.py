@@ -6,7 +6,6 @@ from hashlib import sha256
 from itertools import pairwise
 from time import perf_counter
 
-import numpy as np
 from pydantic import ConfigDict, Field, model_validator
 
 from ingestion.contracts import Contract, Element, EncoderKey, Inspection, Preset, digest
@@ -128,25 +127,6 @@ class ChunkSet:
     unit_count: int = 0
     inference_seconds: float = field(default=0, compare=False)
 
-    def neighbors(self, ordinal: int, *, allowed: set[str] | None = None):
-        """Return previous and next in O(1). Never jump over a denied or absent child."""
-        if not 0 <= ordinal < len(self.children):
-            raise ValueError("unknown child ordinal")
-        anchor = self.children[ordinal]
-
-        def get(index):
-            if not 0 <= index < len(self.children):
-                return None
-            other = self.children[index]
-            if (anchor.section_id is None or anchor.section_id != other.section_id
-                    or anchor.run_start != other.run_start or anchor.document_id != other.document_id):
-                return None
-            if allowed is not None and (anchor.passage_id not in allowed or other.passage_id not in allowed):
-                return None
-            return other
-
-        return get(ordinal - 1), get(ordinal + 1)
-
 
 class _Stream:
     """Index one continuous run once. Map character intervals in O(log n + touched elements)."""
@@ -252,20 +232,14 @@ def _group(text, units, budget, settings, vectors):
     return groups
 
 
-def _embed(texts, result, spec, cache):
+def _embed(texts, result, spec):
     result.unit_count = len(texts)
-    if cache is not None:
-        key = digest([spec, texts])
-        if key in cache:
-            return cache[key]
     start = perf_counter()
     matrix, truncated = dense.encode(texts, query=False, contract=spec)
     result.inference_seconds = perf_counter() - start
     if truncated:
         raise ValueError("semantic unit was truncated")
     dense.check_vectors(matrix, len(texts), spec["width"])
-    if cache is not None:
-        cache[key] = matrix
     return matrix
 
 
@@ -293,8 +267,7 @@ def _parents(result, stream, windows, children, budget, reliable):
         first = last + 1
 
 
-def chunk_document(document: Inspection, config: ChunkConfig, *, budget: TokenBudget | None = None,
-                   unit_cache: dict[str, np.ndarray] | None = None) -> ChunkSet:
+def chunk_document(document: Inspection, config: ChunkConfig, *, budget: TokenBudget | None = None) -> ChunkSet:
     """One inspected revision in, ordered children and optional parent extents out."""
     budget = budget or config.budget()
     settings = config.boundaries(budget)
@@ -330,7 +303,7 @@ def chunk_document(document: Inspection, config: ChunkConfig, *, budget: TokenBu
                             split.extend((start+a+i, start+a+j) for i, j in budget.windows(text[a:b]))
                     ranges[:] = split
             texts = [run.text[a:b] for run, ranges in zip(streams, units, strict=True) for a, b in ranges]
-            vectors = _embed(texts, result, spec, unit_cache)
+            vectors = _embed(texts, result, spec)
 
     offset = 0
     boundary_id = digest(settings)

@@ -38,13 +38,23 @@ class Stale(Unavailable):
     """An existing collection is incomplete, unready or has the wrong identity."""
 
 
+def _service_errors():
+    # Keep lexical-only installations independent of the optional client.
+    try:
+        from qdrant_client.http.exceptions import ApiException
+    except ImportError:
+        return (OSError, ImportError)
+    return (OSError, ImportError, ApiException)
+
+
 @contextmanager
 def _service():
     try:
-        yield client()
-    except (Unavailable, MemoryError):
-        raise
-    except Exception as exc:
+        service = client()
+        if service is None:
+            raise Unavailable("Qdrant client unavailable")
+        yield service
+    except _service_errors() as exc:
         raise Unavailable("Check local Qdrant and the pinned qdrant dependency group.") from exc
 
 
@@ -54,7 +64,10 @@ def client():
 
     if version("qdrant-client") != CONFIG["client"]:
         raise Unavailable("incompatible Qdrant client")
-    port = int(os.getenv("NOUS_QDRANT_PORT", "6333"))
+    try:
+        port = int(os.getenv("NOUS_QDRANT_PORT", "6333"))
+    except ValueError as exc:
+        raise Unavailable("invalid local Qdrant port") from exc
     if not 1 <= port <= 65535:
         raise Unavailable("invalid local Qdrant port")
     return QdrantClient(url=f"http://127.0.0.1:{port}", check_compatibility=False, timeout=5, trust_env=False)
@@ -156,7 +169,7 @@ def _check(service, owner, name, config, count):
         raise Stale("wrong Qdrant server version")
     try:
         info = service.get_collection(name)
-    except Exception as exc:
+    except _service_errors() as exc:
         if getattr(exc, "status_code", None) == 404:
             raise Missing("Qdrant collection missing. Restore a verified backup or rebuild.") from exc
         raise
@@ -172,6 +185,18 @@ def _check(service, owner, name, config, count):
     return info
 
 
+@contextmanager
+def _checked_service(index):
+    """Require fresh point verification after any interrupted check or read."""
+    try:
+        with _service() as service:
+            yield service
+    except BaseException:
+        index.dense.hashes = None
+        index.qdrant_collection = None
+        raise
+
+
 def verify(index, *, full=True, reference=None):
     """Stream all points at registration, on explicit verification and after any outage."""
     if index.dense is None:
@@ -180,17 +205,13 @@ def verify(index, *, full=True, reference=None):
     count = len(index.dense.ids)
     with index.dense.lock:
         index.qdrant_collection = None
-        try:
-            with _service() as service:
+        with _checked_service(index) as service:
+            info = _check(service, owner, name, config, count)
+            if full or reference is not None or index.dense.hashes is None:
+                hashes = _verify_points(service, name, index, reference)
+                # Do not accept a sweep if ownership or count changed while reading it.
                 info = _check(service, owner, name, config, count)
-                if full or reference is not None or index.dense.hashes is None:
-                    hashes = _verify_points(service, name, index, reference)
-                    # Do not accept a sweep if ownership or count changed while reading it.
-                    info = _check(service, owner, name, config, count)
-                    index.dense.hashes = hashes
-        except Unavailable:
-            index.dense.hashes = None
-            raise
+                index.dense.hashes = hashes
         index.qdrant_collection = name
     return {"collection": name, "bundle_id": index.manifest["bundle_id"], "config": config,
             "points": count, "indexed": info.indexed_vectors_count, "segments": info.segments_count}
@@ -225,7 +246,8 @@ def upload(index, batches, track):
         points = [models.PointStruct(id=i, vector=v.tolist(), payload=payload(index, i))
                   for i, v in zip(rows, batch, strict=True)]
         with _service() as service:
-            if service.upsert(name, points=points, wait=True).status != "completed":
+            ack = service.upsert(name, points=points, wait=True)
+            if ack is None or ack.status != "completed":
                 raise Unavailable("Qdrant did not acknowledge batch")
             stored = service.retrieve(name, ids=list(rows), with_vectors=True, with_payload=True)
             values = _vectors(index, stored, rows)
@@ -275,17 +297,10 @@ def _checked_hits(index, points, vector, limit, document_ids):
     return hits
 
 
-@contextmanager
 def _verified(index):
     if index.qdrant_collection != collection(index.manifest) or index.dense.hashes is None:
         raise Stale("Qdrant collection not verified")
-    try:
-        with _service() as service:
-            yield service
-    except Unavailable:
-        index.dense.hashes = None
-        index.qdrant_collection = None
-        raise
+    return _checked_service(index)
 
 
 def query(index, vector, limit, document_ids=None, *, ef=None):

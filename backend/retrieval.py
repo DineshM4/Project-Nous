@@ -9,6 +9,7 @@ from .indexing import SearchIndex, lexical_query
 
 
 DEFAULT_TOP_K = 10
+MIN_RERANK_POOL = 20
 MAX_TOP_K = 50
 MAX_QUERY_LENGTH = 1024
 MAX_DOCUMENTS = 100
@@ -16,6 +17,10 @@ MAX_DEPTH = 100
 MAX_RRF_CONSTANT = 1000
 MODES = ("lexical", "dense", "hybrid")
 RRF_CONSTANT = 60
+
+
+class InvalidSettings(ValueError):
+    """A request violates a search constraint."""
 
 
 def lexical_hits(db: sqlite3.Connection, query: str, limit: int, document_ids) -> list[tuple[str, float]]:
@@ -66,14 +71,14 @@ def _document_filter(db: sqlite3.Connection, document_ids) -> list[str] | None:
     if document_ids is None:
         return None
     if not isinstance(document_ids, (list, tuple)) or not 1 <= len(document_ids) <= MAX_DOCUMENTS:
-        raise ValueError(f"select between 1 and {MAX_DOCUMENTS} document IDs")
+        raise InvalidSettings(f"select between 1 and {MAX_DOCUMENTS} document IDs")
     if any(not isinstance(key, str) or not key.strip() for key in document_ids):
-        raise ValueError("invalid document ID")
+        raise InvalidSettings("invalid document ID")
     selected = sorted(set(document_ids))
     placeholders = ",".join("?" for _ in selected)
     found = db.execute(f"SELECT count(*) FROM documents WHERE document_id IN ({placeholders})", selected)
     if found.fetchone()[0] != len(selected):
-        raise ValueError("unknown document ID in filter")
+        raise InvalidSettings("unknown document ID in filter")
     return selected
 
 
@@ -139,20 +144,24 @@ def mmr_order(matrix, vector, hits, weight):
     return [keys[i] for i in selected]
 
 
+def candidate_pool(top_k, rerank):
+    return max(top_k, MIN_RERANK_POOL) if rerank else top_k
+
+
 def resolve_settings(db, mode, top_k, rerank, dense_backend, component_depth, rrf_constant, document_ids):
     """Also validate filters and resolve defaults before an optional external rewrite."""
-    pool = max(top_k, 20) if rerank else top_k
+    pool = candidate_pool(top_k, rerank)
     if mode != "lexical" and dense_backend is None:
         dense_backend = "qdrant-exact"
     if mode == "hybrid":
         component_depth = max(top_k, 20) if component_depth is None else component_depth
         rrf_constant = RRF_CONSTANT if rrf_constant is None else rrf_constant
         if type(component_depth) is not int or not pool <= component_depth <= MAX_DEPTH:
-            raise ValueError(f"component depth must be between {pool} and {MAX_DEPTH}")
+            raise InvalidSettings(f"component depth must be between {pool} and {MAX_DEPTH}")
         if type(rrf_constant) is not int or not 1 <= rrf_constant <= MAX_RRF_CONSTANT:
-            raise ValueError(f"RRF constant must be between 1 and {MAX_RRF_CONSTANT}")
+            raise InvalidSettings(f"RRF constant must be between 1 and {MAX_RRF_CONSTANT}")
     elif component_depth is not None or rrf_constant is not None:
-        raise ValueError("fusion settings require hybrid mode")
+        raise InvalidSettings("fusion settings require hybrid mode")
     return dict(dense_backend=dense_backend, component_depth=component_depth, rrf_constant=rrf_constant,
                 document_ids=_document_filter(db, document_ids))
 
@@ -160,7 +169,8 @@ def resolve_settings(db, mode, top_k, rerank, dense_backend, component_depth, rr
 def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
            document_ids: list[str] | tuple[str, ...] | None = None, mode: str = "lexical",
            component_depth: int | None = None, rrf_constant: int | None = None,
-           dense_backend: str | None = None, rerank: bool = False, mmr_lambda: float | None = None) -> dict:
+           dense_backend: str | None = None, rerank: bool = False, mmr_lambda: float | None = None,
+           _resolved=None) -> dict:
     """Rank a verified snapshot once and hydrate one ordered pool before the final cutoff."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= MAX_QUERY_LENGTH:
         raise ValueError(f"query must contain 1 to {MAX_QUERY_LENGTH} characters")
@@ -171,14 +181,18 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     if mmr_lambda is not None and (index.dense is None or type(mmr_lambda) not in (int, float)
                                    or not 0 <= mmr_lambda <= 1):
         raise ValueError("MMR requires compatible vectors and a weight between 0 and 1")
-    pool = max(top_k, 20) if rerank else top_k
+    pool = candidate_pool(top_k, rerank)
     if mode not in MODES or (mode != "lexical" and index.dense is None):
         raise ValueError("mode unavailable for this index")
     if dense_backend == "numpy":
         raise ValueError("incompatible dense backend. Migrate to Qdrant and choose qdrant-exact.")
     if not supports_backend(mode, dense_backend):
         raise ValueError("incompatible dense backend")
-    settings = resolve_settings(index.db, mode, top_k, rerank, dense_backend, component_depth, rrf_constant, document_ids)
+    # Reuse preflight only within the same request and database snapshot.
+    settings = _resolved
+    if settings is None:
+        settings = resolve_settings(index.db, mode, top_k, rerank, dense_backend,
+                                    component_depth, rrf_constant, document_ids)
     dense_backend, document_ids = settings["dense_backend"], settings["document_ids"]
     component_depth, rrf_constant = settings["component_depth"], settings["rrf_constant"]
     dataset_id = index.manifest["source"]["dataset_id"]
@@ -186,7 +200,6 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     depth = component_depth or pool
     timings, branches = {}, {}
     qdrant_trace = None
-    truncated = False
     if mode != "dense":
         start = perf_counter()
         branches["lexical"] = lexical_hits(index.db, query, depth, document_ids)
@@ -196,9 +209,7 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
         qdrant_index.verify(index, full=False)
         timings["verification"] = (perf_counter() - start) * 1000
         start = perf_counter()
-        vector, count = dense.encode([query], query=True, contract=index.manifest["dense"]["encoder"])
-        if count:
-            raise dense.InputTooLong("Query exceeds the encoder token limit")
+        vector = dense.encode([query], query=True, contract=index.manifest["dense"]["encoder"])
         timings["encoding"] = (perf_counter() - start) * 1000
     if mode != "lexical":
         start = perf_counter()
@@ -245,6 +256,6 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
             "component_depth": component_depth, "rrf_constant": rrf_constant,
             "dense_backend": dense_backend, "qdrant": qdrant_trace,
             "encoder": index.manifest["dense"]["encoder"] if "encoding" in timings else None,
-            "branches": trace, "timings_ms": timings, "query_truncated": truncated,
+            "branches": trace, "timings_ms": timings, "query_truncated": False,
             "query": query, "mode": mode, "top_k": top_k, "document_ids": document_ids,
             "reranker": rerank_trace, "results": results[:top_k]}

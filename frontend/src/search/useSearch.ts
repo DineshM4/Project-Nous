@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { StaleBundle } from '../api/client'
+import { failureMessage, StaleBundle } from '../api/client'
 import { search, type Bundle, type Run } from '../api/search'
 
 // One instance per build. Keep only the last two successful runs.
@@ -11,10 +11,10 @@ export function useSearch(corpus: Bundle, initial: Run | undefined, refresh: () 
   const [draft, setDraft] = useState(false)
   useEffect(() => () => current.current?.abort(), [])
 
-  function resetRequest() {
+  function resetRequest(message = '') {
     current.current?.abort()
     setPending(false)
-    setError('')
+    setError(message)
   }
 
   function edit() {
@@ -35,18 +35,18 @@ export function useSearch(corpus: Bundle, initial: Run | undefined, refresh: () 
         onSuccess()
       }
     } catch (err) {
-      if (!request.signal.aborted && err instanceof StaleBundle) {
+      if (request.signal.aborted) return
+      if (err instanceof StaleBundle) {
         setRuns([])
         setError(err.message)
         refresh()
         return
       }
-      if (!request.signal.aborted) setError(err instanceof TypeError || !(err instanceof Error)
-        ? 'Search is unavailable. Check the local service and retry.' : err.message)
+      setError(failureMessage(err, 'Search is unavailable. Check the local service and retry.'))
     } finally {
       if (!request.signal.aborted) setPending(false)
     }
   }
 
-  return { runs, draft, pending, error, execute, edit, resetRequest, setError }
+  return { runs, draft, pending, error, execute, edit, reject: resetRequest }
 }

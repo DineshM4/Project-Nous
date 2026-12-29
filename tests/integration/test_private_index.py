@@ -34,8 +34,7 @@ def _check_encoder(spec):
             else:
                 pooled = hidden[:, 0]
             expected = torch.nn.functional.normalize(pooled, dim=1)
-        vectors, truncated = dense.encode(texts, query=query, contract=spec)
-        assert not truncated
+        vectors = dense.encode(texts, query=query, contract=spec)
         torch.testing.assert_close(torch.from_numpy(vectors), expected, atol=1e-5, rtol=0)
 
     text = "Title: Study of β cells\n" + "word " * 1100
@@ -79,8 +78,8 @@ def test_private_round_trip(tmp_path, request):
             assert len(rows.ids) == meta["passage_count"]
             assert qdrant_index.verify(index)["points"] == len(rows.ids)
             texts = [r[0] for r in index.db.execute("SELECT text FROM chunks ORDER BY rowid")]
-            matrix, truncated = dense.encode(texts, query=False, contract=spec)
-            assert not truncated and matrix.shape == (meta["passage_count"], spec["width"])
+            matrix = dense.encode(texts, query=False, contract=spec)
+            assert matrix.shape == (meta["passage_count"], spec["width"])
             hits = [dict(passage_id=k, document_id=doc) for k in rows.ids]
             np.testing.assert_allclose(qdrant_index.candidates(index, hits), matrix, atol=1e-5, rtol=0)
             assert meta["source"]["boundaries"]["profile"] == profile

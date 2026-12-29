@@ -1,5 +1,6 @@
+import limits from '../limits.json'
 import { z } from 'zod'
-import { json } from './client'
+import { ApiError, json } from './client'
 import { backend, digest, id, mode, offset, positive, retiredMessage, slice, vectorError, vectorMessages } from './shared'
 import { matches } from './validation'
 
@@ -16,8 +17,8 @@ export type Bundle = z.infer<typeof bundle>
 
 export async function loadCatalog(signal: AbortSignal) {
   const result = z.array(bundle).safeParse(await json('/search/catalog', { signal, cache: 'no-store' }))
-  if (!result.success) throw new Error('The search catalog could not be read.')
-  if (!result.data.length) throw new Error('No search indexes are ready. Waiting for an available collection.')
+  if (!result.success) throw new ApiError('The search catalog could not be read.')
+  if (!result.data.length) throw new ApiError('No search indexes are ready. Waiting for an available collection.')
   return result.data
 }
 
@@ -75,13 +76,13 @@ const config = z.object({
   generate: z.boolean(), rewrite: z.boolean(),
   bundle_alias: id, expected_bundle_id: digest.nullish(), query: id, document_ids: z.array(id).nullable(), mode,
   dense_backend: backend.nullable(), rerank: z.boolean(),
-  component_depth: positive.max(100).nullable(), rrf_constant: positive.max(1000).nullable(),
-  k: positive.max(50), context_tokens: z.int().min(10).max(32768),
+  component_depth: positive.max(limits.depth).nullable(), rrf_constant: positive.max(limits.rrf).nullable(),
+  k: positive.max(limits.topK), context_tokens: z.int().min(limits.minContext).max(limits.maxContext),
   expansion: z.enum(['flat', 'neighbors', 'parent']), mmr_lambda: z.number().min(0).max(1).nullable(),
 })
 const branch = z.array(z.object({
   passage_id: id, rank: positive, score: z.number(), contribution: z.number().positive().nullable(),
-})).max(100)
+})).max(limits.depth)
 const answer = z.strictObject({
   status: z.enum(['supported', 'partial', 'insufficient', 'no_evidence', 'missing_key', 'unavailable',
     'timeout', 'quota', 'provider_error', 'limit', 'malformed', 'invalid_citation']),
@@ -91,7 +92,7 @@ const answer = z.strictObject({
 })
 const rewrite = z.strictObject({
   requested: z.boolean(), applied: z.boolean(), status: z.enum(['disabled', 'unchanged', 'applied', 'fallback']),
-  effective_query: id.refine(q => q.trim() === q && Array.from(q).length <= 1024),
+  effective_query: id.refine(q => q.trim() === q && Array.from(q).length <= limits.queryLength),
   model: id.nullable(), prompt_version: id.nullable(), latency_ms: z.number().nonnegative(),
   reason: z.enum(['missing_key', 'unavailable', 'timeout', 'quota', 'provider_error', 'malformed',
     'limit', 'input_too_long', 'pair_too_long']).nullable(), signature: digest.nullable(),
@@ -102,18 +103,18 @@ const result = z.object({
   mmr: z.array(id).nullable(),
   reranker: z.object({
     key: id, model: id, revision: id, snapshot_sha256: digest, activation: z.literal('identity'),
-    device: id, batch_size: positive, max_wordpieces: positive, pool_size: positive.max(50),
+    device: id, batch_size: positive, max_wordpieces: positive, pool_size: positive.max(limits.topK),
     movements: z.array(z.object({
       passage_id: id, before_rank: positive, after_rank: positive, displacement: z.int(),
       retrieval_score: z.number(), score: z.number(),
-    })).max(50),
+    })).max(limits.topK),
   }).nullable(),
   qdrant: z.object({ collection: z.string().regex(/^nous_[a-f0-9]{64}_[a-f0-9]{64}$/), exact: z.boolean(), ef: positive.nullable() }).nullable(),
   branches: z.strictObject({ lexical: branch.optional(), dense: branch.optional() }),
   timings_ms: z.record(id, z.number().nonnegative()),
   query_truncated: z.boolean(),
   encoder: z.looseObject({ model: id, revision: id, snapshot_sha256: digest, max_wordpieces: positive }).nullable(),
-  config, request_id: id, bundle_id: digest, dataset_id: id, results: z.array(hit).max(50),
+  config, request_id: id, bundle_id: digest, dataset_id: id, results: z.array(hit).max(limits.topK),
   context: z.object({
     status: z.enum(['packed', 'counter_unavailable']), count_rule: z.literal('minilm-json-specials-v1'),
     counter_revision: id, counter_sha256: digest, cap_tokens: positive, used_tokens: positive.nullable(),
@@ -138,7 +139,7 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
     retired_encoder: retiredMessage,
     stale_bundle: 'Collection changed. Refresh the catalog before searching.',
     input_too_long: 'The query exceeds the encoder token limit. Shorten it and retry.',
-    pair_too_long: 'A query and passage exceed 512 tokens together. Shorten the query or disable reranking.',
+    pair_too_long: 'A query and passage exceed ' + limits.pairTokens + ' tokens together. Shorten the query or disable reranking.',
     reranker_unavailable: 'Check the local MiniLM cross-encoder files or disable reranking.',
     unsupported_backend: 'Mode unavailable. Refresh the catalog and try again.',
     unknown_bundle: 'This corpus is unavailable. Reload to refresh the catalog.',
@@ -147,7 +148,7 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
   }))
   if (!parsed.success || !matches(parsed.data, request, corpus) ||
       (reuse && JSON.stringify(reuse) !== JSON.stringify(parsed.data.rewrite))) {
-    throw new Error('The search response did not match the request, source or context trace.')
+    throw new ApiError('The search response did not match the request, source or context trace.')
   }
   return parsed.data
 }

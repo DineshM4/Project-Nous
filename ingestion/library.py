@@ -12,6 +12,7 @@ from typing import get_args
 from uuid import uuid4
 
 from .contracts import ROOT, CollectionModel, MIGRATION_REQUIRED, RETIRED_ENCODERS, PdfPin, Preset, digest
+from . import errors
 from .ingest_papers import MAX_PDF_BYTES
 
 
@@ -21,13 +22,13 @@ DEFAULT_MODEL = "minilm"
 
 def check_writable(state):
     if state["model"] in RETIRED_ENCODERS:
-        raise ValueError(MIGRATION_REQUIRED)
+        raise errors.RetiredEncoder(MIGRATION_REQUIRED)
 
 
 def resolve_profile(model, preset, profile=None, *, previous=None):
     """Keep existing boundaries on rebuild. New structural builds share short chunks."""
     if model not in get_args(CollectionModel) or preset not in get_args(Preset):
-        raise ValueError("invalid collection settings")
+        raise errors.InvalidProfile("invalid collection settings")
     native = "minilm" if model == "lexical" else model
     if profile is None:
         if previous and (model, preset) == (previous["model"], previous["preset"]):
@@ -36,7 +37,7 @@ def resolve_profile(model, preset, profile=None, *, previous=None):
         else:
             return "minilm" if preset == "structure" else native
     if profile != native and not (preset == "structure" and profile == "minilm"):
-        raise ValueError("incompatible chunk profile")
+        raise errors.InvalidProfile("incompatible chunk profile")
     return profile
 
 
@@ -67,7 +68,7 @@ def catalog(root: Path = DEFAULT_ROOT):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise ValueError("library is busy") from error
+            raise errors.LibraryBusy("library is busy") from error
         os.close(os.open(path, flags, 0o600))
         db = sqlite3.connect(path, check_same_thread=False)
         try:
@@ -152,7 +153,7 @@ class Library:
     def collection(self, collection_id):
         row = self.db.execute("SELECT * FROM collections WHERE id=?", (collection_id,)).fetchone()
         if row is None:
-            raise ValueError("unknown private collection")
+            raise errors.ResourceMissing("unknown private collection")
         # Read-only inspection of a pre-profile catalog cannot add the missing column.
         state = dict(row)
         state.setdefault("chunk_profile", None)
@@ -179,7 +180,7 @@ class Library:
         row = self.db.execute("SELECT * FROM members WHERE collection_id=? AND document_id=?",
                               (key, document_id)).fetchone()
         if row is None:
-            raise ValueError("unknown private document")
+            raise errors.ResourceMissing("unknown private document")
         return dict(row)
 
     def _folder(self, name, key):
@@ -249,7 +250,7 @@ class Library:
             try:
                 self.original(key, sha).unlink(missing_ok=True)
             except (OSError, ValueError) as error:
-                raise ValueError("removed from catalog, original cleanup pending, retry cleanup") from error
+                raise errors.CleanupFailed("removed from catalog, original cleanup pending, retry cleanup") from error
             with self.db:
                 self.db.execute("DELETE FROM pending_cleanup WHERE collection_id=? AND sha256=?", (key, sha))
 
@@ -257,12 +258,12 @@ class Library:
         """Read through a single descriptor and return only the verified bytes."""
         row = self.member(key, document_id)
         if digest([row["source_kind"], row["sha256"]]) != document_id:
-            raise ValueError("stored document identity mismatch")
+            raise errors.SourceChanged("stored document identity mismatch")
         path = self.original(key, row["sha256"])
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
             data = source.read(MAX_PDF_BYTES + 1)
         if len(data) != row["size_bytes"] or sha256(data).hexdigest() != row["sha256"]:
-            raise ValueError("stored original checksum mismatch")
+            raise errors.SourceChanged("stored original checksum mismatch")
         return data
 
     def add(self, key, temporary: Path, pin: PdfPin, reference, resolved_url=None, revision=None):

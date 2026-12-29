@@ -1,6 +1,7 @@
+import limits from '../limits.json'
 import { useEffect, useState, type FormEvent, type RefObject } from 'react'
 import type { Bundle, Run } from '../api/search'
-import { vectorMessages } from '../api/shared'
+import { candidatePool, vectorMessages } from '../api/shared'
 import { datasetNames } from '../collectionNames'
 import { Icon } from '../Icon'
 import { engines, modeNames, type Engine } from './labels'
@@ -45,13 +46,12 @@ type FormProps = {
   hasRun: boolean
   pending: boolean
   onEdit: () => void
-  resetRequest: () => void
-  setError: (message: string) => void
+  reject: (message: string) => void
   execute: (config: Run['config']) => Promise<void>
 }
 
 export function SearchForm({ catalog, corpus, select, explore, initial, onRewrite, input, hasRun,
-  pending, onEdit, resetRequest, setError, execute }: FormProps) {
+  pending, onEdit, reject, execute }: FormProps) {
   const hybrid = explore && corpus.modes.includes('hybrid') && corpus.dense_backends.includes('qdrant-exact')
   // A transferred run describes past consent. New searches start local in each view and collection.
   const [consent, setConsent] = useState(false)
@@ -71,24 +71,23 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    resetRequest()
     const form = new FormData(event.currentTarget)
     const query = String(form.get('query')).trim()
     const paper = form.get('paper')
-    if (!query || Array.from(query).length > 1024) {
-      setError('Enter a query of 1 to 1,024 characters.')
+    if (!query || Array.from(query).length > limits.queryLength) {
+      reject('Enter a query of 1 to ' + limits.queryLength.toLocaleString('en-US') + ' characters.')
       input.current?.focus()
       return
     }
     if (unavailable || (mmr && !corpus.modes.includes('dense'))) {
-      setError('Vector search is unavailable. Choose lexical mode and clear MMR, or retry when Qdrant recovers.')
+      reject('Vector search is unavailable. Choose lexical mode and clear MMR, or retry when Qdrant recovers.')
       return
     }
     const rerank = form.get('rerank') === 'on'
     const k = explore ? 5 : Number(form.get('k'))
     const depth = explore ? 20 : Number(form.get('depth'))
-    if (mode === 'hybrid' && depth < (rerank ? Math.max(k, 20) : k)) {
-      setError(rerank ? 'Reranking requires depth of at least ' + Math.max(k, 20) + '.' :
+    if (mode === 'hybrid' && depth < candidatePool(k, rerank)) {
+      reject(rerank ? 'Reranking requires depth of at least ' + candidatePool(k, rerank) + '.' :
         'Depth must be at least Top k. Increase depth or reduce Top k.')
       const field = event.currentTarget.querySelector<HTMLInputElement>('[name=depth]')!
       field.closest('details')!.open = true
@@ -99,11 +98,11 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
       bundle_alias: corpus.bundle_alias, query, mode,
       dense_backend: mode === 'lexical' ? null : explore ? 'qdrant-exact' : engine,
       component_depth: mode === 'hybrid' ? depth : null,
-      rrf_constant: mode === 'hybrid' ? (explore ? 60 : Number(form.get('constant'))) : null,
+      rrf_constant: mode === 'hybrid' ? (explore ? limits.defaultRrf : Number(form.get('constant'))) : null,
       document_ids: paper ? [String(paper)] : null,
       expansion: explore ? 'parent' : form.get('expansion') as Run['config']['expansion'],
       mmr_lambda: mmr ? Number(mmr) : null,
-      k, rerank, context_tokens: explore ? 1024 : Number(form.get('budget')),
+      k, rerank, context_tokens: explore ? limits.defaultContext : Number(form.get('budget')),
       generate: false, rewrite,
     })
   }
@@ -111,7 +110,7 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
   const toggle = <div className="rewrite">
     <label><input type="checkbox" checked={rewrite} disabled={!corpus.rewrite_available}
       aria-describedby="rewrite-info" onChange={e => {
-        onEdit()
+        if (explore) onEdit() // Only Explore renders this toggle outside the form.
         setConsent(e.target.checked)
       }} />Query rewriting</label>
     <p className="hint" id="rewrite-info">{corpus.rewrite_available
@@ -170,8 +169,8 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
             {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
           </select></label>}
           {mode === 'hybrid' && <div className="limits">
-            <label>Depth<input name="depth" type="number" min="1" max="100" required defaultValue="20" /></label>
-            <label>RRF constant<input name="constant" type="number" min="1" max="1000" required defaultValue="60" /></label>
+            <label>Depth<input name="depth" type="number" min="1" max={limits.depth} required defaultValue="20" /></label>
+            <label>RRF constant<input name="constant" type="number" min="1" max={limits.rrf} required defaultValue={limits.defaultRrf} /></label>
           </div>}
           <label>Evidence expansion<select name="expansion" defaultValue={initial?.config.expansion ?? 'flat'}>
             <option value="flat">Matches only</option>
@@ -187,8 +186,8 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
           </select></label>
           <div>
             <div className="limits">
-              <label>Top k<input name="k" type="number" min="1" max="50" required defaultValue="5" /></label>
-              <label>Token budget<input name="budget" type="number" min="10" max="32768" required defaultValue="1024" /></label>
+              <label>Top k<input name="k" type="number" min="1" max={limits.topK} required defaultValue="5" /></label>
+              <label>Token budget<input name="budget" type="number" min={limits.minContext} max={limits.maxContext} required defaultValue={limits.defaultContext} /></label>
             </div>
             <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
           </div>

@@ -3,6 +3,7 @@
 from math import isfinite
 from unicodedata import normalize
 
+from .errors import ExtractionFailed
 from .contracts import Element, ElementLocation, Inspection, Section, digest
 
 
@@ -18,7 +19,7 @@ def _body(document):
         _, group, number = ref.split("/")
         item = document[group][int(number)]
         if item["self_ref"] != ref:
-            raise ValueError("inconsistent Docling item reference")
+            raise ExtractionFailed("inconsistent Docling item reference")
         if group != "groups":
             yield item, embedded
         embedded = embedded or item["label"] in ("picture", "table")
@@ -33,7 +34,7 @@ def _locations(item, text, pages, warnings):
     for prov in item.get("prov", []):
         page = prov["page_no"]
         if page not in pages:
-            raise ValueError("provenance outside reported physical pages")
+            raise ExtractionFailed("provenance outside reported physical pages")
         box = prov.get("bbox")
         bbox = origin = None
         if box:
@@ -108,11 +109,11 @@ def normalize_document(member, ranges, config):
     expected = 1
     for first, last, document, partial in ranges:
         if first != expected or not first <= last <= member["page_count"]:
-            raise ValueError("non-contiguous page ranges")
+            raise ExtractionFailed("non-contiguous page ranges")
         expected = last + 1
         pages = {int(k): page for k, page in document["pages"].items()}
         if any(k != page["page_no"] or not first <= k <= last for k, page in pages.items()):
-            raise ValueError("incorrect Docling physical page numbering")
+            raise ExtractionFailed("incorrect Docling physical page numbering")
         if partial:
             warnings.append(f"partial_extraction:{first}-{last}")
         stack = [root]
@@ -166,9 +167,9 @@ def normalize_document(member, ranges, config):
             if page not in covered:
                 warnings.append(f"no_eligible_text:{page}")
     if expected != member["page_count"] + 1:
-        raise ValueError("incomplete page ranges")
+        raise ExtractionFailed("incomplete page ranges")
     if not any(element.eligible for element in elements):
-        raise ValueError("unsupported extraction without usable text")
+        raise ExtractionFailed("unsupported extraction without usable text")
     if len(sections) == 1:
         warnings.append("no_headings")
     return Inspection(document_id=member["document_id"], sha256=member["sha256"], page_count=member["page_count"],

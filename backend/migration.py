@@ -34,13 +34,13 @@ def inspect_catalog(root):
 def _legacy(directory, index):
     meta = index.manifest
     if meta["version"] != 3 or "dense" not in meta:
-        raise ValueError("expected a v3 dense source, lexical builds need no migration")
+        raise collections.InvalidMigration("expected a v3 dense source, lexical builds need no migration")
     info = meta["dense"]
     spec = dense.profile(info["encoder"])
     if (type(info.get("truncated_documents")) is not int or info["truncated_documents"] != 0
             or any(info[k] != meta[k] for k in ("records_sha256", "row_map_sha256", "chunks_sha256"))
             or not re.fullmatch("[a-f0-9]{64}", info["base"])):
-        raise ValueError("incompatible legacy manifest or row map")
+        raise collections.InvalidMigration("incompatible legacy manifest or row map")
     source = meta["source"]
     if source["dataset_id"] == scifact.DATASET and not scifact.matches_release(source):
         raise ValueError("unexpected SciFact release")
@@ -49,26 +49,26 @@ def _legacy(directory, index):
 
         if not any(windows["tokenizer"] == TokenBudget.for_model(key).identity
                    for key in dict.fromkeys(("minilm", spec["key"]))):
-            raise ValueError("incompatible legacy tokenizer")
+            raise collections.InvalidMigration("incompatible legacy tokenizer")
     elif info["base"] != digest({k: v for k, v in meta.items() if k not in ("bundle_id", "dense")}):
         # Without rechunking the source is the same lexical SQLite snapshot.
-        raise ValueError("incompatible legacy manifest or row map")
+        raise collections.InvalidMigration("incompatible legacy manifest or row map")
     path = directory / "documents.npy"
     if checksum(path) != info["matrix_sha256"]:
-        raise ValueError("legacy matrix checksum mismatch")
+        raise collections.InvalidMigration("legacy matrix checksum mismatch")
     try:
         matrix = np.load(path, mmap_mode="r", allow_pickle=False)
     except EOFError as exc:
         raise ValueError("incomplete legacy matrix") from exc
     if not isinstance(matrix, np.memmap) or matrix.shape != (meta["passage_count"], spec["width"]):
-        raise ValueError("legacy vector shape mismatch")
+        raise collections.InvalidMigration("legacy vector shape mismatch")
     for batch in _batches(matrix):
         dense.check_vectors(batch, len(batch), spec["width"])
     ids = index.db.execute("SELECT passage_id FROM chunks ORDER BY rowid")
     rows = digest([(key, sha256(row).hexdigest()) for (key,), row in zip(ids, matrix, strict=True)])
     alignment = rows if spec == dense.MINILM else digest([spec, rows])
     if alignment != info["alignment_sha256"]:
-        raise ValueError("legacy vector row alignment mismatch")
+        raise collections.InvalidMigration("legacy vector row alignment mismatch")
     return matrix
 
 
@@ -79,28 +79,28 @@ def _batches(matrix):
 
 def _unchanged(path, meta):
     if indexing._read_artifacts(path) != meta or checksum(path / "documents.npy") != meta["dense"]["matrix_sha256"]:
-        raise ValueError("legacy source changed during import")
+        raise collections.InvalidMigration("legacy source changed during import")
 
 
 def _owned(library, key, bundle):
     if not library.db.execute("SELECT 1 FROM owned_builds WHERE collection_id=? AND bundle_id=?", (key, bundle)).fetchone():
-        raise ValueError("unowned private build")
+        raise collections.InvalidMigration("unowned private build")
     return library.build_path(key, bundle)
 
 
 def _rollback_source(library, key, state, meta):
     previous = meta.get("dense", {}).get("legacy_bundle")
     if not previous or meta["version"] != 4:
-        raise ValueError("expected an active imported build")
+        raise collections.InvalidMigration("expected an active imported build")
     source = _owned(library, key, previous)
     if not source.is_dir() or not (source / "documents.npy").is_file():
-        raise ValueError("legacy rollback source unavailable")
+        raise collections.InvalidMigration("legacy rollback source unavailable")
     with indexing.open_index(source) as legacy:
         matrix = _legacy(source, legacy)
         _, members = collections.inputs(library, key)
         collections._check_snapshot(key, dict(state, active_digest=previous), members, legacy.manifest)
         if legacy.manifest["sqlite_sha256"] != meta["sqlite_sha256"]:
-            raise ValueError("rollback SQLite mismatch")
+            raise collections.InvalidMigration("rollback SQLite mismatch")
     return source, matrix, members, legacy.manifest
 
 
@@ -116,12 +116,9 @@ def _report(source, target, meta, status, active):
 def migrate(source, target, *, dry_run, library=None, key=None):
     """Resume by verifying a finished target or restarting just its journaled, incomplete upload."""
     if library:
-        state = library.collection(key)
-        catalog.check_writable(state)
-        if state["status"] != "ready" or not state["active_digest"]:
-            raise ValueError("collection is not ready")
+        state = collections.active_state(library, key)
         if library.pending(key):
-            raise ValueError("resolve the pending build before migration or rollback")
+            raise collections.InvalidMigration("resolve the pending build before migration or rollback")
         source = _owned(library, key, state["active_digest"])
     with indexing.open_index(source) as index:
         old = index.manifest
@@ -212,7 +209,7 @@ def rollback(library, key):
     """Offline only. Return an imported private build to the corresponding protected v3 digest."""
     state = library.collection(key)
     if library.pending(key):
-        raise ValueError("resolve the pending build before migration or rollback")
+        raise collections.InvalidMigration("resolve the pending build before migration or rollback")
     current = collections.active_path(library, key)
     _owned(library, key, state["active_digest"])
     with indexing.open_index(current) as index:

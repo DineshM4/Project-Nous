@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 from hashlib import sha256
 
+from ingestion.errors import InvalidSnapshot
 from ingestion.contracts import ElementLocation, Inspection, digest
 
 
@@ -142,18 +143,18 @@ def verify(rows, source, windows=None):
         settings = windows or bounds
         tokenizer = settings["tokenizer"]
         if not isinstance(tokenizer, dict):
-            raise ValueError("incompatible tokenizer profile")
+            raise InvalidSnapshot("incompatible tokenizer profile")
         spec = next((s for s in dense.PROFILES.values() if tokenizer_identity(s).items() <= tokenizer.items()), None)
         if not spec or not 0 < settings["limit"] <= spec["max_wordpieces"]:
-            raise ValueError("incompatible tokenizer profile")
+            raise InvalidSnapshot("incompatible tokenizer profile")
         profile = spec["key"]
         if windows:
             if private or windows["limit"] != CHUNK_PROFILES[profile].limit:
-                raise ValueError("incompatible native windows")
+                raise InvalidSnapshot("incompatible native windows")
         else:
             parent_limit = bounds["parent_limit"]
             if bounds["profile"] != profile or not 0 < parent_limit <= 8192:
-                raise ValueError("invalid chunk profile or parent limit")
+                raise InvalidSnapshot("invalid chunk profile or parent limit")
             if bounds["preset"] == "semantic":
                 dense.profile(bounds["boundary_model"])
     docs = {doc: json.loads(data) for doc, data, _ in rows["documents"]}
@@ -161,63 +162,63 @@ def verify(rows, source, windows=None):
     positions = defaultdict(int)
     for key, doc, ordinal, parent, heading, level in rows["sections"]:
         if ordinal != positions[doc] or parent is not None and sections.get(parent) != doc:
-            raise ValueError("invalid section order, cycle or foreign parent")
+            raise InvalidSnapshot("invalid section order, cycle or foreign parent")
         sections[key] = doc
         positions[doc] += 1
     positions.clear()
     locations = defaultdict(list)
     for key, i, loc in rows["locations"]:
         if i != len(locations[key]):
-            raise ValueError("invalid location order")
+            raise InvalidSnapshot("invalid location order")
         locations[key].append(json.loads(loc))
     originals = []
     headers = {doc: json.loads(h) for doc, _, h in rows["documents"]} if private else {}
     for key, doc, i, section, kind, text, details in rows["elements"]:
         if i != positions[doc] or sections[section] != doc or not locations[key]:
-            raise ValueError("invalid element order, section or location")
+            raise InvalidSnapshot("invalid element order, section or location")
         positions[doc] += 1
         data = json.loads(details)
         elements[key] = (doc, i, section, text, data)
         if private:
             header = headers[doc]
             if key != digest([header["extraction_id"], doc, i, kind, digest(text)]):
-                raise ValueError("element identity mismatch")
+                raise InvalidSnapshot("element identity mismatch")
             first, last = data["page_range"]
             if not 1 <= first <= last <= header["page_count"]:
-                raise ValueError("invalid element page range")
+                raise InvalidSnapshot("invalid element page range")
             for location in locations[key]:
                 loc = ElementLocation.model_validate(location)
                 if loc.page is not None and not first <= loc.page <= last:
-                    raise ValueError("location outside page range")
+                    raise InvalidSnapshot("location outside page range")
                 if loc.normalized_span and not 0 <= loc.normalized_span[0] < loc.normalized_span[1] <= len(text):
-                    raise ValueError("location outside element")
+                    raise InvalidSnapshot("location outside element")
         else:
             if len(locations[key]) != 1:
-                raise ValueError("expected one native locator")
+                raise InvalidSnapshot("expected one native locator")
             originals.append(dict(passage_id=key, document_id=doc, text=text,
                                   content_sha256=sha256(text.encode()).hexdigest(), locator=locations[key][0]))
     if private:
         for key, doc, _, _, heading, _ in rows["sections"]:
             if heading and (elements[heading][0] != doc or elements[heading][2] != key):
-                raise ValueError("foreign heading")
+                raise InvalidSnapshot("foreign heading")
         for doc, _, _, _, data in elements.values():
             if any(elements[ref][0] != doc for ref in data["caption_ids"]):
-                raise ValueError("foreign caption")
+                raise InvalidSnapshot("foreign caption")
         for doc, h in headers.items():
             if h["document_id"] != doc or source["members"].get(doc) != h["sha256"]:
-                raise ValueError("private document revision mismatch")
+                raise InvalidSnapshot("private document revision mismatch")
         if set(source["members"]) != set(docs):
-            raise ValueError("incomplete collection")
+            raise InvalidSnapshot("incomplete collection")
     for pid, doc, section, kind, first, last, count in rows["parents"]:
         if not 0 <= first <= last < first + 4 or section and sections[section] != doc:
-            raise ValueError("invalid parent extent")
+            raise InvalidSnapshot("invalid parent extent")
         if private and (not 0 < count <= parent_limit or section is None and first != last):
-            raise ValueError("invalid parent bound")
+            raise InvalidSnapshot("invalid parent bound")
         parents[pid] = (doc, section, first, last)
     spans = defaultdict(list)
     for key, pos, eid, a, b in rows["chunk_spans"]:
         if pos != len(spans[key]):
-            raise ValueError("unordered chunk spans")
+            raise InvalidSnapshot("unordered chunk spans")
         spans[key].append((eid, a, b))
     coverage = defaultdict(int)
     families = defaultdict(list)
@@ -228,18 +229,18 @@ def verify(rows, source, windows=None):
     for _, key, doc, ordinal, pid, count, sha, text in sorted(rows["chunks"], key=lambda r: (r[2], r[3])):
         owner, section, first, last = parents[pid]
         if owner != doc or ordinal != positions[doc] or not first <= ordinal <= last:
-            raise ValueError("invalid chunk order or containment")
+            raise InvalidSnapshot("invalid chunk order or containment")
         positions[doc] += 1
         families[pid].append(ordinal)
         family_ids[pid].append(key)
         if not private and (len(spans[key]) != 1 or pid != key or first != last):
-            raise ValueError("expected a single native source")
+            raise InvalidSnapshot("expected a single native source")
         if not spans[key]:
-            raise ValueError("missing source extent")
+            raise InvalidSnapshot("missing source extent")
         last_id, _, end = spans[key][-1]
         cursor = (elements[last_id][1], end)
         if doc in previous_end and cursor <= previous_end[doc]:
-            raise ValueError("non-progressing chunk extent")
+            raise InvalidSnapshot("non-progressing chunk extent")
         previous_end[doc] = cursor
         parts = []
         previous = None
@@ -249,22 +250,22 @@ def verify(rows, source, windows=None):
                     or not 0 <= a < b <= len(raw) or a > coverage[eid]
                     or previous is not None and (previous != i - 1 or a or not complete
                                                  or page_range != data.get("page_range"))):
-                raise ValueError("invalid chunk source extent")
+                raise InvalidSnapshot("invalid chunk source extent")
             coverage[eid] = max(b, coverage[eid])
             previous, complete, page_range = i, b == len(raw), data.get("page_range")
             parts.append(raw[a:b])
         if not text.strip() or "\n".join(parts) != text or sha256(text.encode()).hexdigest() != sha:
-            raise ValueError("chunk reconstruction failed")
+            raise InvalidSnapshot("chunk reconstruction failed")
         if windows:
             expected = eid if text == raw else digest([eid, a, b, windows["tokenizer"], windows["limit"]])
             if key != expected or not 0 < count <= windows["limit"]:
-                raise ValueError("native window identity or count mismatch")
+                raise InvalidSnapshot("native window identity or count mismatch")
         if private and (key != digest([doc, boundary, spans[key]]) or not 0 < count <= source["boundaries"]["limit"]):
-            raise ValueError("chunk identity or token count mismatch")
+            raise InvalidSnapshot("chunk identity or token count mismatch")
     if private and any(k != digest(["parent-v1", doc, family_ids[k]]) for k, (doc, *_) in parents.items()):
-        raise ValueError("parent identity mismatch")
+        raise InvalidSnapshot("parent identity mismatch")
     if any(families[k] != list(range(a, b + 1)) for k, (_, _, a, b) in parents.items()):
-        raise ValueError("incomplete parent")
+        raise InvalidSnapshot("incomplete parent")
     if any(data.get("eligible", True) and coverage[k] != len(text) for k, (_, _, _, text, data) in elements.items()):
-        raise ValueError("incomplete source coverage")
+        raise InvalidSnapshot("incomplete source coverage")
     return docs, originals

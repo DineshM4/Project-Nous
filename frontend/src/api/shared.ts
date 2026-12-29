@@ -1,3 +1,4 @@
+import limits from '../limits.json'
 import { z } from 'zod'
 
 export const id = z.string().min(1)
@@ -17,3 +18,7 @@ export const vectorMessages = {
 }
 export const vectorError = z.enum(Object.keys(vectorMessages) as (keyof typeof vectorMessages)[]).nullish()
 export const retiredMessage = 'This encoder is retired. Create a new collection and import your PDFs.'
+
+export function candidatePool(k: number, rerank: boolean) {
+  return rerank ? Math.max(limits.rerankPool, k) : k
+}

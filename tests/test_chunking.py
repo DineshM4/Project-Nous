@@ -43,7 +43,7 @@ def build(doc, config, *, tokenizer):
     return chunk_document(doc, config, budget=TokenBudget(tokenizer, config.limit))
 
 
-def fake_vectors(monkeypatch, axes=None, truncated=0):
+def fake_vectors(monkeypatch, axes=None):
     calls = []
 
     def encode(texts, *, query, contract=None):
@@ -51,7 +51,7 @@ def fake_vectors(monkeypatch, axes=None, truncated=0):
         calls.append(texts)
         vectors = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
         vectors[np.arange(len(texts)), axes if axes is not None else 0] = 1
-        return vectors, truncated
+        return vectors
 
     monkeypatch.setattr(dense, "encode", encode)
     return calls
@@ -180,8 +180,12 @@ def test_semantic_hard_cap_and_failure(tokenizer, monkeypatch):
     result = build(doc, config, tokenizer=tokenizer)
     verify(doc, result, tokenizer, 6)
     assert result.short_ordinals == [2] and len(calls) == 1
-    fake_vectors(monkeypatch, truncated=1)
-    with pytest.raises(ValueError, match="truncated"):
+
+    def too_long(*args, **kwargs):
+        raise dense.InputTooLong()
+
+    monkeypatch.setattr(dense, "encode", too_long)
+    with pytest.raises(dense.InputTooLong):
         build(doc, config, tokenizer=tokenizer)
 
 
@@ -268,7 +272,7 @@ def test_native_profiles(monkeypatch, tokenizer, profile, cap, overlap, preset):
 
     def encode(texts, *, query, contract):
         models.append(contract["key"])
-        return np.eye(len(texts), contract["width"], dtype=np.float32), 0
+        return np.eye(len(texts), contract["width"], dtype=np.float32)
 
     monkeypatch.setattr(dense, "encode", encode)
     config = ChunkConfig(profile=profile, preset=preset)

@@ -1,0 +1,15 @@
+{
+  "queryLength": 1024,
+  "topK": 50,
+  "rerankPool": 20,
+  "depth": 100,
+  "rrf": 1000,
+  "defaultRrf": 60,
+  "minContext": 10,
+  "maxContext": 32768,
+  "defaultContext": 1024,
+  "pairTokens": 512,
+  "pdfMiB": 32,
+  "pdfPages": 100,
+  "chunkTokens": { "minilm": 224, "bge-base": 384 }
+}

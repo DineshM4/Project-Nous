@@ -42,6 +42,14 @@ class AcquisitionError(Exception):
     """An input could not be acquired or verified against the manifest."""
 
 
+class DownloadFailed(AcquisitionError):
+    """The requested document could not be downloaded."""
+
+
+class DocumentTooLarge(AcquisitionError):
+    """The download exceeds the import limit."""
+
+
 class RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -266,7 +274,7 @@ def _receive(library, key, reference, chunks, media_type, length, resolved_url=N
     if media_type.partition(";")[0].strip().lower() != "application/pdf":
         raise AcquisitionError("expected application/pdf")
     if length is not None and (type(length) is not int or not 0 < length <= MAX_PDF_BYTES):
-        raise AcquisitionError("invalid or excessive declared PDF length")
+        raise DocumentTooLarge("invalid or excessive declared PDF length")
 
     with NamedTemporaryFile(dir=library.staging, prefix=".intake-", suffix=".part") as output:
         hashed = sha256()
@@ -274,7 +282,7 @@ def _receive(library, key, reference, chunks, media_type, length, resolved_url=N
         for chunk in chunks:
             size += len(chunk)
             if size > MAX_PDF_BYTES:
-                raise AcquisitionError("PDF exceeds size limit")
+                raise DocumentTooLarge("PDF exceeds size limit")
             hashed.update(chunk)
             output.write(chunk)
         if not size or length is not None and size != length:
@@ -333,16 +341,16 @@ def import_arxiv(library: Library, key: str, reference: str, *, transport=None):
     def bounded(response):
         for chunk in response.iter_bytes():
             if monotonic() >= deadline:
-                raise AcquisitionError("PDF download timed out")
+                raise DownloadFailed("PDF download timed out")
             yield chunk
         if monotonic() >= deadline:
-            raise AcquisitionError("PDF download timed out")
+            raise DownloadFailed("PDF download timed out")
 
     try:
         with httpx.Client(timeout=SOCKET_TIMEOUT_SECONDS, trust_env=False, follow_redirects=False,
                           transport=transport) as client, client.stream("GET", url, headers=headers) as response:
             if response.status_code != 200 or str(response.url) != url:
-                raise AcquisitionError(f"arXiv download rejected (HTTP {response.status_code})")
+                raise DownloadFailed(f"arXiv download rejected (HTTP {response.status_code})")
             if response.headers.get("content-encoding", "identity").lower() != "identity":
                 raise AcquisitionError("encoded PDF response")
             declared = response.headers.get("content-length")
@@ -351,4 +359,4 @@ def import_arxiv(library: Library, key: str, reference: str, *, transport=None):
             return _receive(library, key, reference, bounded(response), response.headers.get("content-type", ""),
                             int(declared) if declared is not None else None, url, identifier)
     except httpx.HTTPError as error:
-        raise AcquisitionError("arXiv download failed") from error
+        raise DownloadFailed("arXiv download failed") from error

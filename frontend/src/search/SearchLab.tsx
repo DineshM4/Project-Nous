@@ -15,7 +15,7 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
 }) {
   const input = useRef<HTMLInputElement>(null)
   const results = useRef<HTMLElement>(null)
-  const { runs, draft, pending, error, execute, edit, resetRequest, setError } = useSearch(corpus, initial, refresh, () => {
+  const { runs, draft, pending, error, execute, edit, reject } = useSearch(corpus, initial, refresh, () => {
     if (document.activeElement?.closest('.examples')) results.current?.focus({ preventScroll: true })
   })
 
@@ -39,7 +39,7 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
   return <>
     <SearchForm catalog={catalog} corpus={corpus} select={select} explore={explore} initial={initial}
       onRewrite={onRewrite} input={input} hasRun={runs.length > 0} pending={pending}
-      onEdit={edit} resetRequest={resetRequest} setError={setError} execute={execute} />
+      onEdit={edit} reject={reject} execute={execute} />
     <section className="results" aria-label="Search results" tabIndex={-1} ref={results}>
       {error && <div className="error" role="alert">{error}{runs.length > 0 && ' Showing the last successful run.'}</div>}
       <div role="status" className="sr-only">{pending ? 'Searching…' : runs.length ?

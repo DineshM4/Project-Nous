@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Lock
 
 from ingestion import ingest_papers, scifact, library as catalog_db
+from ingestion.errors import InvalidSnapshot
 from ingestion.contracts import MIGRATION_REQUIRED, RETIRED_ENCODERS, ROOT
 
 from . import collections, dense, qdrant_index, retrieval
@@ -200,8 +201,11 @@ class BundleRegistry:
                             self.activate(state["id"])
                         except dense.RetiredEncoder:
                             self.retired.add("u_" + state["id"])
-                        except BUNDLE_ERRORS:
+                        except InvalidSnapshot:
                             collections.fail(library, state["id"], collections.VERIFICATION_FAILED)
+                        except BUNDLE_ERRORS as exc:
+                            # Leave the digest intact for re-verification on the next startup.
+                            logging.warning("Private build unavailable at startup (%s)", type(exc).__name__)
                 yield
             finally:
                 self._verified.clear()

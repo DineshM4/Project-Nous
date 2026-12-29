@@ -15,7 +15,7 @@ from backend import (answers, cli, collections, dense, indexing, qdrant_index, r
                      rewriting, search_service, token_windows)
 from backend.api.schemas import CreateRequest
 from backend.app import create_app
-from ingestion import docling_parser
+from ingestion import docling_parser, errors
 from ingestion.contracts import Element, ElementLocation, Inspection, Section, checksum, digest
 from ingestion.ingest_papers import import_pdf
 from ingestion.library import Library, catalog, fingerprint as collection_fingerprint
@@ -53,7 +53,7 @@ def private(tmp_path, monkeypatch, toy_counter, service):
     monkeypatch.setattr(docling_parser, "inspect_document", lambda *args: inspection)
     monkeypatch.setattr(dense, "available", lambda spec: True)
     monkeypatch.setattr(dense, "encode", lambda texts, *, query, contract:
-                        (np.eye(len(texts), contract["width"], dtype=np.float32), 0))
+                        np.eye(len(texts), contract["width"], dtype=np.float32))
 
     return root, key, doc
 
@@ -284,6 +284,8 @@ def test_failed_rebuild_persists_requested_settings_across_restart(private, monk
     fingerprint = collection_fingerprint("sliding", "bge-base", "bge-base", [doc])
 
     def fail(*args, **kwargs):
+        if method == "read_original":
+            raise errors.SourceChanged("private failure detail")
         raise ValueError("private failure detail")
 
     with local_client(create_app({}, library_root=root)) as api:
@@ -582,9 +584,9 @@ def test_encoder_inputs(monkeypatch, key, width, limit, pooling, prompt):
         with pytest.raises(ValueError, match="empty"):
             dense.encode([" "], query=query, contract=spec)
         text = "x" * (limit - 2 - len(instruction))
-        matrix, truncated = dense.encode([text], query=query, contract=spec)
+        matrix = dense.encode([text], query=query, contract=spec)
         assert calls[-1] == [instruction + text]
-        assert matrix.shape == (1, width) and truncated == 0
+        assert matrix.shape == (1, width)
         with pytest.raises(dense.InputTooLong, match=str(limit)):
             dense.encode([text, text + "x"], query=query, contract=spec)
     config = qdrant_index.configuration({"dense": {"encoder": spec}})
@@ -711,12 +713,14 @@ def test_collection_fingerprint_pins_full_encoder(monkeypatch):
 
 
 @pytest.mark.parametrize("failure,code", [
-    (ValueError("missing offline model SECRET"), "assets_unavailable"),
-    (ValueError("Missing pinned SECRET tokenizer.json"), "assets_unavailable"),
+    (ValueError("Docling timed out SECRET"), "service_unavailable"),
+    (errors.ExtractionTimeout("unrelated wording SECRET"), "parser_timeout"),
+    (errors.AssetsUnavailable("missing offline model SECRET"), "assets_unavailable"),
+    (errors.AssetsUnavailable("Missing pinned SECRET tokenizer.json"), "assets_unavailable"),
     (dense.EncoderUnavailable("SECRET"), "encoder_unavailable"),
-    (ValueError("Docling memory limit on pages SECRET"), "memory_limit"),
-    (ValueError("Docling failed on pages SECRET"), "parser_failed"),
-    (ValueError("partial extraction, retry before indexing"), "parser_failed"),
+    (errors.ExtractionMemoryLimit("Docling memory limit on pages SECRET"), "memory_limit"),
+    (errors.ExtractionFailed("Docling failed on pages SECRET"), "parser_failed"),
+    (errors.ExtractionFailed("partial extraction, retry before indexing"), "parser_failed"),
 ])
 def test_public_build_error(failure, code):
     actual, message = collections.diagnosis(failure)
@@ -729,7 +733,7 @@ def test_build_diagnosis_and_retry(private, monkeypatch):
     path = "/collections/" + key
 
     def fail(*args):
-        raise ValueError("Docling timed out on pages SECRET")
+        raise errors.ExtractionTimeout("Docling timed out on pages SECRET")
 
     with local_client(create_app({}, library_root=root)) as api:
         assert api.get(path).json()["status"] == "dirty"
@@ -849,6 +853,11 @@ def test_rejected_writes_keep_unchanged_alias(private, monkeypatch):
         original = api.post(path + "/build", json={}).json()["bundle_id"]
         bad = api.post(path + "/documents", content=b"SECRET", headers={"Content-Type": "application/pdf"})
         assert bad.status_code == 422 and "SECRET" not in bad.text
+        with monkeypatch.context() as patch:
+            patch.setattr(Library, "read_original", denied)
+            response = api.get(path + "/documents/" + doc + "/source")
+            assert response.status_code == 503 and "SECRET" not in response.text
+            assert response.json()["error"]["code"] == "service_unavailable"
         monkeypatch.setattr(Library, "remove", denied)
         response = api.delete(path + "/documents/" + doc)
         assert response.status_code == 503 and "SECRET" not in response.text
@@ -1041,3 +1050,44 @@ def test_private_legacy_import_rollback_and_resume(private, service, monkeypatch
     with pytest.raises(ValueError, match="not ready"):
         run("rollback", key)
     assert (source / "documents.npy").exists() and run("list")[0]["active_digest"] is None
+
+
+@pytest.mark.parametrize("failure", [MemoryError, PermissionError, ImportError, TypeError, ValueError])
+def test_startup_failure_preserves_build_for_next_start(private, monkeypatch, failure):
+    root, key, _ = private
+    with catalog(root) as lib:
+        active = collections.build(lib, key)["bundle_id"]
+
+    def unavailable(*args, **kwargs):
+        raise failure("SECRET")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(registry, "open_index", unavailable)
+        with local_client(create_app({}, library_root=root)) as api:
+            assert api.get("/search/catalog").json() == []
+            assert api.post("/search", json=query(key)).status_code == 409
+            card = api.get("/collections/" + key).json()
+            assert card["status"] != "ready" and "SECRET" not in card["last_error"]
+    with catalog(root) as lib:
+        assert lib.collection(key)["active_digest"] == active
+    with local_client(create_app({}, library_root=root)) as api:
+        assert api.get("/search/catalog").json()[0]["bundle_id"] == active
+
+
+def test_startup_rejects_confirmed_corruption(private):
+    root, key, _ = private
+    with catalog(root) as lib:
+        collections.build(lib, key)
+        (collections.active_path(lib, key) / "index.sqlite").write_bytes(b"broken")
+    with local_client(create_app({}, library_root=root)) as api:
+        assert api.get("/search/catalog").json() == []
+    with catalog(root) as lib:
+        assert lib.collection(key)["active_digest"] is None
+
+
+def test_qdrant_failure_boundary(monkeypatch):
+    monkeypatch.setattr(qdrant_index, "client", object)
+    with pytest.raises(qdrant_index.Unavailable), qdrant_index._service():
+        raise ConnectionError()
+    with pytest.raises(TypeError), qdrant_index._service():
+        raise TypeError()

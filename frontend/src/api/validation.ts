@@ -1,7 +1,7 @@
 import type { z } from 'zod'
 import fixture from '../../../tests/fixtures/search/manifest.json'
 import type { Bundle, Hit, Run } from './search'
-import { digest, type slice } from './shared'
+import { candidatePool, digest, type slice } from './shared'
 
 function validSource(h: Pick<Hit, 'document_id' | 'locator' | 'text'>, corpus: Bundle) {
   const loc = h.locator
@@ -33,7 +33,7 @@ function validBranches(run: Run) {
   if (!!branches.dense !== (c.mode !== 'lexical') || !!branches.lexical !== (c.mode !== 'dense') ||
       !!encoder !== (!!branches.dense || c.mmr_lambda !== null) || (!encoder && run.query_truncated)) return false
   // Validate trace links. The ranker owns scoring, fusion and tie breaking.
-  const pool = c.rerank ? Math.max(20, c.k) : c.k
+  const pool = candidatePool(c.k, c.rerank)
   if (c.rerank !== !!run.reranker || c.rerank !== ('rerank' in run.timings_ms) ||
       (hybrid && (c.component_depth ?? 0) < pool)) return false
   const candidates = new Set<string>()

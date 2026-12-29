@@ -55,7 +55,7 @@ def unit_vectors(texts, *, query, contract):
     """Stand in for encoding when only publication or loading matters."""
     matrix = np.zeros((len(texts), contract["width"]), dtype=np.float32)
     matrix[:, 0] = 1
-    return matrix, 0
+    return matrix
 
 
 def assert_exact_hits(reference, hits, k):
@@ -112,7 +112,7 @@ class PointService:
 
     def get_collection(self, name):
         if name not in self.configs:
-            error = RuntimeError()
+            error = OSError()
             error.status_code = 404
             raise error
         return Object(status="green", optimizer_status="ok", config=self.configs[name],

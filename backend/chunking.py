@@ -235,10 +235,8 @@ def _group(text, units, budget, settings, vectors):
 def _embed(texts, result, spec):
     result.unit_count = len(texts)
     start = perf_counter()
-    matrix, truncated = dense.encode(texts, query=False, contract=spec)
+    matrix = dense.encode(texts, query=False, contract=spec)
     result.inference_seconds = perf_counter() - start
-    if truncated:
-        raise ValueError("semantic unit was truncated")
     dense.check_vectors(matrix, len(texts), spec["width"])
     return matrix
 

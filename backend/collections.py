@@ -1,25 +1,43 @@
 """Synchronous ownership, publication and recovery for private collection builds."""
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from ingestion import docling_parser, library as catalog
+from ingestion import errors, docling_parser, library as catalog
+from ingestion.errors import InvalidSnapshot
 from ingestion.contracts import MIGRATION_REQUIRED, digest
-from ingestion.ingest_papers import AcquisitionError
+from ingestion.ingest_papers import AcquisitionError, DocumentTooLarge, DownloadFailed
 from . import chunking, dense, indexing, qdrant_index, snapshot
 
 
 VERIFICATION_FAILED = "Build verification failed. Check originals and rebuild."
 
 
+class CollectionNotReady(InvalidSnapshot):
+    """Membership or status does not agree with the requested snapshot."""
+
+
+class EmptyCollection(ValueError):
+    """There are no originals to index."""
+
+
+class MigrationRequired(ValueError):
+    """Legacy vectors must be migrated before use."""
+
+
+class InvalidMigration(ValueError):
+    """A fixed, non-sensitive migration validation failure."""
+
+
 def _check_fingerprint(state, members):
     fingerprint = catalog.fingerprint(state["preset"], state["model"], state["chunk_profile"],
                                       [m["document_id"] for m in members])
     if state["fingerprint"] != fingerprint:
-        raise ValueError("collection fingerprint mismatch")
+        raise InvalidSnapshot("collection fingerprint mismatch")
 
 
 def inputs(library, key):
@@ -45,7 +63,7 @@ def _check_snapshot(key, state, members, meta):
             or source["dataset_id"] != "u_" + key or source["transform"] != "private-pdf-v1"
             or source["fingerprint"] != state["fingerprint"] or source["members"] != members
             or source["boundaries"]["preset"] != state["preset"] or model != state["model"]):
-        raise ValueError("stale collection, rebuild required")
+        raise CollectionNotReady("stale collection, rebuild required")
 
 
 def chunk_settings(meta):
@@ -57,11 +75,16 @@ def chunk_settings(meta):
                 boundary_inputs=meta["source"].get("boundary_inputs"))
 
 
-def active_path(library, key):
+def active_state(library, key):
     state = library.collection(key)
     catalog.check_writable(state)
     if state["status"] != "ready" or not state["active_digest"]:
-        raise ValueError("collection is not ready")
+        raise CollectionNotReady("collection is not ready")
+    return state
+
+
+def active_path(library, key):
+    state = active_state(library, key)
     return library.build_path(key, state["active_digest"])
 
 
@@ -83,40 +106,31 @@ def _reuse(library, key, state, members, parser):
 
 def diagnosis(exc):
     """Translate local failures to fixed public text. Never interpolate paths or parser output."""
-    reason = str(exc)
-    if reason.startswith("legacy dense build"):
+    if isinstance(exc, MigrationRequired):
         return "migration_required", "Run library migrate --dry-run before importing the legacy build into Qdrant."
-    if reason == MIGRATION_REQUIRED:
+    if isinstance(exc, errors.RetiredEncoder):
         return "retired_encoder", MIGRATION_REQUIRED
-    if reason in ("unowned private build", "expected an active imported build", "rollback SQLite mismatch",
-                  "legacy matrix checksum mismatch", "legacy vector row alignment mismatch",
-                  "incompatible legacy manifest or row map", "legacy vector shape mismatch",
-                  "expected a v3 dense source, lexical builds need no migration"):
-        return "migration_invalid", reason
-    if reason in ("resolve the pending build before migration or rollback", "legacy rollback source unavailable",
-                  "legacy source changed during import", "incompatible legacy tokenizer"):
-        return "migration_invalid", reason
-    if reason == "library is busy":
+    if isinstance(exc, InvalidMigration):
+        return "migration_invalid", "Check the legacy build, ownership and pending settings before retrying."
+    if isinstance(exc, errors.LibraryBusy):
         return "busy", "Stop the other library process and retry."
-    if reason == "cannot build an empty collection":
+    if isinstance(exc, EmptyCollection):
         return "invalid_request", "Import a document before building."
-    if reason in ("unknown private collection", "unknown private document"):
+    if isinstance(exc, errors.ResourceMissing):
         return "not_found", "Check the collection and document IDs with library list and library members."
+    if isinstance(exc, DownloadFailed):
+        return "download_failed", "Check the arXiv link and connection or import a local PDF."
+    if isinstance(exc, DocumentTooLarge):
+        return "too_large", "Choose a PDF up to 32 MiB."
     if isinstance(exc, AcquisitionError):
-        if reason.startswith(("arXiv download", "PDF download timed out")):
-            return "download_failed", "Check the arXiv link and connection or import a local PDF."
-        if "exceeds size" in reason or "excessive declared" in reason:
-            return "too_large", "Choose a PDF up to 32 MiB."
         return "invalid_document", "Check the link or choose an unencrypted text PDF with at most 100 pages."
-    if isinstance(exc, MemoryError) or isinstance(exc.__cause__, MemoryError) or reason.startswith(
-            ("insufficient available memory", "Docling memory limit")):
+    if isinstance(exc, (MemoryError, errors.ExtractionMemoryLimit)) or isinstance(exc.__cause__, MemoryError):
         return "memory_limit", "Free memory or use a smaller PDF, then retry."
-    if reason.startswith("Docling timed out"):
+    if isinstance(exc, errors.ExtractionTimeout):
         return "parser_timeout", "Extraction timed out. Try a smaller PDF."
     if isinstance(exc, ImportError) and exc.name in ("pypdfium2", "httpx"):
         return "intake_unavailable", "Install the intake or ingestion group before importing."
-    if reason.startswith(("missing offline model", "incorrect cached file", "Missing pinned",
-                          "install the ingestion dependency")) or "tokenizer checksum mismatch" in reason:
+    if isinstance(exc, errors.AssetsUnavailable):
         return "assets_unavailable", "Install the ingestion group and verify pinned Docling and tokenizer files."
     if isinstance(exc, dense.EncoderUnavailable):
         return "encoder_unavailable", "Check the local-model group and pinned encoder files."
@@ -126,14 +140,14 @@ def diagnosis(exc):
         if isinstance(exc, qdrant_index.Stale):
             return "vector_stale", "Qdrant verification failed. Check ownership and rebuild or restore a backup."
         return "qdrant_unavailable", "Check local Qdrant and the pinned client, then retry."
-    if reason.startswith(("stored original", "stored document")):
+    if isinstance(exc, errors.SourceChanged):
         return "source_changed", "Verify the original PDF against a backup before retrying."
-    if "Docling" in reason or reason.startswith(("partial extraction", "unsupported extraction",
-                                               "incomplete page ranges", "non-contiguous page ranges",
-                                               "provenance outside reported physical pages")):
+    if isinstance(exc, errors.ExtractionFailed):
         return "parser_failed", "Extraction failed. Inspect the PDF and check Docling before retrying."
-    if reason in ("collection is not ready", "stale collection, rebuild required"):
+    if isinstance(exc, CollectionNotReady):
         return "stale_bundle", "Check the originals and rebuild the collection before searching."
+    if isinstance(exc, errors.CleanupFailed):
+        return "cleanup_failed", "Check membership and retry pending library cleanup."
     return "service_unavailable", "Check collection settings, originals and local dependencies, then retry."
 
 
@@ -148,8 +162,11 @@ def recover(library, key):
     try:
         with indexing.open_index(active_path(library, key)) as index:
             verify_active(library, key, index.manifest)
-    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+    except InvalidSnapshot:
         fail(library, key, VERIFICATION_FAILED)
+    except (OSError, ValueError, sqlite3.Error, MemoryError, ImportError) as exc:
+        # Registration and CLI access independently verify the build before use.
+        logging.warning("Could not recheck interrupted build (%s)", type(exc).__name__)
 
 
 def track(library, key, meta):
@@ -240,16 +257,26 @@ def interrupted(library, key, exc):
 def build(library, key, *, preset=None, model=None, chunk_profile=None):
     """Keep current settings and digest intact until a verified publication commits."""
     previous = library.collection(key)
+    desired = resolve_build(library, key, previous, preset=preset, model=model, chunk_profile=chunk_profile)
+    return build_resolved(library, key, previous, desired)
+
+
+def resolve_build(library, key, previous, *, preset=None, model=None, chunk_profile=None):
     catalog.check_writable(previous)
     retry = library.pending(key) if preset is model is chunk_profile is None else None
     settings = retry or previous
     preset = settings["preset"] if preset is None else preset
     model = settings["model"] if model is None else model
     profile = catalog.resolve_profile(model, preset, chunk_profile, previous=settings)
-    desired = dict(preset=preset, model=model, chunk_profile=profile)
+    return dict(preset=preset, model=model, chunk_profile=profile)
+
+
+def build_resolved(library, key, previous, desired):
+    """Apply settings resolved under the same catalog lock, after API preflight."""
+    preset, model, profile = desired["preset"], desired["model"], desired["chunk_profile"]
     config = chunking.ChunkConfig(preset=preset, profile=profile)
     if not library.members(key):
-        raise ValueError("cannot build an empty collection")
+        raise EmptyCollection("cannot build an empty collection")
     begin(library, key, desired)
     try:
         library.cleanup()
@@ -263,7 +290,7 @@ def build(library, key, *, preset=None, model=None, chunk_profile=None):
             doc = member["document_id"]
             inspection = (cached and cached.get(doc)) or docling_parser.inspect_document(library, key, doc)
             if any(w.startswith("partial_extraction:") for w in inspection.warnings):
-                raise ValueError("partial extraction, retry before indexing")
+                raise errors.ExtractionFailed("partial extraction, retry before indexing")
             result = chunking.chunk_document(inspection, config, budget=budget)
             metadata = dict(title=inspection.title or member["reference"], attribution=member["reference"],
                             license="Unknown", reuse="Private collection")

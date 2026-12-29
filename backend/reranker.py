@@ -28,7 +28,7 @@ class PairTooLong(ValueError):
 def load():
     try:
         return _load()
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
         raise Unavailable("Check the local-model group and pinned MiniLM cross-encoder files.") from exc
 
 
@@ -60,7 +60,7 @@ def score(query, passages):
                                    show_progress_bar=False, convert_to_numpy=True)
         except PairTooLong:
             raise
-        except Exception as exc:
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
             raise Unavailable("MiniLM cross-encoder scoring failed.") from exc
     if (not isinstance(logits, np.ndarray) or logits.shape != (len(passages),)
             or logits.dtype.kind != "f" or not np.isfinite(logits).all()):

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { failureMessage } from '../api/client'
 import { loadCatalog, type Bundle } from '../api/search'
 
 export function useCatalog(alias: string, select: (alias: string) => void) {
@@ -26,8 +27,7 @@ export function useCatalog(alias: string, select: (alias: string) => void) {
         if (!items.some(b => b.bundle_alias === alias)) select(items[0].bundle_alias)
         setError('')
       } catch (err) {
-        if (!signal.aborted) setError(err instanceof Error && !(err instanceof TypeError)
-          ? err.message : 'Check the local service.')
+        if (!signal.aborted) setError(failureMessage(err, 'Check the local service.'))
       } finally {
         if (!signal.aborted) timer = window.setTimeout(check, 2000)
       }

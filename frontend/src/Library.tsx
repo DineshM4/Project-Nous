@@ -1,3 +1,5 @@
+import { failureMessage } from './api/client'
+import limits from './limits.json'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { vectorMessages } from './api/shared'
 import { change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './api/library'
@@ -11,7 +13,7 @@ function selection(items: Collection[], alias: string) {
 }
 
 const title = (c: Collection) => isPrivate(c) ? c.name : collectionNames.get(c.id) ?? c.name
-const failure = (e: unknown) => e instanceof Error && e.name === 'Error' ? e.message : 'Could not read the library. Check the local service.'
+const failure = (e: unknown) => failureMessage(e, 'Could not read the library. Check the local service.')
 
 function Settings({ collection }: { collection?: Collection }) {
   if (collection?.pending) collection = { ...collection, ...collection.pending }
@@ -33,8 +35,8 @@ function Settings({ collection }: { collection?: Collection }) {
     </div>
     {!lexical && model === 'bge-base' && preset === 'structure' &&
       <label>Chunk profile<select name="chunk_profile" defaultValue={profile}>
-        <option value="minilm">Shared · 224 tokens</option>
-        <option value="bge-base">Native · 384 tokens</option>
+        <option value="minilm">Shared · {limits.chunkTokens.minilm} tokens</option>
+        <option value="bge-base">Native · {limits.chunkTokens['bge-base']} tokens</option>
       </select></label>}
     <label className="lexical-only"><input type="checkbox" name="lexical" checked={lexical}
       onChange={e => setLexical(e.target.checked)} /> Lexical only</label>
@@ -211,7 +213,7 @@ export function Library({ alias, select, explore }: {
             <h3>Papers</h3>
             {editable && <Dialog label="Import paper" action="outline">
               <form name="upload" onSubmit={submit}>
-                <label>PDF · up to 32 MiB and 100 pages<input type="file" name="pdf" required accept="application/pdf" /></label>
+                <label>PDF · up to {limits.pdfMiB} MiB and {limits.pdfPages} pages<input type="file" name="pdf" required accept="application/pdf" /></label>
                 <button className="run-search">Import PDF</button>
               </form>
               <form name="arxiv" onSubmit={submit}>

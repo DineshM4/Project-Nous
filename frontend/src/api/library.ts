@@ -1,5 +1,6 @@
+import limits from '../limits.json'
 import { z } from 'zod'
-import { json } from './client'
+import { ApiError, json } from './client'
 import { backend, digest, id, mode, offset, positive, retiredMessage, slice, vectorError, vectorMessages } from './shared'
 
 const member = z.object({
@@ -57,8 +58,8 @@ const libraryMessages = {
   busy: 'The library is busy. Retry when the current operation finishes.',
   forbidden: 'Use the local application origin.',
   invalid_request: 'Check the collection settings or arXiv link.',
-  invalid_document: 'Check the link or choose an unencrypted PDF with selectable text and up to 100 pages.',
-  too_large: 'Choose a PDF up to 32 MiB or a shorter arXiv link.',
+  invalid_document: 'Check the link or choose an unencrypted PDF with selectable text and up to ' + limits.pdfPages + ' pages.',
+  too_large: 'Choose a PDF up to ' + limits.pdfMiB + ' MiB or a shorter arXiv link.',
   invalid_type: 'Choose a PDF or enter an HTTPS arXiv link.',
   service_unavailable: 'Check local dependencies and source files, then retry.',
   not_found: 'This resource is no longer available. Refresh the library.',
@@ -77,7 +78,7 @@ export async function members(c: Collection, signal: AbortSignal) {
   const current = collection.parse(body)
   const docs = detail.parse(body).members
   if (current.id !== c.id || current.active_digest !== c.active_digest || current.status !== c.status ||
-      docs.length !== c.member_count) throw new Error('Collection changed. Refresh the library.')
+      docs.length !== c.member_count) throw new ApiError('Collection changed. Refresh the library.')
   return docs
 }
 
@@ -88,7 +89,7 @@ export async function inspect(c: Collection, doc: Member, signal: AbortSignal) {
   if (info.document_id !== doc.document_id || info.sha256 !== doc.sha256 || data.bundle_id !== c.active_digest ||
       info.elements.some((e, i) => e.ordinal !== i) || data.children.some((child, i) =>
         child.ordinal !== i || child.spans.some(s => !elements.has(s.element_id)))) {
-    throw new Error('The inspection does not match this document. Refresh the library.')
+    throw new ApiError('The inspection does not match this document. Refresh the library.')
   }
   return data
 }

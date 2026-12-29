@@ -656,3 +656,18 @@ test('same-build service changes preserve the Lab draft, filter and last run', a
   const next = await submit(page, walkthrough.query)
   expect(next.config).toMatchObject({ mode: 'hybrid', dense_backend: 'qdrant', document_ids: [filter], mmr_lambda: 0.7 })
 })
+
+test('distinguish unreadable JSON, HTTP failure and network failure without showing raw details', async ({ page }) => {
+  const query = page.getByRole('searchbox')
+  const alert = page.getByRole('alert')
+  for (const [status, message] of [[200, 'invalid JSON'], [503, 'HTTP 503'], [0, 'Check the local service']] as const) {
+    await page.route('**/search', route => status
+      ? route.fulfill({ status, body: 'SECRET', contentType: 'application/json' })
+      : route.abort(), { times: 1 })
+    await query.fill('inference ' + status)
+    await query.press('Enter')
+    await expect(alert).toContainText(message)
+    await expect(alert).not.toContainText('SECRET')
+  }
+  await submit(page, walkthrough.query)
+})

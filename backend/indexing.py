@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from ingestion import ingest_papers, scifact
+from ingestion.errors import InvalidSnapshot
 from ingestion.contracts import MAX_BLOCK_UTF8_BYTES, PaperLocation, RecordLocation, checksum, digest
 
 from . import dense, qdrant_index, snapshot
@@ -82,19 +83,19 @@ def _check_native(source, documents, passages):
 def _verify_rows(db, meta):
     rows = snapshot.read_rows(db)
     if db.execute("PRAGMA foreign_key_check").fetchone() or digest(rows) != meta["chunks_sha256"]:
-        raise ValueError("snapshot foreign key or logical checksum mismatch")
+        raise InvalidSnapshot("snapshot foreign key or logical checksum mismatch")
     documents, originals = snapshot.verify(rows, meta["source"], meta.get("dense", {}).get("native_windows"))
     if originals:
         _check_native(meta["source"], documents, originals)
         originals.sort(key=lambda p: p["passage_id"])
         if digest([documents, originals]) != meta["records_sha256"]:
-            raise ValueError("source record checksum mismatch")
+            raise InvalidSnapshot("source record checksum mismatch")
     elif meta["records_sha256"] != meta["chunks_sha256"]:
-        raise ValueError("private source checksum mismatch")
+        raise InvalidSnapshot("private source checksum mismatch")
     ids = tuple(row[1] for row in rows["chunks"])
     if (len(documents) != meta["document_count"] or len(ids) != meta["passage_count"]
             or ids != tuple(sorted(ids)) or not ids or digest(ids) != meta["row_map_sha256"]):
-        raise ValueError("lexical bundle row map or source version mismatch")
+        raise InvalidSnapshot("lexical bundle row map or source version mismatch")
     return ids, tuple(row[2] for row in rows["chunks"])
 
 
@@ -104,26 +105,26 @@ def _read_artifacts(directory):
     names = {p.name for p in files}
     base = {"index.sqlite", "bundle.json"}
     if directory.is_symlink() or names not in (base, base | {"documents.npy"}):
-        raise ValueError("expected a complete SQLite bundle")
+        raise InvalidSnapshot("expected a complete SQLite bundle")
     path = directory / "index.sqlite"
     manifest_path = directory / "bundle.json"
     if any(p.is_symlink() or not p.is_file() for p in files):
-        raise ValueError("bundle artifacts must be regular files")
+        raise InvalidSnapshot("bundle artifacts must be regular files")
     meta = json.loads(manifest_path.read_bytes())
     if not isinstance(meta, dict) or not isinstance(meta.get("source"), dict):
-        raise ValueError("invalid lexical bundle manifest")
+        raise InvalidSnapshot("invalid lexical bundle manifest")
     if (meta.get("version") == 3 and "dense" in meta) != ("documents.npy" in names):
-        raise ValueError("incomplete dense bundle or unexpected vector file")
+        raise InvalidSnapshot("incomplete dense bundle or unexpected vector file")
     if not isinstance(meta["source"].get("boundaries", {}), dict):
-        raise ValueError("invalid source boundaries")
+        raise InvalidSnapshot("invalid source boundaries")
     if "dense" in meta and (not isinstance(meta["dense"], dict)
                             or not isinstance(meta["dense"].get("native_windows", {}), dict)):
-        raise ValueError("invalid dense manifest")
+        raise InvalidSnapshot("invalid dense manifest")
     dataset = meta["source"].get("dataset_id")
     if not isinstance(dataset, str) or not dataset.strip():
-        raise ValueError("missing dataset ID")
+        raise InvalidSnapshot("missing dataset ID")
     if meta.get("mode") != "lexical" or meta.get("tokenizer") != "unicode61" or meta.get("version") not in (3, 4):
-        raise ValueError("incompatible bundle, rebuild into schema v3 lexical or v4 dense")
+        raise InvalidSnapshot("incompatible bundle, rebuild into schema v3 lexical or v4 dense")
     if meta["version"] == 4:
         info = meta.get("dense", {})
         dense.profile(info.get("encoder"))
@@ -134,14 +135,14 @@ def _read_artifacts(directory):
                 or not re.fullmatch("[0-9a-f]{64}", info.get("base", ""))
                 or not re.fullmatch("[0-9a-f]{64}", meta.get("vectors_sha256", ""))
                 or meta.get("manifest_sha256") != digest({k: v for k, v in meta.items() if k != "manifest_sha256"})):
-            raise ValueError("dense manifest changed")
+            raise InvalidSnapshot("dense manifest changed")
         identity = {k: v for k, v in meta.items() if k not in ("bundle_id", "vectors_sha256", "manifest_sha256")}
     else:
         identity = {k: v for k, v in meta.items() if k != "bundle_id"}
         if "dense" in meta:
             dense.profile(meta["dense"]["encoder"])
     if meta.get("bundle_id") != digest(identity) or checksum(path) != meta.get("sqlite_sha256"):
-        raise ValueError("lexical bundle checksum mismatch")
+        raise InvalidSnapshot("lexical bundle checksum mismatch")
     return meta
 
 
@@ -291,9 +292,7 @@ def _encode(index, source, output, spec, base, windows, track):
     def batches():
         cursor = index.db.execute("SELECT text FROM chunks ORDER BY rowid")
         while texts := cursor.fetchmany(spec["batch_size"]):
-            batch, count = dense.encode([text for text, in texts], query=False, contract=spec)
-            if count:
-                raise ValueError("truncated documents are prohibited")
+            batch = dense.encode([text for text, in texts], query=False, contract=spec)
             dense.check_vectors(batch, len(texts), spec["width"])
             yield batch
 

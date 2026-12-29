@@ -12,7 +12,7 @@ from ingestion.contracts import ROOT, MIGRATION_REQUIRED, RETIRED_ENCODERS, Coll
 from ingestion.library import DEFAULT_MODEL, DEFAULT_ROOT
 from ingestion.ingest_papers import FIXTURE, PAPERS, AcquisitionError, acquire_papers, pdf_manifest
 
-from . import dense, indexing, qdrant_index, reranker, retrieval
+from . import collections, dense, indexing, qdrant_index, reranker, retrieval
 from .context import DEFAULT_CONTEXT_TOKENS, search_with_context
 
 
@@ -118,7 +118,6 @@ def run_library(args):
     from ingestion.ingest_papers import import_arxiv, import_pdf
     from ingestion.library import catalog, check_writable, resolve_profile
 
-    from . import collections
 
     if args.action in ("migrate", "rollback"):
         from . import migration
@@ -129,7 +128,7 @@ def run_library(args):
             return migration.migrate(None, None, dry_run=args.dry_run, library=library, key=args.collection)
 
     with catalog(args.root) as library:
-        if args.action in ("build", "verify", "search", "import", "remove", "inspect", "chunks"):
+        if args.action in ("import", "remove", "inspect", "chunks"):
             check_writable(library.collection(args.collection))
         if args.action == "build":
             meta = collections.build(library, args.collection, preset=args.preset, model=args.model,
@@ -226,13 +225,13 @@ def verify_index(index):
     if index.dense:
         return dict(index.manifest, qdrant=qdrant_index.verify(index))
     if "dense" in index.manifest:
-        raise ValueError("legacy dense build. Run migrate --dry-run before importing it into Qdrant.")
+        raise collections.MigrationRequired("legacy dense build. Run migrate --dry-run before importing it into Qdrant.")
     return index.manifest
 
 
 def run_search(index, args):
     if "dense" in index.manifest and not index.dense and (args.mode != "lexical" or args.mmr_lambda is not None):
-        raise ValueError("legacy dense build. Migrate it to local Qdrant first.")
+        raise collections.MigrationRequired("legacy dense build. Migrate it to local Qdrant first.")
     trace = search_with_context(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
                                 mode=args.mode, component_depth=args.component_depth, rerank=args.rerank,
                                 rrf_constant=args.rrf_constant, dense_backend=args.dense_backend,
@@ -247,9 +246,7 @@ def main(argv=None):
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, ImportError, AcquisitionError, MemoryError,
             RuntimeError, IndexError) as error:
         if args.command == "library":
-            from .collections import diagnosis
-
-            message = diagnosis(error)[1]
+            message = collections.diagnosis(error)[1]
             if isinstance(error, reranker.Unavailable):
                 message = "Check the pinned cross-encoder files or turn off reranking."
             elif isinstance(error, (reranker.PairTooLong, dense.InputTooLong)):

@@ -149,3 +149,23 @@ def test_live_tests_reject_missing_or_production_port(monkeypatch, port):
 def test_empty_filter_never_becomes_global_search():
     with pytest.raises(ValueError, match="empty"):
         db.query(None, None, 10, [])
+
+
+@pytest.mark.parametrize("operation", ["verify", "read"])
+def test_failed_qdrant_operation_invalidates_verification(monkeypatch, operation):
+    rows = dense.DenseRows(("a",), ("p",), hashes=(b"old",))
+    index = SimpleNamespace(dense=rows, manifest={}, qdrant_collection="test")
+    monkeypatch.setattr(db, "_binding", lambda _: ({}, "test", {}))
+    monkeypatch.setattr(db, "client", object)
+
+    def broken(*args):
+        raise TypeError("internal fault")
+
+    monkeypatch.setattr(db, "_check", broken)
+    with pytest.raises(TypeError, match="internal fault"):
+        if operation == "verify":
+            db.verify(index)
+        else:
+            with db._verified(index):
+                broken()
+    assert index.qdrant_collection is None and rows.hashes is None

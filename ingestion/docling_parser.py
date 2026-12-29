@@ -9,6 +9,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
+from . import errors
 from .contracts import checksum
 
 RANGE_SIZE = 5
@@ -37,9 +38,9 @@ def prepare_assets(cache: Path, destination: Path):
             source = snapshot / name
             try:
                 if checksum(source) != expected:
-                    raise ValueError(f"incorrect cached file for {model}: {name}")
+                    raise errors.AssetsUnavailable(f"incorrect cached file for {model}: {name}")
             except OSError as error:
-                raise ValueError(f"missing offline model {model} at revision {revision}") from error
+                raise errors.AssetsUnavailable(f"missing offline model {model} at revision {revision}") from error
             link = destination / folder / name
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(source.resolve())
@@ -73,7 +74,7 @@ def _worker(first, last):
     source = DocumentStream(name="original.pdf", stream=BytesIO(sys.stdin.buffer.read()))
     result = converter.convert(source, page_range=(first, last), raises_on_error=False)
     if result.status.value not in ("success", "partial_success"):
-        raise ValueError("Docling conversion failed")
+        raise errors.ExtractionFailed("Docling conversion failed")
     json.dump({"document": result.document.export_to_dict(),
                "partial": bool(result.errors) or result.status.value != "success",
                "options": options.model_dump(mode="json", serialize_as_any=True, exclude={"artifacts_path"})}, sys.stdout)
@@ -83,7 +84,7 @@ def _run(source, first, last, artifacts):
     import psutil
 
     if psutil.virtual_memory().available < 3072 * MIB:
-        raise ValueError("insufficient available memory to start Docling")
+        raise errors.ExtractionMemoryLimit("insufficient available memory to start Docling")
     env = dict(os.environ, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
                OMP_NUM_THREADS="2", MKL_NUM_THREADS="2", TOKENIZERS_PARALLELISM="false")
     source.seek(0)
@@ -95,16 +96,16 @@ def _run(source, first, last, artifacts):
             worker = psutil.Process(process.pid)
             while process.poll() is None:
                 if time.monotonic() >= deadline:
-                    raise ValueError(f"Docling timed out on pages {first}-{last}")
+                    raise errors.ExtractionTimeout(f"Docling timed out on pages {first}-{last}")
                 try:
                     rss = sum(p.memory_info().rss for p in [worker, *worker.children(recursive=True)])
                 except psutil.NoSuchProcess:
                     continue
                 if rss > 1800 * MIB or psutil.virtual_memory().available < 2048 * MIB:
-                    raise ValueError(f"Docling memory limit on pages {first}-{last}")
+                    raise errors.ExtractionMemoryLimit(f"Docling memory limit on pages {first}-{last}")
                 time.sleep(0.2)
             if process.returncode:
-                raise ValueError(f"Docling failed on pages {first}-{last}, check ingestion environment and assets")
+                raise errors.ExtractionFailed(f"Docling failed on pages {first}-{last}, check ingestion environment and assets")
             output.seek(0)
             return json.load(output)
         finally:
@@ -120,7 +121,7 @@ def parser_identity():
         versions = {name: version(name) for name in ("docling", "docling-core", "docling-parse",
                                                    "docling-ibm-models", "pypdfium2", "torch", "torchvision")}
     except PackageNotFoundError as error:
-        raise ValueError("install the ingestion dependency group to inspect PDFs") from error
+        raise errors.AssetsUnavailable("install the ingestion dependency group to inspect PDFs") from error
     return dict(versions=versions, assets=ASSETS, range_size=RANGE_SIZE,
                 adapter=checksum(Path(__file__)), normalization=checksum(Path(elements.__file__)))
 
@@ -141,7 +142,7 @@ def inspect_document(library, key, document_id):
             last = min(first + RANGE_SIZE - 1, member["page_count"])
             result = _run(source, first, last, artifacts)
             if options is not None and result["options"] != options:
-                raise ValueError("inconsistent Docling configuration between ranges")
+                raise errors.ExtractionFailed("inconsistent Docling configuration between ranges")
             options = result["options"]
             ranges.append((first, last, result["document"], result["partial"]))
     config = dict(versions=versions, assets=ASSETS, range_size=RANGE_SIZE, options=options)

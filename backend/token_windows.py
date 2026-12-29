@@ -9,6 +9,8 @@ import tokenizers
 from huggingface_hub import try_to_load_from_cache
 from tokenizers import Tokenizer
 
+from ingestion.errors import AssetsUnavailable
+
 from . import dense
 
 
@@ -38,10 +40,10 @@ def _file_tokenizer(spec) -> Tokenizer:
     """Open just the checked tokenizer file, without importing inference or downloading."""
     path = try_to_load_from_cache(spec["model"], "tokenizer.json", revision=spec["tokenizer_revision"])
     if not isinstance(path, str):
-        raise ValueError(f"Missing pinned {spec['model']} tokenizer.json. See the offline model setup.")
+        raise AssetsUnavailable(f"Missing pinned {spec['model']} tokenizer.json. See the offline model setup.")
     data = Path(path).read_bytes()
     if sha256(data).hexdigest() != spec["files"]["tokenizer.json"]:
-        raise ValueError(f"{spec['model']} tokenizer checksum mismatch")
+        raise AssetsUnavailable(f"{spec['model']} tokenizer checksum mismatch")
     return Tokenizer.from_buffer(data)
 
 

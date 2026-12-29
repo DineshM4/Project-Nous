@@ -1,6 +1,7 @@
 """Run a search against one registered build, including optional rewrite and answer steps."""
 
 import hmac
+import logging
 import sqlite3
 from time import perf_counter
 
@@ -52,6 +53,7 @@ def execute(config: SearchRequest, request_id: str, entry: RegisteredBundle) -> 
             index = SearchIndex(db, entry.manifest, entry.rows)
             rewrite = rewriting.Rewrite(requested=False, effective_query=config.query)
             verification_ms = 0
+            resolved = None
             if config.rewrite:
                 resolved = retrieval.resolve_settings(db, config.mode, config.k, config.rerank, config.dense_backend,
                                                       config.component_depth, config.rrf_constant, config.document_ids)
@@ -76,7 +78,7 @@ def execute(config: SearchRequest, request_id: str, entry: RegisteredBundle) -> 
                     index, query, context_tokens=config.context_tokens, expansion=config.expansion,
                     mmr_lambda=config.mmr_lambda, mode=config.mode, top_k=config.k, document_ids=config.document_ids,
                     component_depth=config.component_depth, rrf_constant=config.rrf_constant,
-                    dense_backend=config.dense_backend, rerank=config.rerank)
+                    dense_backend=config.dense_backend, rerank=config.rerank, _resolved=resolved)
 
             started = perf_counter()
             try:
@@ -114,10 +116,12 @@ def execute(config: SearchRequest, request_id: str, entry: RegisteredBundle) -> 
         raise SearchFailure(code, 503, message)
     except (sqlite3.Error, OSError):
         raise SearchFailure("index_unavailable", 503, "The search index could not be read. Verify and restart.")
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        if isinstance(exc, ValueError) and str(exc).startswith((
-                "invalid document ID", "unknown document ID", "component depth", "fusion settings")):
-            raise SearchFailure("invalid_request", 422, "Check document IDs, component depth and RRF settings.")
+    except retrieval.InvalidSettings:
+        raise SearchFailure("invalid_request", 422, "Check document IDs, component depth and RRF settings.")
+    except (KeyError, IndexError, TypeError) as exc:
+        logging.error("Unexpected search failure (%s)", type(exc).__name__)
+        raise SearchFailure("service_unavailable", 500, "Search failed. Check the server logs.") from exc
+    except ValueError:
         raise SearchFailure("evidence_unavailable", 503, "Cannot verify evidence. Check the index and rebuild.")
     if not entry.ready() or ranked["bundle_id"] != entry.manifest["bundle_id"]:
         raise SearchFailure("stale_bundle", 409, "The index changed. Refresh the catalog.")

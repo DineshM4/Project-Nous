@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
-from ingestion import docling_parser, ingest_papers, library as catalog_db
+from ingestion import errors, docling_parser, ingest_papers
 from ingestion.contracts import MIGRATION_REQUIRED
 
 from .. import collections, snapshot
@@ -38,7 +38,9 @@ def collections_router(registry: BundleRegistry) -> APIRouter:
         if alias in registry.retired:
             state = dict(state, status="retired", last_error=MIGRATION_REQUIRED)
         if state["status"] == "ready" and (not entry or not entry.ready()):
-            state = dict(state, status="failed", active_digest=None, last_error="Build changed. Rebuild to verify.")
+            message = ("Build changed. Rebuild to verify." if entry else
+                       "Verification unavailable. Check local resources and restart.")
+            state = dict(state, status="failed", active_digest=None, last_error=message)
             entry = None
         capabilities = entry.capabilities() if entry else dict(modes=[], dense_backends=[])
         if entry and not state["last_error"] and (reason := entry.vector_problem()):
@@ -109,15 +111,15 @@ def collections_router(registry: BundleRegistry) -> APIRouter:
                 if not options.name.isprintable():
                     return error(request, "invalid_request", 422, "Use a printable collection name.")
                 try:
-                    catalog_db.resolve_profile(options.model, options.preset, options.chunk_profile)
-                except ValueError:
+                    created = library.create(**options.model_dump())
+                except errors.InvalidProfile:
                     return error(request, "invalid_request", 422, "Choose a compatible chunk profile.")
-                return summary(library.create(**options.model_dump()), details=True)
+                return summary(created, details=True)
             try:
                 state = library.collection(key)
                 if action in ("inspect", "source", "remove") and options is not None:
                     library.member(key, options)
-            except ValueError:
+            except errors.ResourceMissing:
                 return error(request, "not_found", 404, "Unknown private resource.")
             if action == "detail":
                 return summary(state, details=True)
@@ -129,9 +131,8 @@ def collections_router(registry: BundleRegistry) -> APIRouter:
                 return error(request, "busy", 409, "Wait for the build to finish, then refresh.")
             if action == "build":
                 try:
-                    catalog_db.resolve_profile(options.model or state["model"], options.preset or state["preset"],
-                                               options.chunk_profile, previous=state)
-                except ValueError:
+                    desired = collections.resolve_build(library, key, state, **options.model_dump())
+                except errors.InvalidProfile:
                     return error(request, "invalid_request", 422, "Choose a compatible chunk profile.")
             if action == "inspect":
                 return inspect_member(request, state, options)
@@ -156,13 +157,12 @@ def collections_router(registry: BundleRegistry) -> APIRouter:
                         registry.restore(alias, old)
                 return dict(result, cleanup_pending=collections.retire(library))
             if action == "build":
-                collections.build(library, key, model=options.model, preset=options.preset,
-                                  chunk_profile=options.chunk_profile)
+                collections.build_resolved(library, key, state, desired)
             entry = registry.activate(key)
             return dict(summary(library.collection(key), details=True), bundle_id=entry.manifest["bundle_id"],
                         cleanup_pending=collections.retire(library))
         except (ingest_papers.AcquisitionError, *BUNDLE_ERRORS) as exc:
-            if action == "source":
+            if action == "source" and isinstance(exc, FileNotFoundError):
                 return error(request, "not_found", 404, "Source unavailable.")
             code, message = collections.diagnosis(exc)
             if action == "build" and library is not None:
@@ -177,9 +177,8 @@ def collections_router(registry: BundleRegistry) -> APIRouter:
                             registry.activate(key)
                         except BUNDLE_ERRORS:
                             logging.warning("Published snapshot unavailable. Verify and restart.")
-            if action == "remove":
-                return error(request, "cleanup_failed", 503, "Check membership and retry pending library cleanup.")
-            status = {"too_large": 413, "invalid_document": 422, "stale_bundle": 409}.get(code, 503)
+            status = {"too_large": 413, "invalid_document": 422, "stale_bundle": 409,
+                      "busy": 409, "not_found": 404, "invalid_request": 422}.get(code, 503)
             return error(request, code, status, message)
         finally:
             registry.writer.release()

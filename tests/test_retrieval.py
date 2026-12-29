@@ -127,7 +127,7 @@ def vector_index(tmp_path, monkeypatch, service):
         values = np.zeros((len(texts), dense.MINILM["width"]), dtype=np.float32)
         for i, text in enumerate(texts):
             values[i, :2] = (1, 0) if query or "gamma" in text else (.6, .8)
-        return values, 0
+        return values
 
     monkeypatch.setattr(dense, "encode", fake)
     monkeypatch.setattr(dense, "available", lambda *a: True)
@@ -347,7 +347,7 @@ def test_filtered_rank_change_and_final_hydration(tmp_path, monkeypatch, model, 
         rows = np.zeros((len(texts), contract["width"]), dtype=np.float32)
         rows[:, 0] = 1 if query else [scores[t] for t in texts]
         rows[:, 1] = np.sqrt(1 - rows[:, 0] ** 2)
-        return rows, 0
+        return rows
 
     monkeypatch.setattr(dense, "encode", encode)
     indexing.build_lexical(tmp_path / "lex", {"dataset_id": "toy"}, docs, passages)
@@ -395,12 +395,12 @@ def test_dense_one_float32_step_beats_id_order(lexical_bundle, tmp_path, service
     higher = np.nextafter(np.float32(0.5), np.float32(1))
 
     def encode(texts, *, query, contract):
-        rows, _ = unit_vectors(texts, query=query, contract=contract)
+        rows = unit_vectors(texts, query=query, contract=contract)
         if not query:
             rows[:, 0] = .5
             rows[-1, 0] = higher
             rows[:, 1] = np.sqrt(1 - rows[:, 0] ** 2)
-        return rows, 0
+        return rows
 
     monkeypatch.setattr(dense, "encode", encode)
     indexing.add_dense(lexical_bundle, tmp_path / "dense")
@@ -508,7 +508,7 @@ def test_native_and_shared_scifact_windows(tmp_path, monkeypatch, toy_counter, s
     indexing.build_lexical(lexical, source, docs, passages)
     monkeypatch.setattr(token_windows, "_file_tokenizer", lambda *args: toy_counter)
     monkeypatch.setattr(dense, "encode", lambda texts, *, query, contract:
-                        (np.eye(len(texts), contract["width"], dtype=np.float32), 0))
+                        np.eye(len(texts), contract["width"], dtype=np.float32))
     baseline = indexing.add_dense(lexical, tmp_path / "mini")
     control = indexing.add_dense(lexical, tmp_path / "shared", "bge-base")
     assert baseline["chunks_sha256"] == control["chunks_sha256"]
@@ -543,7 +543,11 @@ def test_one_rewrite_feeds_both_branches_and_reranking(vector_index, toy_counter
     with local_client(create_app({"v": path})) as api:
         for bad in (dict(component_depth=10), dict(query="x " * 300)):
             assert api.post("/search", json={**body, **bad}).status_code == 422
+        from backend import retrieval
+        resolve = Mock(wraps=retrieval.resolve_settings)
+        monkeypatch.setattr(retrieval, "resolve_settings", resolve)
         run = api.post("/search", json=body).json()
+        resolve.assert_called_once()
         assert run["config"]["dense_backend"] == "qdrant-exact"
         assert calls == [(True, ["sand"])]
         calls.clear()
@@ -627,3 +631,27 @@ def test_mutation_during_query_blocks_answer(vector_index, service, monkeypatch,
         body = dict(bundle_alias="v", query="pebble", mode="dense", generate=True, k=1)
         response = api.post("/search", json=body)
         assert response.status_code == 503 and response.json()["error"]["code"] == "vector_stale"
+
+
+def test_frontend_limits_match_backend():
+    import json
+    from pathlib import Path
+    from backend import context, reranker, retrieval, token_windows
+    from ingestion import ingest_papers
+
+    limits = Path(__file__).resolve().parents[1] / "frontend/src/limits.json"
+    assert json.loads(limits.read_text()) == {
+        "queryLength": retrieval.MAX_QUERY_LENGTH,
+        "topK": retrieval.MAX_TOP_K,
+        "rerankPool": retrieval.MIN_RERANK_POOL,
+        "depth": retrieval.MAX_DEPTH,
+        "rrf": retrieval.MAX_RRF_CONSTANT,
+        "defaultRrf": retrieval.RRF_CONSTANT,
+        "minContext": context.MIN_CONTEXT_TOKENS,
+        "maxContext": context.MAX_CONTEXT_TOKENS,
+        "defaultContext": context.DEFAULT_CONTEXT_TOKENS,
+        "pairTokens": reranker.SPEC["max_wordpieces"],
+        "pdfMiB": ingest_papers.MAX_PDF_BYTES / 1024**2,
+        "pdfPages": ingest_papers.MAX_PAGES,
+        "chunkTokens": {key: profile.limit for key, profile in token_windows.CHUNK_PROFILES.items()},
+    }

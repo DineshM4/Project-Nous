@@ -8,6 +8,7 @@ from threading import Lock
 
 import numpy as np
 
+from ingestion.errors import RetiredEncoder
 from ingestion.contracts import MIGRATION_REQUIRED, RETIRED_ENCODERS, checksum, digest
 
 
@@ -34,10 +35,6 @@ _loaded = None
 
 class EncoderUnavailable(RuntimeError):
     """The pinned local encoder could not serve this request."""
-
-
-class RetiredEncoder(ValueError):
-    """The original bundle must be preserved for migration."""
 
 
 class InputTooLong(ValueError):
@@ -120,10 +117,10 @@ def encode(texts, *, query, contract):
             vectors = batch(texts, prompt=prompt, batch_size=spec["batch_size"], normalize_embeddings=True,
                             show_progress_bar=False, convert_to_numpy=True)
             check_vectors(vectors, len(texts), spec["width"])
-            return vectors, 0
+            return vectors
         except InputTooLong:
             raise
-        except Exception as exc:
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
             raise EncoderUnavailable(f"Check the local-model group and pinned {spec['key']} snapshot") from exc
 
 

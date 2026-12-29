@@ -3,11 +3,13 @@
 import json
 import sqlite3
 from time import perf_counter
+from typing import Literal
 
 from . import dense, qdrant_index, reranker
 from .indexing import SearchIndex, lexical_query
 
 
+MMRRelevance = Literal["cosine", "cross_encoder"]
 DEFAULT_TOP_K = 10
 MIN_RERANK_POOL = 20
 MAX_TOP_K = 50
@@ -124,19 +126,25 @@ def _fetch_passages(db: sqlite3.Connection, hits: list[tuple[str, float]], datas
     return results
 
 
-def mmr_order(matrix, vector, hits, weight):
-    """Greedy selection on final hits only. Ties retain the original rank."""
+def mmr_order(matrix, vector, hits, weight, *, limit=None, relevance: MMRRelevance = "cosine"):
+    """Greedy selection from a bounded pool. Ties retain the original rank."""
     keys = [h["passage_id"] for h in hits]
     if not keys:
         return []
-    relevance = matrix @ vector[0]
+    if relevance == "cross_encoder":
+        # Rescale raw logits within the shortlist. Equal scores leave only the redundancy penalty.
+        scores = [hit["score"] for hit in hits]
+        low, high = min(scores), max(scores)
+        values = [(score - low) / (high - low) for score in scores] if high > low else [0.] * len(scores)
+    else:
+        values = matrix @ vector[0]
     similarity = matrix @ matrix.T
     remaining = list(range(len(keys)))
     selected = []
-    while remaining:
+    while remaining and (limit is None or len(selected) < limit):
         def gain(i):
             penalty = max((float(similarity[i, j]) for j in selected), default=0.)
-            return weight * float(relevance[i]) - (1 - weight) * penalty
+            return weight * float(values[i]) - (1 - weight) * penalty
 
         best = max(remaining, key=gain)
         selected.append(best)
@@ -148,9 +156,17 @@ def candidate_pool(top_k, rerank):
     return max(top_k, MIN_RERANK_POOL) if rerank else top_k
 
 
-def resolve_settings(db, mode, top_k, rerank, dense_backend, component_depth, rrf_constant, document_ids):
+def resolve_settings(db, mode, top_k, rerank, dense_backend, component_depth, rrf_constant, document_ids,
+                     *, mmr_lambda=None, mmr_pool=None, mmr_relevance="cosine"):
     """Also validate filters and resolve defaults before an optional external rewrite."""
     pool = candidate_pool(top_k, rerank)
+    if mmr_relevance != "cosine" and (mmr_relevance != "cross_encoder" or mmr_pool is None):
+        raise InvalidSettings("cross-encoder relevance requires an MMR pool")
+    if mmr_pool is not None:
+        if mode != "hybrid" or not rerank or mmr_lambda is None:
+            raise InvalidSettings("an MMR pool requires hybrid search, reranking and an MMR weight")
+        if type(mmr_pool) is not int or not top_k < mmr_pool <= pool:
+            raise InvalidSettings(f"MMR pool must be greater than k and at most {pool}")
     if mode != "lexical" and dense_backend is None:
         dense_backend = "qdrant-exact"
     if mode == "hybrid":
@@ -170,7 +186,7 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
            document_ids: list[str] | tuple[str, ...] | None = None, mode: str = "lexical",
            component_depth: int | None = None, rrf_constant: int | None = None,
            dense_backend: str | None = None, rerank: bool = False, mmr_lambda: float | None = None,
-           _resolved=None) -> dict:
+           mmr_pool: int | None = None, mmr_relevance: MMRRelevance = "cosine", _resolved=None) -> dict:
     """Rank a verified snapshot once and hydrate one ordered pool before the final cutoff."""
     if not isinstance(query, str) or not 1 <= len(query.strip()) <= MAX_QUERY_LENGTH:
         raise ValueError(f"query must contain 1 to {MAX_QUERY_LENGTH} characters")
@@ -192,7 +208,8 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     settings = _resolved
     if settings is None:
         settings = resolve_settings(index.db, mode, top_k, rerank, dense_backend,
-                                    component_depth, rrf_constant, document_ids)
+                                    component_depth, rrf_constant, document_ids,
+                                    mmr_lambda=mmr_lambda, mmr_pool=mmr_pool, mmr_relevance=mmr_relevance)
     dense_backend, document_ids = settings["dense_backend"], settings["document_ids"]
     component_depth, rrf_constant = settings["component_depth"], settings["rrf_constant"]
     dataset_id = index.manifest["source"]["dataset_id"]
@@ -241,10 +258,15 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
     mmr = None
     if mmr_lambda is not None:
         start = perf_counter()
-        matrix = qdrant_index.candidates(index, results[:top_k])
+        candidates = results[:mmr_pool or top_k]
+        matrix = qdrant_index.candidates(index, candidates)
         timings["mmr_fetch"] = (perf_counter() - start) * 1000
         start = perf_counter()
-        mmr = mmr_order(matrix, vector, results[:top_k], mmr_lambda)
+        mmr = mmr_order(matrix, vector, candidates, mmr_lambda, limit=top_k, relevance=mmr_relevance)
+        if mmr_pool is not None:
+            # Preserve reranker movements and logits. Only final ranks follow MMR.
+            by_id = {hit["passage_id"]: hit for hit in candidates}
+            results = [dict(by_id[key], rank=rank) for rank, key in enumerate(mmr, 1)]
         timings["mmr"] = (perf_counter() - start) * 1000
     if "verification" in timings:
         # The owner or exact count may have changed during inference or reranking.
@@ -252,7 +274,7 @@ def search(index: SearchIndex, query: str, *, top_k: int = DEFAULT_TOP_K,
         qdrant_index.verify(index, full=False)
         timings["verification"] += (perf_counter() - start) * 1000
     return {"bundle_id": index.manifest["bundle_id"], "dataset_id": dataset_id,
-            "mmr": mmr, "mmr_lambda": mmr_lambda,
+            "mmr": mmr, "mmr_lambda": mmr_lambda, "mmr_pool": mmr_pool, "mmr_relevance": mmr_relevance,
             "component_depth": component_depth, "rrf_constant": rrf_constant,
             "dense_backend": dense_backend, "qdrant": qdrant_trace,
             "encoder": index.manifest["dense"]["encoder"] if "encoding" in timings else None,

@@ -78,6 +78,8 @@ const config = z.object({
   dense_backend: backend.nullable(), rerank: z.boolean(),
   component_depth: positive.max(limits.depth).nullable(), rrf_constant: positive.max(limits.rrf).nullable(),
   k: positive.max(limits.topK), context_tokens: z.int().min(limits.minContext).max(limits.maxContext),
+  mmr_relevance: z.enum(['cosine', 'cross_encoder']),
+  mmr_pool: positive.max(limits.rerankPool).nullable(),
   expansion: z.enum(['flat', 'neighbors', 'parent']), mmr_lambda: z.number().min(0).max(1).nullable(),
 })
 const branch = z.array(z.object({
@@ -144,7 +146,7 @@ export async function search(corpus: Bundle, request: Run['config'], signal: Abo
     unsupported_backend: 'Mode unavailable. Refresh the catalog and try again.',
     unknown_bundle: 'This corpus is unavailable. Reload to refresh the catalog.',
     invalid_reuse: 'Run the search again before requesting an answer.',
-    invalid_request: 'Check the query, limits and component depth. Depth must be at least k.',
+    invalid_request: 'Check the query, limits, component depth and MMR settings.',
   }))
   if (!parsed.success || !matches(parsed.data, request, corpus) ||
       (reuse && JSON.stringify(reuse) !== JSON.stringify(parsed.data.rewrite))) {

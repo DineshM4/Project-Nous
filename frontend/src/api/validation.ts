@@ -34,6 +34,9 @@ function validBranches(run: Run) {
       !!encoder !== (!!branches.dense || c.mmr_lambda !== null) || (!encoder && run.query_truncated)) return false
   // Validate trace links. The ranker owns scoring, fusion and tie breaking.
   const pool = candidatePool(c.k, c.rerank)
+  if (c.mmr_relevance === 'cross_encoder' && c.mmr_pool === null) return false
+  if (c.mmr_pool !== null && (!hybrid || !c.rerank || c.mmr_lambda === null ||
+      c.mmr_pool <= c.k || c.mmr_pool > pool)) return false
   if (c.rerank !== !!run.reranker || c.rerank !== ('rerank' in run.timings_ms) ||
       (hybrid && (c.component_depth ?? 0) < pool)) return false
   const candidates = new Set<string>()
@@ -50,13 +53,16 @@ function validBranches(run: Run) {
   const { movements, pool_size } = run.reranker
   if (pool_size !== pool || movements.length !== Math.min(pool, candidates.size) ||
       new Set(movements.map(m => m.before_rank)).size !== movements.length) return false
-  return movements.every((m, i) => {
+  if (!movements.every((m, i) => {
     const prev = movements[i - 1]
-    const hit = run.results[i]
     return candidates.delete(m.passage_id) && m.after_rank === i + 1 && m.before_rank <= movements.length &&
       m.displacement === m.before_rank - m.after_rank &&
-      (!prev || prev.score > m.score || (prev.score === m.score && prev.before_rank < m.before_rank)) &&
-      (!hit || (hit.passage_id === m.passage_id && hit.score === m.score))
+      (!prev || prev.score > m.score || (prev.score === m.score && prev.before_rank < m.before_rank))
+  })) return false
+  const eligible = new Map(movements.slice(0, c.mmr_pool ?? c.k).map(m => [m.passage_id, m.score]))
+  return run.results.every((hit, i) => {
+    const expected = c.mmr_pool === null ? movements[i]?.passage_id : run.mmr?.[i]
+    return hit.passage_id === expected && eligible.get(hit.passage_id) === hit.score
   })
 }
 
@@ -68,6 +74,7 @@ export function matches(run: Run, request: Run['config'], corpus: Bundle) {
       run.dataset_id !== corpus.dataset_id || !corpus.modes.includes(config.mode)) return false
   if (config.query !== request.query || config.k !== request.k || config.context_tokens !== request.context_tokens ||
       config.expansion !== request.expansion || config.mmr_lambda !== request.mmr_lambda ||
+      config.mmr_pool !== request.mmr_pool || config.mmr_relevance !== request.mmr_relevance ||
       JSON.stringify(config.document_ids) !== JSON.stringify(request.document_ids)) return false
   if (config.dense_backend && !corpus.dense_backends.includes(config.dense_backend)) return false
   if (config.mode !== request.mode || config.dense_backend !== request.dense_backend || config.rerank !== request.rerank ||

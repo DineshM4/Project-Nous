@@ -655,3 +655,49 @@ def test_frontend_limits_match_backend():
         "pdfPages": ingest_papers.MAX_PAGES,
         "chunkTokens": {key: profile.limit for key, profile in token_windows.CHUNK_PROFILES.items()},
     }
+
+
+def test_mmr_selects_before_final_cutoff(vector_index, service, toy_counter, monkeypatch):
+    from backend import context, indexing, reranker
+
+    _, path, calls = vector_index
+    # The best cosine match is third after reranking.
+    monkeypatch.setattr(reranker, "score", lambda q, texts: [-1. if "gamma" in t else 1. for t in texts])
+    options = dict(mode="hybrid", rerank=True, top_k=2, mmr_lambda=1.)
+    with indexing.open_index(path) as index:
+        baseline = context.search_with_context(index, "pebble", **options)
+        assert "c" not in baseline["mmr"]
+        service.reads.clear()
+        calls.clear()
+        selected = context.search_with_context(index, "pebble", mmr_pool=10, **options)
+        trace = selected["reranker"]["movements"]
+        assert service.reads == [[index.dense.positions[m["passage_id"]] for m in trace]]
+        assert calls == [(True, ["pebble"])]
+        assert baseline["reranker"] == selected["reranker"]
+        assert selected["mmr"] == ["c", trace[0]["passage_id"]]
+        assert [(h["rank"], h["passage_id"], h["score"]) for h in selected["results"]] == [
+            (1, "c", -1.), (2, trace[0]["passage_id"], 1.)]
+        assert selected["context"].supplied_ids == selected["mmr"]
+        assert [d.passage_id for d in selected["context"].decisions] == selected["mmr"]
+
+        calls.clear()
+        cross = context.search_with_context(index, "pebble", mmr_pool=10, mmr_relevance="cross_encoder", **options)
+        assert cross["results"] == baseline["results"]
+        assert cross["reranker"] == baseline["reranker"]
+        assert cross["mmr"] == [m["passage_id"] for m in trace[:2]]
+        assert calls == [(True, ["pebble"])]
+
+
+@pytest.mark.parametrize("invalid", [
+    {"mmr_relevance": "unknown"}, {"mmr_relevance": "cross_encoder", "mmr_pool": None},
+    {"mmr_pool": 5}, {"mmr_pool": 21}, {"mmr_pool": 10.5}, {"mmr_lambda": None},
+    {"rerank": False}, {"mode": "dense"},
+])
+def test_mmr_pool_requires_valid_reranked_hybrid_search(vector_index, invalid):
+    from backend import indexing
+
+    _, path, calls = vector_index
+    options = dict(mode="hybrid", rerank=True, top_k=5, mmr_lambda=.5, mmr_pool=10)
+    with indexing.open_index(path) as index, pytest.raises(retrieval.InvalidSettings):
+        retrieval.search(index, "pebble", **(options | invalid))
+    assert not calls

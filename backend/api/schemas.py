@@ -35,6 +35,8 @@ class SearchRequest(Contract):
     rerank: bool = Field(default=False, strict=True)
     k: int = Field(default=retrieval.DEFAULT_TOP_K, strict=True, ge=1, le=retrieval.MAX_TOP_K)
     expansion: Expansion = "flat"
+    mmr_relevance: retrieval.MMRRelevance = "cosine"
+    mmr_pool: int | None = Field(default=None, strict=True, ge=2, le=retrieval.MIN_RERANK_POOL)
     mmr_lambda: float | None = Field(default=None, strict=True, ge=0, le=1)
     context_tokens: int = Field(default=DEFAULT_CONTEXT_TOKENS, strict=True, ge=MIN_CONTEXT_TOKENS, le=MAX_CONTEXT_TOKENS)
 

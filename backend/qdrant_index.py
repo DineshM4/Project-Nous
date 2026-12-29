@@ -343,7 +343,7 @@ def query(index, vector, limit, document_ids=None, *, ef=None):
 
 
 def candidates(index, hits):
-    """Fetch only the final, possibly reranked, candidates in their SQLite rank order."""
+    """Fetch the requested MMR candidates in the supplied order."""
     if not hits:
         return np.empty((0, index.manifest["dense"]["encoder"]["width"]), dtype=np.float32)
     with _verified(index) as service:

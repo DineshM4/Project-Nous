@@ -24,7 +24,10 @@ export function candidateOutcomes(run: Run) {
     }
   }
   for (const m of run.reranker?.movements ?? []) {
-    outcomes.set(m.passage_id, 'Reranked #' + m.after_rank + ' · below top ' + run.config.k)
+    const pool = run.config.mmr_pool
+    const outcome = pool === null ? 'below top ' + run.config.k :
+      m.after_rank <= pool ? 'not selected by MMR' : 'outside MMR pool'
+    outcomes.set(m.passage_id, 'Reranked #' + m.after_rank + ' · ' + outcome)
   }
   for (const d of run.context.decisions) {
     outcomes.set(d.passage_id, 'Final #' + d.rank + ' · ' + membership(d))
@@ -55,6 +58,7 @@ export function RewriteDetails({ run }: { run: Run }) {
 
 export function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, string> }) {
   const c = run.config
+  const kept = new Set(run.results.map(h => h.passage_id))
   return (
     <details className="run-details">
       <summary>Run details</summary>
@@ -79,14 +83,18 @@ export function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, str
         <p>Pool rank → reranked position · raw MiniLM logit</p>
         <small>{run.reranker.model} · {run.reranker.revision}</small>
         {run.reranker.movements.map(m => <small key={m.passage_id}>
-          #{m.before_rank} → #{m.after_rank} · {m.score.toFixed(4)} · {m.after_rank > c.k ? 'Below cutoff' : 'Kept'} · {m.passage_id}
+          #{m.before_rank} → #{m.after_rank} · {m.score.toFixed(4)} · {kept.has(m.passage_id) ? 'Kept' : 'Below cutoff'} · {m.passage_id}
         </small>)}
       </> : <p><strong>Reranking</strong> · Off</p>}
+      {c.mmr_pool !== null && run.reranker && <p><strong>MMR selection</strong> · Chose {run.results.length} of the first{' '}
+        {Math.min(c.mmr_pool, run.reranker.movements.length)} reranked passages in MMR order.
+        {' '}Relevance uses {c.mmr_relevance === 'cross_encoder' ? 'cross-encoder scores scaled to 0–1 within the pool' : 'query cosine similarity'}.
+        Redundancy uses passage cosine similarity.</p>}
       <p><strong>Final ranking</strong> · Top {c.k} kept {run.results.length} {run.results.length === 1 ? 'passage' : 'passages'}.
         Only final matches enter packing.</p>
       <p><strong>Packing</strong> · {c.expansion === 'flat' ? 'Matches only' : c.expansion === 'parent' ? 'Parent with fallback' : 'Adjacent passages'}.
         The budget covers the entire JSON envelope and special tokens.
-        {run.mmr && ' MMR changes the order of packing attempts while preserving ranks.'}</p>
+        {run.mmr && c.mmr_pool === null && ' MMR changes the order of packing attempts while preserving ranks.'}</p>
       <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
       <p>{Object.entries(run.timings_ms).map(([stage, ms]) => stage + ' ' + ms.toFixed(2) + ' ms').join(' · ')}</p>
       {run.encoder && <small>{run.encoder.model} · {run.encoder.revision}</small>}

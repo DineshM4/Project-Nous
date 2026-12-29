@@ -67,7 +67,9 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
   const mode = explore ? (hybrid ? 'hybrid' : 'lexical') : selected
   const unavailable = !corpus.modes.includes(mode)
   const [engine, setEngine] = useState<Engine>(initial?.config.dense_backend ?? 'qdrant-exact')
+  const [rerank, setRerank] = useState(false)
   const [mmr, setMmr] = useState('')
+  const [poolSize, setPoolSize] = useState('')
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -83,13 +85,20 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
       reject('Vector search is unavailable. Choose lexical mode and clear MMR, or retry when Qdrant recovers.')
       return
     }
-    const rerank = form.get('rerank') === 'on'
     const k = explore ? 5 : Number(form.get('k'))
     const depth = explore ? 20 : Number(form.get('depth'))
     if (mode === 'hybrid' && depth < candidatePool(k, rerank)) {
       reject(rerank ? 'Reranking requires depth of at least ' + candidatePool(k, rerank) + '.' :
         'Depth must be at least Top k. Increase depth or reduce Top k.')
       const field = event.currentTarget.querySelector<HTMLInputElement>('[name=depth]')!
+      field.closest('details')!.open = true
+      field.focus()
+      return
+    }
+    const mmrPool = form.get('mmrPool') ? Number(form.get('mmrPool')) : null
+    if (mmrPool !== null && mmrPool <= k) {
+      reject('The MMR pool must be larger than Top k. Leave it blank to reorder packing only.')
+      const field = event.currentTarget.querySelector<HTMLInputElement>('[name=mmrPool]')!
       field.closest('details')!.open = true
       field.focus()
       return
@@ -101,7 +110,8 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
       rrf_constant: mode === 'hybrid' ? (explore ? limits.defaultRrf : Number(form.get('constant'))) : null,
       document_ids: paper ? [String(paper)] : null,
       expansion: explore ? 'parent' : form.get('expansion') as Run['config']['expansion'],
-      mmr_lambda: mmr ? Number(mmr) : null,
+      mmr_relevance: form.get('mmrRelevance') === 'cross_encoder' ? 'cross_encoder' : 'cosine',
+      mmr_pool: mmrPool, mmr_lambda: mmr ? Number(mmr) : null,
       k, rerank, context_tokens: explore ? limits.defaultContext : Number(form.get('budget')),
       generate: false, rewrite,
     })
@@ -180,10 +190,24 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
           {(corpus.modes.includes('dense') || mmr) && <label>MMR weight (optional)
             <input name="mmr" type="number" value={mmr} onChange={e => setMmr(e.target.value)} min="0" max="1" step="any" placeholder="Off · 0 to 1" />
           </label>}
-          <label>Reranking<select name="rerank" defaultValue="off">
+          <label>Reranking<select name="rerank" value={rerank ? 'on' : 'off'}
+            onChange={e => setRerank(e.target.value === 'on')}>
             <option value="off">Off</option>
             <option value="on">MiniLM cross-encoder</option>
           </select></label>
+          {mode === 'hybrid' && rerank && mmr && <div>
+            <label>MMR pool (optional)
+              <input name="mmrPool" type="number" min="2" max={limits.rerankPool} placeholder="Top k"
+                value={poolSize} onChange={e => setPoolSize(e.target.value)} />
+            </label>
+            <p className="hint">Enter 10 to let MMR choose from the first 10 reranked passages. Leave blank to reorder packing only.</p>
+            {poolSize && <label>MMR relevance
+              <select name="mmrRelevance" defaultValue="cosine">
+                <option value="cosine">Query cosine similarity</option>
+                <option value="cross_encoder">Cross-encoder score</option>
+              </select>
+            </label>}
+          </div>}
           <div>
             <div className="limits">
               <label>Top k<input name="k" type="number" min="1" max={limits.topK} required defaultValue="5" /></label>

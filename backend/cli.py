@@ -27,6 +27,9 @@ def _ranking_options(search, default_k):
     search.add_argument("--context-tokens", type=int, default=DEFAULT_CONTEXT_TOKENS)
     search.add_argument("--expansion", choices=("flat", "neighbors", "parent"), default="flat")
     search.add_argument("--mmr-lambda", type=float)
+    search.add_argument("--mmr-relevance", choices=get_args(retrieval.MMRRelevance), default="cosine",
+                        help="use cosine similarity or normalized cross-encoder scores for MMR relevance")
+    search.add_argument("--mmr-pool", type=int, help="select top k from this many reranked hybrid hits using MMR")
     search.add_argument("--mode", choices=retrieval.MODES, default="lexical")
     search.add_argument("--component-depth", type=int)
     search.add_argument("--rrf-constant", type=int)
@@ -235,7 +238,8 @@ def run_search(index, args):
     trace = search_with_context(index, args.query, top_k=args.top_k, document_ids=args.document_ids,
                                 mode=args.mode, component_depth=args.component_depth, rerank=args.rerank,
                                 rrf_constant=args.rrf_constant, dense_backend=args.dense_backend,
-                                context_tokens=args.context_tokens, expansion=args.expansion, mmr_lambda=args.mmr_lambda)
+                                context_tokens=args.context_tokens, expansion=args.expansion, mmr_lambda=args.mmr_lambda,
+                                mmr_pool=args.mmr_pool, mmr_relevance=args.mmr_relevance)
     return {**trace, "request_id": uuid4().hex, "context": trace["context"].model_dump()}
 
 

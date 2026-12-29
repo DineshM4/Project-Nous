@@ -108,7 +108,7 @@ export function Ranking({ run, previous }: { run: Run; previous?: Run }) {
     <ol className="hits">{run.results.map((hit, i) =>
       <Passage key={hit.rank} branches={run.branches} hit={hit} trace={run.context.decisions[i]}
         block={run.context.evidence.findIndex(e => e.id === run.context.decisions[i].evidence_id) + 1}
-        before={run.reranker?.movements[i].before_rank}
+        before={run.reranker?.movements.find(m => m.passage_id === hit.passage_id)?.before_rank}
         previous={old.get(hit.passage_id)} comparing={!!previous} />)}</ol>
   </>
 }

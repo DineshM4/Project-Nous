@@ -222,3 +222,22 @@ def test_large_children_still_use_shared_evidence_budget(make_pool, toy_counter)
     assert small.supplied_ids == ["0"] and small.decisions[1].decision == "over_budget"
     assert large.supplied_ids == ["0", "1"]
     assert small.used_tokens <= 1024 < large.used_tokens <= 2048
+
+
+def test_mmr_cross_encoder_scales_logits_and_penalizes_repeated_embeddings():
+    matrix = np.array([[1., 0.], [1., 0.], [0., 1.], [0., 1.]], dtype=np.float32)
+    hits = [dict(passage_id=key, score=score) for key, score in zip("abcd", (7., 6., 3., -3.))]
+
+    def select(weight):
+        return retrieval.mmr_order(matrix, matrix[2:3], hits, weight, relevance="cross_encoder", limit=2)
+
+    assert select(1.) == ["a", "b"]
+    assert select(.5) == ["a", "c"]
+    for hit in hits:
+        hit["score"] = 10 * hit["score"] - 100
+    assert select(.5) == ["a", "c"]
+    for hit in hits:
+        hit["score"] = -1.
+    assert select(.5) == ["a", "c"]
+    assert select(1.) == ["a", "b"]
+    assert retrieval.mmr_order(matrix[:0], None, [], .5, relevance="cross_encoder") == []

@@ -56,7 +56,9 @@ def execute(config: SearchRequest, request_id: str, entry: RegisteredBundle) -> 
             resolved = None
             if config.rewrite:
                 resolved = retrieval.resolve_settings(db, config.mode, config.k, config.rerank, config.dense_backend,
-                                                      config.component_depth, config.rrf_constant, config.document_ids)
+                                                      config.component_depth, config.rrf_constant, config.document_ids,
+                                                      mmr_lambda=config.mmr_lambda, mmr_pool=config.mmr_pool,
+                                                      mmr_relevance=config.mmr_relevance)
                 config = config.model_copy(update=resolved)
                 if config.reuse:
                     rewrite = config.reuse
@@ -76,7 +78,8 @@ def execute(config: SearchRequest, request_id: str, entry: RegisteredBundle) -> 
             def retrieve(query):
                 return search_with_context(
                     index, query, context_tokens=config.context_tokens, expansion=config.expansion,
-                    mmr_lambda=config.mmr_lambda, mode=config.mode, top_k=config.k, document_ids=config.document_ids,
+                    mmr_lambda=config.mmr_lambda, mmr_pool=config.mmr_pool,
+                    mmr_relevance=config.mmr_relevance, mode=config.mode, top_k=config.k, document_ids=config.document_ids,
                     component_depth=config.component_depth, rrf_constant=config.rrf_constant,
                     dense_backend=config.dense_backend, rerank=config.rerank, _resolved=resolved)
 
@@ -117,7 +120,7 @@ def execute(config: SearchRequest, request_id: str, entry: RegisteredBundle) -> 
     except (sqlite3.Error, OSError):
         raise SearchFailure("index_unavailable", 503, "The search index could not be read. Verify and restart.")
     except retrieval.InvalidSettings:
-        raise SearchFailure("invalid_request", 422, "Check document IDs, component depth and RRF settings.")
+        raise SearchFailure("invalid_request", 422, "Check document IDs, component depth, RRF and MMR settings.")
     except (KeyError, IndexError, TypeError) as exc:
         logging.error("Unexpected search failure (%s)", type(exc).__name__)
         raise SearchFailure("service_unavailable", 500, "Search failed. Check the server logs.") from exc

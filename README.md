@@ -57,6 +57,31 @@ export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 
 Open [Nous](http://127.0.0.1:8000/). To restart, run the last two lines from the repository root. `HF_HUB_OFFLINE=1` uses cached files and `TOKENIZERS_PARALLELISM=false` disables parallel tokenization. For optional [Gemini features](#optional-features), set `GEMINI_API_KEY` in the server shell before startup.
 
+### Manage an existing hybrid setup
+
+Use these commands after completing **Import your own PDFs and enable hybrid search** under [Optional features](#optional-features). For the Docker-free demo, use the restart instructions above.
+
+**One-time setup.** Link the [launcher](nous) to a directory on your `PATH`. On a Mac with Homebrew in `/opt/homebrew`, run this from the repository root. Skip the link step if `nous --help` already works for this checkout.
+
+```sh
+ln -s "$PWD/nous" /opt/homebrew/bin/nous
+nous --help
+```
+
+You can now run these commands from any terminal. Without the link, use `./nous` from the repository root, for example `./nous start`.
+
+| Command | What it does |
+| --- | --- |
+| `nous start` | Opens Docker Desktop on macOS if needed, waits for Qdrant to be ready, then starts the backend in the background. Reuses a running Nous server to prevent duplicates. |
+| `nous restart` | Runs `nous stop` followed by `nous start`. This briefly interrupts the backend and this project’s Qdrant container, then brings both back up in the background. If shutdown fails, startup is skipped. |
+| `nous status` | Reports whether the backend and Docker engine are running and whether Qdrant is ready. Leaves all services unchanged. |
+| `nous logs` | Shows the last 50 lines of `work/nous.log` and streams new backend messages. Press Ctrl+C to exit the viewer while Nous keeps running. |
+| `nous stop` | Gracefully stops the backend and stops only the selected Compose project's Qdrant container. Docker Desktop and other containers keep running. The Qdrant data volume is preserved. |
+
+After `nous start` or `nous restart` reports [http://127.0.0.1:8000](http://127.0.0.1:8000), you can close the terminal. If you previously started Nous in the foreground with `./start` or Uvicorn, press Ctrl+C in that terminal before switching to background mode.
+
+If you set `NOUS_QDRANT_PORT` or `COMPOSE_PROJECT_NAME` during setup, use the same values in each terminal. Other checkouts sharing that Qdrant container lose access while it is stopped.
+
 ## Try it
 
 In **Lab**, select **Synthetic papers**, **All papers** and **Lexical · BM25**. Under **Settings**, set **Top k** to 5 and **Evidence expansion** to **Matches only**.
@@ -126,13 +151,15 @@ docker compose up -d qdrant &&
   curl --noproxy '*' --retry 15 --retry-all-errors --retry-delay 1 -fsS "http://127.0.0.1:${NOUS_QDRANT_PORT:-6333}/readyz"
 ```
 
-Once the endpoint is ready, reuse the demo index. Build and verify the dense index once. On subsequent starts, bring up the same service and repeat the export and server commands.
+Once the endpoint is ready, reuse the demo index. Build and verify the dense index once.
 
 ```sh
 .venv/bin/python -m backend.cli add-dense --from-bundle work/demo-lex --out work/demo-dense
 .venv/bin/python -m backend.cli verify --bundle work/demo-dense
-.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+./nous start
 ```
+
+Open [Nous](http://127.0.0.1:8000/) when the server is ready. For subsequent starts, use the [Nous commands](#manage-an-existing-hybrid-setup) from any directory. You only need to build the demo indexes once.
 
 Dense and hybrid default to `qdrant-exact` (cosine). Use `--dense-backend qdrant` for approximate search. For example, run `.venv/bin/python -m backend.cli search --bundle work/demo-dense --mode hybrid --top-k 5 --query 'training inference plain text passages'`.
 

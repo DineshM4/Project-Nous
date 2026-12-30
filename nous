@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+script=$(realpath "$0")
+cd "$(dirname "$script")"
+usage='Usage: nous {start|restart|stop|status|logs}'
+if [ "$#" -gt 1 ]; then
+    echo "$usage" >&2
+    exit 2
+fi
+case "${1:-help}" in
+    start|restart)
+        if [ "$1" = restart ]; then
+            ./stop
+        fi
+        exec ./start --background
+        ;;
+    stop) exec ./stop ;;
+    status) exec .venv/bin/python -m backend.status ;;
+    logs)
+        if [ ! -f work/nous.log ]; then
+            echo "No backend log yet. Run 'nous start' first." >&2
+            exit 1
+        fi
+        exec tail -n 50 -F work/nous.log
+        ;;
+    help|-h|--help) echo "$usage" ;;
+    *) echo "$usage" >&2; exit 2 ;;
+esac

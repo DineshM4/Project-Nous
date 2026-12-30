@@ -2,6 +2,8 @@
 
 Start with the [local setup and walkthrough](../../README.md#run-locally). Run commands from the checkout root. A fresh checkout can build the demo from the synthetic PDFs in the test suite.
 
+After hybrid setup, use `nous start` for a detached server logging to `work/nous.log`, or run `./start` from the checkout root for foreground debugging. Use `nous logs` to follow the background log from any directory. [The launcher](../../backend/start.py) holds an advisory lock on `work/.start.lock` through startup and serving. The OS releases it on exit. The library retains its independent owner lock. [The shutdown command](../../backend/stop.py) uses `lsof` to match the library owner with the listener on port 8000 before sending SIGTERM. Run `./stop` with the same Compose settings as `./start`.
+
 ## Follow a paper through the app
 
 1. [Ingestion](../../ingestion/library.py) records each library document and its originals. [Docling](../../ingestion/docling_parser.py) extracts content and page locations.

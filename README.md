@@ -1,25 +1,31 @@
-# Project Nous
+# Nous · Search and inspect scientific papers
 
-**Why did a search miss the evidence?** Nous is a local search app for scientific papers. Import a PDF, ask a question and follow a result back to the page. In Retrieval Lab you can see which passages each retriever found, how their ranks changed and which ones fit the evidence budget.
+Nous helps researchers search scientific PDFs locally, verify matches on the original page, and see which passages fit within an AI model’s token budget.
 
-| [Explore a collection](docs/explore.png) | [Compare two searches in Retrieval Lab](docs/compare.png) |
-|---|---|
-| ![Explore shows Approved papers, All papers and three example queries](docs/explore.png) | ![Lab compares two of five passages selected at 160 tokens with all five selected at 1,024 tokens](docs/compare.png) |
+[![Retrieval Lab compares five selected passages at 1,024 tokens with two at 160 tokens](docs/compare.png)](docs/compare.png)
 
-[Run locally](#run-locally) and [try the demo](#try-it) with the included synthetic PDFs. The Explore screenshot shows the optional [Approved papers collection](docs/operations/research-collections.md). Local search needs no API key.
+**Same query, same five results, different evidence.** Lowering the budget from 1,024 to 160 tokens leaves room for two passages. Retrieval Lab shows where the other three were dropped.
+
+[Run locally](#run-locally) · [Reproduce this comparison](#try-it) · [Explore screenshot](docs/explore.png) · [Library screenshot](docs/library.png)
 
 ## How it works
 
-1. **Library** accepts text PDFs and arXiv links. [Docling extraction](ingestion/docling_parser.py) preserves page locations. The [chunker](backend/chunking.py) creates searchable passages and larger parent sections. You can compare fixed, sliding, structure-aware and semantic boundaries.
-2. **Indexing** verifies an [SQLite snapshot](backend/snapshot.py) with FTS5 postings. Each dense build streams normalized vectors to one versioned local Qdrant collection. SQLite remains authoritative for text, passage relationships, metadata and source locations. MiniLM is the default CPU encoder. BGE-base supports shared short passages or its own longer boundaries.
-3. **Explore** uses [reciprocal rank fusion](backend/retrieval.py) to combine BM25 and cosine similarity rankings when local vectors are available. Otherwise it uses BM25 alone. The [evidence packer](backend/context.py) starts with the top five matches, merges overlapping passages and adds surrounding text within a 1,024-token budget.
-4. **Retrieval Lab** compares two runs on the same build. The [React interface](frontend/src/search/SearchLab.tsx) calls [FastAPI](backend/api/search.py). The API and [CLI](backend/cli.py) share one Python search implementation. You can inspect reranking, export a trace and open the original PDF.
+**React, TypeScript and Vite** power the interface. **FastAPI** serves the built app and exposes the same Python search engine as the [CLI](backend/cli.py). **SQLite FTS5** handles keyword search and **Qdrant** adds optional vector search.
+
+1. **Import and index.** [Docling](ingestion/docling_parser.py) extracts text and page locations from imported PDFs. The [chunker](backend/chunking.py) splits text into passages. SQLite stores the text, section relationships and page references. For semantic search, MiniLM encodes passages on the CPU and each index build gets a separate Qdrant collection.
+2. **Rank passages.** The [React client](frontend/src/search/SearchLab.tsx) sends a question to [FastAPI](backend/api/search.py). [Hybrid search](backend/retrieval.py) combines BM25 keyword ranks and cosine similarity ranks using reciprocal rank fusion. This lets both lists contribute without comparing their raw scores.
+3. **Select evidence.** The [evidence packer](backend/context.py) merges overlapping text and checks what fits the token budget. Retrieval Lab shows the ranks, selection decisions and source links for two runs on the same index, so you can tell whether a passage ranked too low or ran out of space.
 
 ## Run locally
 
-Use **Python 3.13 with SQLite FTS5, uv 0.13.10 and Node 24 with npm**. Tested on Apple silicon macOS. Run from the repository root. The first install needs network access for packages and model files unless cached. Dense search, hybrid search and MMR require Docker with Compose and the pinned Qdrant client. Plain BM25 needs neither. No research data or API key is required.
+The three included PDFs are enough to reproduce the screenshot. **No API key, Docker service or environment file is required.** The demo downloads the MiniLM tokenizer to count tokens. It skips the model weights.
 
-If you need uv, install the pinned version in a dedicated environment. Repeat the `export` line in each new terminal where you use uv.
+Use Python 3.13 with SQLite FTS5, [uv](https://docs.astral.sh/uv/) **0.13.10**, and Node.js 24 with npm. Tested on Apple silicon macOS. The first setup needs network access unless dependencies and the tokenizer are cached.
+
+<details>
+<summary>Install the pinned version of uv if needed</summary>
+
+Repeat the export in each new terminal.
 
 ```sh
 python3.13 -m venv "$HOME/.local/share/nous-uv"
@@ -28,13 +34,58 @@ export PATH="$HOME/.local/share/nous-uv/bin:$PATH"
 uv --version
 ```
 
-From the repository root, install the dependencies and build the frontend.
+</details>
 
 ```sh
-uv sync --locked --python 3.13.5 --group ingestion --group local-model --group qdrant
-.venv/bin/python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE smoke USING fts5(text)')"
+git clone https://github.com/DineshM4/Project-Nous.git
+cd Project-Nous
+uv sync --locked --python 3.13.5 --group curated --group intake --group chunking
 npm --prefix frontend ci
 npm --prefix frontend run build
+.venv/bin/python - <<'PY'
+from huggingface_hub import hf_hub_download
+from backend.dense import MINILM
+hf_hub_download(MINILM["model"], "tokenizer.json", revision=MINILM["tokenizer_revision"])
+PY
+.venv/bin/python -m backend.cli build fixture --out work/demo-lex
+export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
+.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+Open [Nous](http://127.0.0.1:8000/) or the [API docs](http://127.0.0.1:8000/docs). To restart, run the last two lines from the repository root. They keep Hugging Face offline after setup and disable tokenizer parallelism. Keep the server on localhost because it has no authentication.
+
+## Try it
+
+In **Lab**, select **Synthetic papers**, **All papers** and **Lexical · BM25**. Under **Settings**, set **Top k** to 5 and **Evidence expansion** to **Matches only**.
+
+1. Set **Token budget** to **1,024** and select the example `training inference plain text passages`. All five matches fit in **372 tokens**. Open the third match on page 1 to check the passage length reported by Alpha.
+2. Change only the budget to **160** and choose **Run again**. Two matches fit in **152 tokens**.
+3. Expand **Previous run** and check **Source details** on the third match. Its rank stayed the same, but the passage exceeded the remaining budget.
+
+## Engineering trade-offs
+
+**Why keep two search indexes?** SQLite retains the passages and page links even when Qdrant is unavailable. Explore can still offer BM25. Explicit hybrid and dense requests fail until the vector index passes verification, so a comparison cannot silently switch algorithms.
+
+**Why default to MiniLM?** In an eight-paper study, hybrid search with MiniLM supplied all required evidence for 14 of 20 held-out answerable questions. BGE-base with the same passage boundaries covered 15, but median CPU latency rose from **10.1 to 24.2 ms** on an Apple M4. Both runs used five matches and a 1,024-token budget with no expansion. The extra question came at more than twice the latency.
+
+**Does hybrid ranking help?** Across 300 queries in the [archived SciFact experiment](eval/scifact-local/test), hybrid search had the highest recall and ranking quality. That experiment truncated long title–abstract pairs to one vector per record. Current builds split long records, so these figures apply to the archived run.
+
+| Retrieval | Recall@10 | nDCG@10 |
+|---|---:|---:|
+| BM25 | 0.7956 | 0.6683 |
+| MiniLM | 0.7833 | 0.6451 |
+| Hybrid | **0.8393** | **0.6957** |
+
+## Optional features
+
+<details>
+<summary>Import your own PDFs and enable hybrid search</summary>
+
+Stop the server and run these commands from the repository root after the demo. Library imports use Docling. Hybrid search also requires Docker with Compose. For lexical imports only, omit `--group qdrant` and skip the Docker and dense index steps. Choose **Lexical only** when creating an index.
+
+```sh
+unset HF_HUB_OFFLINE
+uv sync --locked --python 3.13.5 --group ingestion --group local-model --group qdrant
 ```
 
 Download and verify the pinned MiniLM and Docling files once (about 390 MB combined, excluding packages and optional models). To include Balanced and optional reranking, add `bge-base rerank` after `minilm` on the first line. Use the same Hugging Face cache when running the app. For a custom cache, set `HF_HUB_CACHE` before downloading and serving so Docling can find the same files.
@@ -63,49 +114,24 @@ for model, revision, files in ASSETS:
 PY
 ```
 
-On macOS, **start Docker Desktop** and wait for the engine to be ready before running `docker compose`. For lexical-only search, skip Docker and follow the instructions below.
-
-For a fresh setup, start [Qdrant 1.18.2](compose.yaml), build the included three-PDF example and start one local server. The service binds only to loopback and keeps its data in the Compose volume. If port 6333 is occupied, choose an unused port and a new project with its own volume, for example `export NOUS_QDRANT_PORT=16437 COMPOSE_PROJECT_NAME=nous-isolated` in every shell. Check the endpoint before writing. On subsequent starts, start the same service and repeat the export and server commands. If you have existing v3 dense indexes, follow [migration and recovery](docs/operations/migration-and-recovery.md) before starting the new app.
+Start Docker Desktop on macOS and wait for the engine. [Qdrant](compose.yaml) binds to loopback and persists data in a Compose volume. If port 6333 is occupied, set `export NOUS_QDRANT_PORT=16437 COMPOSE_PROJECT_NAME=nous-isolated` with an unused port in every shell. For existing v3 indexes, follow [migration and recovery](docs/operations/migration-and-recovery.md) first.
 
 ```sh
 export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
-docker compose up -d qdrant
-docker compose port qdrant 6333
-curl --noproxy '*' --retry 15 --retry-all-errors --retry-delay 1 -fsS "http://127.0.0.1:${NOUS_QDRANT_PORT:-6333}/readyz"
-.venv/bin/python -m backend.cli build fixture --out work/demo-lex
+docker compose up -d qdrant &&
+  test "$(docker compose port qdrant 6333)" = "127.0.0.1:${NOUS_QDRANT_PORT:-6333}" &&
+  curl --noproxy '*' --retry 15 --retry-all-errors --retry-delay 1 -fsS "http://127.0.0.1:${NOUS_QDRANT_PORT:-6333}/readyz"
+```
+
+Once the endpoint is ready, reuse the demo index. Build and verify the dense index once. On subsequent starts, bring up the same service and repeat the export and server commands.
+
+```sh
 .venv/bin/python -m backend.cli add-dense --from-bundle work/demo-lex --out work/demo-dense
 .venv/bin/python -m backend.cli verify --bundle work/demo-dense
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-Open [Nous](http://127.0.0.1:8000/). The [API explorer](http://127.0.0.1:8000/docs) and `.venv/bin/python -m backend.cli --help` list the available operations. Stop the server before using the Library CLI.
-
-For **lexical only**, omit the Qdrant group, Docker steps, `add-dense` and dense verification. Build `work/demo-lex` and start the same app. Choose **Lexical only** for private collections. A dense build keeps its own SQLite passage boundaries even when the vector service is offline. Explore shows BM25 when only lexical search is available. An explicit dense, hybrid or MMR request fails until verification succeeds. Refresh Library after recovery. Lab and Explore refresh capabilities automatically.
-
-Dense and hybrid default to `qdrant-exact` (cosine). Use `--dense-backend qdrant` for approximate search. Hybrid combines exactly BM25 and one dense list. For example, run `.venv/bin/python -m backend.cli search --bundle work/demo-dense --mode hybrid --top-k 5 --query 'training inference plain text passages'`.
-
-## Try it
-
-### Compare MMR before and after the cutoff
-
-In **Lab**, choose **Hybrid** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. Run a query twice, changing only **MMR pool**.
-
-- **Blank** keeps the first five cross-encoder matches. MMR orders them for context packing.
-- **10** lets MMR select and order five passages from the first ten cross-encoder matches. Only those five enter packing. **Run details** shows the original cross-encoder ranks and scores alongside the final selection.
-
-The pool must exceed Top k and can be at most 20. If fewer passages are available, MMR uses all available candidates. With a pool set, **MMR relevance** defaults to **Query cosine similarity**. Choose **Cross-encoder score** to use the MiniLM logits, scaled from 0 to 1 within the pool. Equal scores tie on relevance. Both modes penalize the highest cosine similarity to an already selected passage. Higher MMR weights favor relevance. The token budget still limits what fits.
-
-For the same comparison in the CLI, add `--rerank --mmr-lambda 0.5` to the hybrid example above, then repeat with `--mmr-pool 10`. Add `--mmr-relevance cross_encoder` for the third run. The equivalent search API fields are `mmr_pool` and `mmr_relevance` (`cosine` or `cross_encoder`).
-
-### Why was a passage omitted?
-
-Nous opens in **Lab**. You can follow along in the **Lab guide** in the header. Choose **Synthetic papers**, **All papers** and **Lexical · BM25**. Open **Settings** and keep **Top k** at 5, **Evidence expansion** at **Matches only** and **Token budget** at 1,024.
-
-1. Select the example `training inference plain text passages` to run it. All five matches fit in 372 tokens. At rank 3, open the PDF at page 1 to verify that Alpha retrieves passages of 100 words.
-2. In **Settings**, change only **Token budget** to 160 and choose **Run again**. The ranking stays the same. Two passages fit in 152 tokens. Open **Source details** on rank 3 to see why it was omitted.
-3. Expand **Previous run** to check what changed. Each bar uses that run’s own limit. **Supplied evidence** shows the text that fit. Lab compares the last two successful runs on the same index build.
-
-To see how ranking affects the result, restore the budget to 1,024, switch to **Hybrid RRF** and run at **Top k** 5, then 2. Open **Run details** to find Alpha in both candidate lists. Its combined rank falls below the cutoff, so it never reaches the budget check.
+Dense and hybrid default to `qdrant-exact` (cosine). Use `--dense-backend qdrant` for approximate search. For example, run `.venv/bin/python -m backend.cli search --bundle work/demo-dense --mode hybrid --top-k 5 --query 'training inference plain text passages'`.
 
 ### Search a PDF in Library and Explore
 
@@ -116,29 +142,43 @@ To see how ranking affects the result, restore the budget to 1,024, switch to **
 
 If you have **Approved papers**, select it in **Explore**, leave **All papers** selected and click **Why does RETRO precompute its nearest neighbors?** The first Hybrid result on the approved index points to page 4. Example queries use the current paper filter. Private collections accept your own queries.
 
-### Optional Gemini features
+</details>
 
-**Query rewriting starts off in Explore and Lab.** To enable it, expand the search settings below the Explore search box or open **Settings** in Lab and select **Query rewriting**. Clear the checkbox to return to local search. Switching views or collections resets the checkbox. **Inspect in Lab** preserves the completed run and its retrieval query without sending a new request.
+<details>
+<summary>Compare relevance and diversity with maximal marginal relevance (MMR)</summary>
+
+Use the hybrid setup above and include `rerank` in the model download. MMR balances relevance against similarity to passages already selected.
+
+In **Lab**, choose **Hybrid** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. Run a query twice, changing only **MMR pool**.
+
+- **Blank** keeps the first five cross-encoder matches. MMR orders them for context packing.
+- **10** lets MMR select and order five passages from the first ten cross-encoder matches. Only those five enter packing. **Run details** shows the original cross-encoder ranks and scores alongside the final selection.
+
+The pool must exceed Top k and can be at most 20. If fewer passages are available, MMR uses all available candidates. With a pool set, **MMR relevance** defaults to **Query cosine similarity**. Choose **Cross-encoder score** to use the MiniLM logits, scaled from 0 to 1 within the pool. Equal scores tie on relevance. Both modes penalize the highest cosine similarity to an already selected passage. Higher MMR weights favor relevance. The token budget still limits what fits.
+
+For the same comparison in the CLI, add `--rerank --mmr-lambda 0.5` to the hybrid CLI example in the setup section, then repeat with `--mmr-pool 10`. Add `--mmr-relevance cross_encoder` for the third run. The equivalent search API fields are `mmr_pool` and `mmr_relevance` (`cosine` or `cross_encoder`).
+
+</details>
+
+<details>
+<summary>Enable Gemini query rewriting or answers</summary>
+
+To use either feature, add `--group provider` to the full sync command above. Set `GEMINI_API_KEY` in the server environment before restarting. Nous does not load `.env` automatically. Setting a key leaves both features off until you opt in.
+
+**Query rewriting is off by default in Explore and Lab.** To enable it, expand the search settings below the Explore search box or open **Settings** in Lab and select **Query rewriting**. Clear the checkbox to return to local search. Switching views or collections resets the checkbox. **Inspect in Lab** preserves the completed run and its retrieval query without sending a new request.
 
 On submission, rewriting sends only your question to Gemini. Keep sensitive information off the free tier. Nous waits up to three seconds for one attempt and searches with the original question if rewriting fails. Check **Gemini query details** in Explore or **Run details** in Lab to see which query was used. Rewriting adds latency and can lower the rank of relevant passages.
 
-To use either Gemini feature, add `--group provider` to the setup sync command and set `GEMINI_API_KEY` in the server environment before starting Nous. The standard startup command does not load `.env` automatically. A key alone enables neither external operation.
+[Gemini answers](backend/answers.py) require separate consent. **Send to Google and answer** reuses the retrieval query without another rewrite and sends the original question and selected evidence, including any private passages, to Google. The PDF stays local.
 
-## What the experiments showed
-
-On 300 queries in the [frozen SciFact run](eval/scifact-local/test), hybrid search had the strongest average results. This older study ranked one vector per title and abstract and truncated long inputs. Current indexes split long records, so these scores describe the historical experiment.
-
-| Retrieval | Recall@10 | nDCG@10 |
-|---|---:|---:|
-| BM25 | 0.7956 | 0.6683 |
-| MiniLM | 0.7833 | 0.6451 |
-| Hybrid | **0.8393** | **0.6957** |
-
-In a separate eight-paper study, MiniLM supplied all required evidence for 14 of 20 answerable held-out questions. Shared-boundary BGE-base covered 15, with median CPU latency rising from 10.1 to 24.2 ms on an Apple M4. Both used hybrid top five, flat packing and 1,024 tokens. The small gain and higher cost led to MiniLM as the default. These measurements assess retrieval and evidence coverage. A citation can point to a real passage that fails to support a claim.
+</details>
 
 ## Local tests
 
-Run tests from a separate checkout with an empty `work/` directory. Cache the pinned MiniLM files as shown above. Sync all desired groups together. The browser suite uses installed Chrome, temporary private libraries and the built-in indexes. Use `BROWSER_CHANNEL=chromium` if you installed Playwright’s full Chromium instead.
+<details>
+<summary>Run Python, browser and live integration tests</summary>
+
+Run tests from a separate checkout with an empty `work/` directory. Follow the full model download instructions under Optional features for MiniLM. Sync all desired groups together. The browser suite uses installed Chrome, temporary private libraries and the built-in indexes. Use `BROWSER_CHANNEL=chromium` if you installed Playwright’s full Chromium instead.
 
 ```sh
 unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS
@@ -159,7 +199,7 @@ docker compose up -d qdrant &&
   curl --noproxy '*' --retry 15 --retry-all-errors --retry-delay 1 -fsS "http://127.0.0.1:$NOUS_QDRANT_PORT/readyz"
 ```
 
-Continue only after the test endpoint is ready. Use the [demo build](#run-locally) and [research collection instructions](docs/operations/research-collections.md) to build `demo-dense`, `papers-dense` and `scifact-dense` under `work/` on that endpoint. Reuse the lexical demo from the previous step and keep the API stopped. The following checks run in a subshell so an endpoint or bundle mismatch stops the run and the test flags stay local.
+Continue only after the test endpoint is ready. Use the dense build under Optional features and [research collection instructions](docs/operations/research-collections.md) to build `demo-dense`, `papers-dense` and `scifact-dense` under `work/` on that endpoint. Reuse the lexical demo from the previous step and keep the API stopped. The following checks run in a subshell so an endpoint or bundle mismatch stops the run and the test flags stay local.
 
 ```sh
 (
@@ -175,12 +215,13 @@ Continue only after the test endpoint is ready. Use the [demo build](#run-locall
 )
 ```
 
+</details>
+
 ## Limits and privacy
 
 - One local user, one server, no authentication. Keep `work/`, `raw/` and full exports private. Back up originals before removing documents. A missing model requires restoring the cache and restarting before retrying a build.
 - Import supports selectable text up to 32 MiB and 100 pages. OCR is disabled. Allow at least 3 GiB free memory for Docling. Check reading order and tables against the PDF.
 - For a redacted export, open **Run details** and choose **Save run JSON (redacted)**. **Include private text…** exposes a separate full export containing the original question, retrieval query and retrieved text.
-- [Gemini answers](backend/answers.py) require separate consent. **Send to Google and answer** reuses the retrieval query without another rewrite and sends the original question and selected evidence, including any private passages, to Google. The PDF stays local.
 - The [paper manifest](corpus/manifest.json) records sources and reuse permissions. SciFact (Wadden et al., 2020) was distributed through BEIR (Thakur et al., 2021). Review the [dataset notices](https://github.com/allenai/scifact/blob/master/LICENSE.md) before redistributing data.
 
 ## Developer documentation

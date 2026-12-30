@@ -2,9 +2,11 @@
 
 **Why did a search miss the evidence?** Nous helps researchers ask questions about scientific PDFs and check each answer against the highlighted passage on the original page. Retrieval Lab shows which passages each search method found, how their ranks changed, and which ones fit the model’s token budget.
 
-[![Explore shows Gemini’s answer on the left and the sentence “Alpha retrieves passages of one hundred words” highlighted on page 1 on the right](docs/explore.png)](docs/explore.png)
+[![Explore shows Gemini’s answer beside the highlighted passage on page 4 of the RETRO paper](docs/explore.png)](docs/explore.png)
 
-**Explore** · A reader asks how long Alpha’s passages are. Gemini answers “one hundred words.” Clicking the citation opens the demo PDF beside the answer, with the supporting sentence highlighted.
+**Explore** · Why does RETRO precompute its nearest neighbors? Searching during training would slow it down. Clicking Gemini’s citation opens the supporting passage on page 4 beside the answer.
+
+*Borgeaud et al., [Improving language models by retrieving from trillions of tokens](https://arxiv.org/abs/2112.04426v3) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Nous added the highlight. Text outside the approved excerpts is blurred in this screenshot only.*
 
 | Library | Retrieval Lab |
 |:---|:---|
@@ -81,11 +83,13 @@ uvicorn.run("backend.app:app", host="127.0.0.1", port=8000)'
 
 ### Check a citation in Explore
 
-1. Select **Demo papers** and **All papers**, then choose **How long are the passages Alpha retrieves?** Alpha and Beta are fictional search methods in the three included PDFs.
-2. Click the numbered citation in the Gemini answer or **Open PDF at page 1** under the local quote. Check that the highlighted sentence says **one hundred words**.
-3. The answer and PDF share the tab equally on desktop and stack on narrow screens. Close the reader with **×** or Escape. **Inspect in Lab** opens the completed search without running it again.
+**Reproduce the RETRO screenshot.** Build the [AI research papers collection](docs/operations/research-collections.md#approved-papers) and enable [Gemini answers](#optional-features). In **Explore**, select **AI research papers** and **All papers**, then choose **Why does RETRO precompute its nearest neighbors?** Click the citation to check the highlighted explanation on page 4.
 
-The [optional research collections](docs/operations/research-collections.md) offer two more ways to search. **AI research papers** covers selected passages from eight real papers with full PDFs. **Science abstracts** covers 5,183 titles and abstracts from BEIR SciFact. Its citations open the abstract because the dataset has no PDFs.
+**Try the bundled demo.** Select **Demo papers** and choose **How long are the passages Alpha retrieves?** Click the citation or **Open PDF at page 1** to verify the answer of 100 words. The three included PDFs use fictional search methods and work without an API key.
+
+The answer and PDF share the tab equally on desktop and stack on narrow screens. Close the reader with **×** or Escape. **Inspect in Lab** opens the completed search without running it again.
+
+The optional **Science abstracts** collection covers 5,183 titles and abstracts from BEIR SciFact. Its citations open the abstract because the dataset has no PDFs.
 
 ### Find out why a passage was omitted
 
@@ -205,7 +209,7 @@ Dense and hybrid default to `qdrant-exact` (cosine). Use `--dense-backend qdrant
 3. Use **Inspect structure** to check the extracted text. Under **Index settings**, choose **Lexical only** if you skipped Qdrant. Select **Build index**. When the index is ready, select **Explore collection**.
 4. Search for `When does the fixture retrieve a passage?` and open the private PDF at page 1. Choose **Inspect in Lab** to examine the same search without rerunning it.
 
-If you have **AI research papers**, select it in **Explore**, leave **All papers** selected and click **Why does RETRO precompute its nearest neighbors?** The first Hybrid result on the approved index points to page 4. Example queries use the current paper filter. Private collections accept your own queries.
+Example queries use the current paper filter. Private collections accept your own queries.
 
 </details>
 

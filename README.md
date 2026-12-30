@@ -6,7 +6,7 @@
 
 **Explore** · Why does RETRO precompute its nearest neighbors? Searching during training would slow it down. Clicking Gemini’s citation opens the supporting passage on page 4 beside the answer.
 
-*Borgeaud et al., [Improving language models by retrieving from trillions of tokens](https://arxiv.org/abs/2112.04426v3) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Nous added the highlight. Text outside the approved excerpts is blurred in this screenshot only.*
+*Borgeaud et al., [Improving language models by retrieving from trillions of tokens](https://arxiv.org/abs/2112.04426v3) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Nous added the highlight.*
 
 | Library | Retrieval Lab |
 |:---|:---|

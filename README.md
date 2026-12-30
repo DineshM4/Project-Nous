@@ -1,24 +1,27 @@
 # Nous · Search and inspect scientific papers
 
-Nous helps researchers search scientific PDFs locally, verify matches on the original page, and see which passages fit within an AI model’s token budget.
+**Why did a search miss the evidence?** Nous lets researchers ask questions about local collections of scientific PDFs and follow each match back to the original page. In Retrieval Lab, you can see which passages each retriever found, how their ranks changed, and which ones fit the model’s token budget.
 
-[![Retrieval Lab compares five selected passages at 1,024 tokens with two at 160 tokens](docs/compare.png)](docs/compare.png)
+[![Retrieval Lab shows two BM25 runs for the same question with five ranked passages each](docs/compare.png)](docs/compare.png)
 
-**Same query, same five results, different evidence.** Lowering the budget from 1,024 to 160 tokens leaves room for two passages. Retrieval Lab shows where the other three were dropped.
+**Retrieval Lab** · Lowering the budget from 1,024 to 160 tokens left the ranking unchanged, but only two of the five passages still fit. [Reproduce this comparison](#try-it)
 
-[Run locally](#run-locally) · [Reproduce this comparison](#try-it) · [Explore screenshot](docs/explore.png) · [Library screenshot](docs/library.png)
+| Library | Explore |
+|:---|:---|
+| [![Reading list with one imported PDF marked Needs indexing](docs/library.png)](docs/library.png) | [![Hybrid search across Approved papers with three example questions](docs/explore.png)](docs/explore.png) |
+| Import a PDF into a private collection, inspect its text, then build the search index. | Search all [Approved papers](docs/operations/research-collections.md) or narrow the results to one paper. |
 
 ## How it works
 
-**React, TypeScript and Vite** power the interface. **FastAPI** serves the built app and exposes the same Python search engine as the [CLI](backend/cli.py). **SQLite FTS5** handles keyword search and **Qdrant** adds optional vector search.
+**React, TypeScript and Vite** power the interface. **FastAPI** serves the built app and exposes the same Python retrieval engine as the [CLI](backend/cli.py).
 
-1. **Import and index.** [Docling](ingestion/docling_parser.py) extracts text and page locations from imported PDFs. The [chunker](backend/chunking.py) splits text into passages. SQLite stores the text, section relationships and page references. For semantic search, MiniLM encodes passages on the CPU and each index build gets a separate Qdrant collection.
-2. **Rank passages.** The [React client](frontend/src/search/SearchLab.tsx) sends a question to [FastAPI](backend/api/search.py). [Hybrid search](backend/retrieval.py) combines BM25 keyword ranks and cosine similarity ranks using reciprocal rank fusion. This lets both lists contribute without comparing their raw scores.
-3. **Select evidence.** The [evidence packer](backend/context.py) merges overlapping text and checks what fits the token budget. Retrieval Lab shows the ranks, selection decisions and source links for two runs on the same index, so you can tell whether a passage ranked too low or ran out of space.
+1. **From PDF to index.** [Docling](ingestion/docling_parser.py) extracts text and page locations from imported PDFs. The [chunker](backend/chunking.py) splits the text into passages. SQLite stores each passage alongside its section and page references. For semantic search, MiniLM encodes passages on the CPU and [Qdrant](backend/qdrant_index.py) stores their vectors in a separate collection for each index build.
+2. **From question to ranked results.** The [React client](frontend/src/search/SearchLab.tsx) sends a question to [FastAPI](backend/api/search.py). SQLite FTS5 ranks keyword matches with BM25. Qdrant ranks semantic matches by cosine similarity. [Hybrid search](backend/retrieval.py) uses reciprocal rank fusion to combine the two lists by position, so their scores can use different scales.
+3. **From results to evidence.** The [evidence packer](backend/context.py) merges overlapping text and counts tokens before adding each passage. The API returns the ranking, source locations and selection decisions. Lab compares two runs on the same index so you can distinguish a low rank from a passage that exceeded the budget.
 
 ## Run locally
 
-The three included PDFs are enough to reproduce the screenshot. **No API key, Docker service or environment file is required.** The demo downloads the MiniLM tokenizer to count tokens. It skips the model weights.
+The demo uses three included PDFs and downloads the MiniLM tokenizer to count tokens. It skips the model weights. **No API key, Docker service or preconfigured environment variables are required.** For your own PDFs or hybrid search, follow [Optional features](#optional-features) after the demo.
 
 Use Python 3.13 with SQLite FTS5, [uv](https://docs.astral.sh/uv/) **0.13.10**, and Node.js 24 with npm. Tested on Apple silicon macOS. The first setup needs network access unless dependencies and the tokenizer are cached.
 
@@ -52,7 +55,7 @@ export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-Open [Nous](http://127.0.0.1:8000/) or the [API docs](http://127.0.0.1:8000/docs). To restart, run the last two lines from the repository root. They keep Hugging Face offline after setup and disable tokenizer parallelism. Keep the server on localhost because it has no authentication.
+Open [Nous](http://127.0.0.1:8000/). To restart, run the last two lines from the repository root. `HF_HUB_OFFLINE=1` uses cached files and `TOKENIZERS_PARALLELISM=false` disables parallel tokenization. For optional [Gemini features](#optional-features), set `GEMINI_API_KEY` in the server shell before startup.
 
 ## Try it
 
@@ -66,7 +69,7 @@ In **Lab**, select **Synthetic papers**, **All papers** and **Lexical · BM25**.
 
 **Why keep two search indexes?** SQLite retains the passages and page links even when Qdrant is unavailable. Explore can still offer BM25. Explicit hybrid and dense requests fail until the vector index passes verification, so a comparison cannot silently switch algorithms.
 
-**Why default to MiniLM?** In an eight-paper study, hybrid search with MiniLM supplied all required evidence for 14 of 20 held-out answerable questions. BGE-base with the same passage boundaries covered 15, but median CPU latency rose from **10.1 to 24.2 ms** on an Apple M4. Both runs used five matches and a 1,024-token budget with no expansion. The extra question came at more than twice the latency.
+**Why default to MiniLM?** In a study of eight papers, hybrid search with MiniLM found all the evidence needed for 14 of 20 held-out questions with known answers. BGE-base with the same passage boundaries covered 15, but median CPU latency rose from **10.1 to 24.2 ms** on an Apple M4. Both runs used five matches and a 1,024-token budget with no expansion. Nous defaults to MiniLM to keep local searches responsive.
 
 **Does hybrid ranking help?** Across 300 queries in the [archived SciFact experiment](eval/scifact-local/test), hybrid search had the highest recall and ranking quality. That experiment truncated long title–abstract pairs to one vector per record. Current builds split long records, so these figures apply to the archived run.
 
@@ -136,8 +139,8 @@ Dense and hybrid default to `qdrant-exact` (cosine). Use `--dense-backend qdrant
 ### Search a PDF in Library and Explore
 
 1. In **Library**, choose **New collection**, name it *Reading list* and select **Create collection**. Built-in collections are read-only.
-2. Choose **Import paper**, select [synthetic.pdf](tests/fixtures/corpus/synthetic.pdf) and click **Import PDF**. The same dialog accepts an arXiv link. [See the collection before indexing](docs/library.png).
-3. Use **Inspect structure** to check the extracted text. Keep the default **Index settings** and choose **Build index**. When the index is ready, select **Explore collection**.
+2. Choose **Import paper**, select [synthetic.pdf](tests/fixtures/corpus/synthetic.pdf) and click **Import PDF**. The same dialog accepts an arXiv link.
+3. Use **Inspect structure** to check the extracted text. Under **Index settings**, choose **Lexical only** if you skipped Qdrant. Select **Build index**. When the index is ready, select **Explore collection**.
 4. Search for `When does the fixture retrieve a passage?` and open the private PDF at page 1. Choose **Inspect in Lab** to examine the same search without rerunning it.
 
 If you have **Approved papers**, select it in **Explore**, leave **All papers** selected and click **Why does RETRO precompute its nearest neighbors?** The first Hybrid result on the approved index points to page 4. Example queries use the current paper filter. Private collections accept your own queries.
@@ -219,13 +222,28 @@ Continue only after the test endpoint is ready. Use the dense build under Option
 
 ## Limits and privacy
 
-- One local user, one server, no authentication. Keep `work/`, `raw/` and full exports private. Back up originals before removing documents. A missing model requires restoring the cache and restarting before retrying a build.
-- Import supports selectable text up to 32 MiB and 100 pages. OCR is disabled. Allow at least 3 GiB free memory for Docling. Check reading order and tables against the PDF.
-- For a redacted export, open **Run details** and choose **Save run JSON (redacted)**. **Include private text…** exposes a separate full export containing the original question, retrieval query and retrieved text.
-- The [paper manifest](corpus/manifest.json) records sources and reuse permissions. SciFact (Wadden et al., 2020) was distributed through BEIR (Thakur et al., 2021). Review the [dataset notices](https://github.com/allenai/scifact/blob/master/LICENSE.md) before redistributing data.
+- **Local access.** Nous is a single-user app without authentication. Keep the server on `127.0.0.1`. Private PDFs and their indexes live under `work/library/`, with vectors in a separate Qdrant volume. Back up both together and keep `work/` and `raw/` private.
+- **PDF imports.** Use PDFs with selectable text, up to 32 MiB and 100 pages each. Docling requires at least 3 GiB of available memory to start. OCR is disabled. Check tables and reading order against the original before relying on a passage.
+- **Network access.** Local search works offline once the required files are cached. Importing an arXiv link fetches the paper from arXiv. Optional Gemini rewriting sends Google your question. Choosing **Send to Google and answer** also shares selected passages, which may contain private text. The PDF stays local.
+- **Sharing results.** Under **Run details**, choose **Save run JSON (redacted)** to share settings, timings and counts without the question or passage text. **Include private text…** lets you export the full run, including the question, retrieval query and retrieved passages.
 
 ## Developer documentation
 
-- [Developer guide](docs/development/guide.md) maps the code, data directories and tests.
-- [Research collections](docs/operations/research-collections.md) explains how to build Approved Papers and SciFact.
-- [Migration and recovery](docs/operations/migration-and-recovery.md) covers backups, v3 dense indexes and rollback.
+With the demo running, open the [interactive API docs](http://127.0.0.1:8000/docs) or run the same [sample query](tests/fixtures/search/walkthrough.json) from a second terminal in the repository root.
+
+```sh
+curl -fsS http://127.0.0.1:8000/search \
+  -H 'Content-Type: application/json' \
+  --data-binary @tests/fixtures/search/walkthrough.json
+```
+
+Compare `results` with `context.supplied_ids` to see which ranked passages reached the evidence set. For this request, all five fit and `context.used_tokens` is **372**.
+
+| Task | Where to start |
+|---|---|
+| Trace a request from the browser to the index | [Developer guide](docs/development/guide.md#follow-a-paper-through-the-app) · [API schemas](backend/api/schemas.py) · [Search service](backend/search_service.py) |
+| Verify a ranking or UI change | [Local tests](#local-tests) · [Retrieval tests](tests/test_retrieval.py) · [Browser walkthrough](frontend/tests/search.spec.ts) · [CI checks](.github/workflows/checks.yml) |
+| Build the optional research indexes | [Approved papers and SciFact setup](docs/operations/research-collections.md) · [Archived evaluation](eval/scifact-local/test) |
+| Back up or migrate an index | [Local data layout](docs/development/guide.md#local-data) · [Migration, verification and rollback](docs/operations/migration-and-recovery.md) |
+
+Before redistributing research data, check the [paper manifest](corpus/manifest.json) for reuse permissions and the [SciFact notices](https://github.com/allenai/scifact/blob/master/LICENSE.md). The SciFact dataset (Wadden et al., 2020) was distributed through BEIR (Thakur et al., 2021).

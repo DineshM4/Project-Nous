@@ -6,12 +6,12 @@
 
 **Explore** · Why does RETRO precompute its nearest neighbors? Searching during training would slow it down. Clicking Gemini’s citation opens the supporting passage on page 4 beside the answer.
 
-*Borgeaud et al., [Improving language models by retrieving from trillions of tokens](https://arxiv.org/abs/2112.04426v3) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Nous added the highlight.*
-
 | Library | Retrieval Lab |
 |:---|:---|
-| [![Reading list with an imported PDF ready to index](docs/library.png)](docs/library.png) | [![Two searches with five ranked matches and different evidence budgets](docs/compare.png)](docs/compare.png) |
-| Import a PDF or arXiv paper, inspect the extracted text, and build a searchable collection. | The ranking stayed the same. Lowering the budget from 1,024 to 160 tokens left room for two of the five passages. |
+| [![Library lists eight AI research papers, including RETRO, Self-RAG and Adaptive-RAG](docs/library.png)](docs/library.png) | [![Retrieval Lab compares two budgets for the RETRO question. The top match links to page 4.](docs/compare.png)](docs/compare.png) |
+| Choose **Explore collection** to search selected passages from eight papers, including RETRO, Self-RAG and Adaptive-RAG. | Lowering the budget from 1,024 to 384 tokens cut the selection from four passages to two. All five matches kept their ranks. |
+
+*Explore and Retrieval Lab show excerpts from Borgeaud et al., [Improving language models by retrieving from trillions of tokens](https://arxiv.org/abs/2112.04426v3) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Nous added the highlight in Explore.*
 
 [Run locally](#run-locally) · [Try the demo](#try-it) · [Engineering trade-offs](#engineering-trade-offs) · [Limits and privacy](#limits-and-privacy)
 
@@ -93,11 +93,12 @@ The optional **Science abstracts** collection covers 5,183 titles and abstracts 
 
 ### Find out why a passage was omitted
 
-To reproduce the budget comparison, open **Lab** and select **Demo papers**, **All papers** and **Lexical · BM25**. Under **Settings**, set **Top k** to 5 and **Evidence expansion** to **Matches only**.
+The Lab screenshot uses the same [AI research papers collection](docs/operations/research-collections.md#approved-papers) as Explore. You can run this comparison without a Gemini key.
 
-1. Set **Token budget** to **1,024** and select the example `training inference plain text passages`. All five matches fit in **372 tokens**. Open the third match on page 1 to check the passage length reported by Alpha.
-2. Change only the budget to **160** and choose **Run again**. Two matches fit in **152 tokens**.
-3. Expand **Previous run** and check **Source details** on the third match. Its rank stayed the same, but the passage exceeded the remaining budget.
+1. Open **Lab** and select **AI research papers**, **All papers** and **Lexical · BM25**. Under **Settings**, set **Top k** to 5, **Evidence expansion** to **Matches only** and **Token budget** to **1,024**.
+2. Ask **Why does RETRO precompute its nearest neighbors?** Four of the five matches fit in **789 tokens**.
+3. Lower the budget to **384** and choose **Run again**. Only the first and fourth matches fit.
+4. Open **Source details** on the second and fourth matches. The first passage used 239 tokens. Adding the second would have brought the total to 430, over the limit. The shorter fourth passage fit, bringing the total to 315.
 
 ## Engineering trade-offs
 

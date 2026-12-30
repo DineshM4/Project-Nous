@@ -60,7 +60,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await expect(page.locator('.structure details').first()).toBeVisible()
   await expect(page.locator('.structure')).toContainText('Chunk 1')
   await button('Explore collection →').click()
-  await expect(page.getByText('Hybrid · Qdrant exact')).toBeVisible()
+  await expect(page.locator('#coverage')).toContainText('PDFs you added')
   await page.getByRole('combobox', { name: 'Paper', exact: true }).selectOption({ index: 1 })
   await page.getByRole('searchbox').fill('retrieval timing')
   const response = page.waitForResponse('**/search')
@@ -69,18 +69,17 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   expect(run.encoder.key).toBe('bge-base')
   expect(run.config).toMatchObject({ k: 5, context_tokens: 1024, mode: 'hybrid', dense_backend: 'qdrant-exact',
     document_ids: [run.results[0].document_id] })
-  const link = page.getByRole('link', { name: /Open private PDF at page/ }).first()
+  const link = page.getByRole('link', { name: /Open PDF at page/ }).first()
   await expect(link).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.setViewportSize({ width: 1100, height: 800 })
-  const popup = page.waitForEvent('popup')
   await link.click()
-  const pdf = await popup
-  await expect(pdf).toHaveURL(/\/source#page=\d+$/)
-  const url = pdf.url()
-  expect(url).toContain('/collections/' + run.config.bundle_alias.slice(2) + '/documents/' + run.results[0].document_id + '/source')
+  const pdf = page.locator('iframe')
+  await expect(pdf).toHaveAttribute('src', /\/search\/pdf\/.+#page=\d+/)
+  const url = (await pdf.getAttribute('src'))!
+  expect(url).toContain('/search/pdf/' + run.config.bundle_alias + '/' + run.bundle_id)
   expect((await page.request.get(url)).headers()['content-type']).toBe('application/pdf')
-  await pdf.close()
+  await button('Close PDF').click()
   await button('Inspect in Lab →').click()
   await expect(page.locator('.hit').first()).toContainText(run.results[0].text)
   await expect(page.locator('.run-details')).toContainText(run.request_id)
@@ -112,7 +111,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   page.on('dialog', dialog => dialog.accept())
   await button('Remove document').click()
   await expect(button('Build index')).toBeDisabled()
-  expect((await page.request.get(url)).status()).toBe(404)
+  expect((await page.request.get(url)).status()).toBe(409)
   await button('Collection actions').click()
   await button('Remove collection').click()
   await expect(page.getByText('Import your first paper', { exact: true })).toBeVisible()
@@ -125,7 +124,7 @@ test('built-in collections are read-only in Library', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('searchbox')).toBeVisible()
   await page.getByRole('button', { name: 'Library', exact: true }).click()
-  await expect(page.getByText(/Read-only benchmark/)).toBeVisible()
+  await expect(page.locator('.collection-meta').filter({ hasText: 'Read only' })).toBeVisible()
   const create = page.getByRole('button', { name: 'New collection' })
   await create.focus()
   await page.keyboard.press('Enter')
@@ -145,10 +144,11 @@ test('built-in collections are read-only in Library', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Remove|Rebuild|Import PDF|Import paper|Collection actions|Build index/ })).toHaveCount(0)
 })
 
-for (const status of ['timeout', 'supported', 'forged']) {
-  test('Explore opt-in validates a new run with ' + status + ' answer', async ({ page }) => {
+for (const status of ['timeout', 'quota', 'provider_error', 'invalid_citation', 'supported', 'forged']) {
+  test('Explore automatically handles ' + status + ' answer', async ({ page }) => {
+    const [fixture] = await (await page.request.get('/search/catalog')).json()
+    await page.route('**/search/catalog', route => route.fulfill({ json: [{ ...fixture, rewrite_available: true }] }))
     await page.goto('/')
-    await page.getByRole('button', { name: 'Explore', exact: true }).click()
     const calls: unknown[] = []
     await page.route('**/search', async route => {
       const body = route.request().postDataJSON()
@@ -160,36 +160,44 @@ for (const status of ['timeout', 'supported', 'forged']) {
         const alpha = data.context.evidence.find((e: { text: string }) => e.text.includes('one hundred words'))
         const id = status === 'forged' ? 'a'.repeat(64) : alpha.id
         data.answer = { status: status === 'forged' ? 'supported' : status,
-          claims: status === 'timeout' ? [] : [{ text: 'Alpha retrieves 100 passages.', evidence_ids: [id] }],
+          claims: !['supported', 'forged'].includes(status) ? [] : [{ text: 'Alpha retrieves 100 words.', evidence_ids: [id] }],
           model: 'mock', prompt_version: 'test', estimated_input_tokens: 400, input_tokens: null, output_tokens: null }
       }
       await route.fulfill({ json: data })
     })
     const search = page.getByRole('searchbox')
+    await expect(page.getByText(/Gemini receives your question/)).toBeVisible()
     await search.fill('training inference plain text passages')
     await search.press('Enter')
-    await expect(page.getByText(/sends its question and selected evidence to Google/)).toBeVisible({ timeout: 30_000 })
-    expect(calls).toHaveLength(1)
-    await page.getByRole('button', { name: 'Send to Google and answer' }).click()
-    if (status === 'timeout') await expect(page.getByText(/answer request timed out/)).toBeVisible()
+    await expect(page.getByText('Send to Google and answer')).toHaveCount(0)
+    if (status === 'timeout') await expect(page.getByText(/Gemini timed out/)).toBeVisible()
+    if (status === 'quota') await expect(page.getByText(/quota or rate limit/)).toBeVisible()
+    if (status === 'provider_error') await expect(page.getByText(/could not answer/)).toBeVisible()
+    if (status === 'invalid_citation') await expect(page.getByText(/could not be verified/)).toBeVisible()
     if (status === 'supported') {
-      await expect(page.locator('.answer')).toContainText('Alpha retrieves 100 passages.')
-      await expect(page.locator('.answer')).toContainText('check whether it supports the claim')
+      await expect(page.locator('.answer')).toContainText('Alpha retrieves 100 words.')
+      await expect(page.locator('.answer')).toContainText('Check the passages')
       const citation = page.locator('.answer a')
       await citation.click()
-      await expect(page.locator('article:target')).toContainText('one hundred words')
-      await expect(page.locator('article:target')).toContainText('Cited by claim 1')
-      await expect(page.getByText('Supplied but uncited').first()).toBeVisible()
+      await expect(page.locator('iframe')).toHaveAttribute('src', /#page=1/)
+      await expect(page.locator('section[id^=citation]')).toContainText('one hundred words')
+      expect(page.context().pages()).toHaveLength(1)
+      await expect(page.getByText('Evidence mapping')).toHaveCount(0)
       await page.getByRole('button', { name: 'Inspect in Lab →' }).click()
-      await expect(page.locator('.answer')).toContainText('Alpha retrieves 100 passages.')
+      await expect(page.locator('.answer')).toContainText('Alpha retrieves 100 words.')
       await expect(page.locator('.evidence article').filter({ hasText: 'Cited by claim 1' })).toContainText('one hundred words')
     }
     if (status === 'forged') {
       await expect(page.getByRole('alert')).toContainText('did not match')
-      await expect(page.getByText('Alpha retrieves 100 passages.', { exact: false })).toHaveCount(0)
+      await expect(page.getByText('Alpha retrieves 100 words.', { exact: false })).toHaveCount(0)
     }
-    await expect(page.locator('.evidence article').first()).toBeVisible()
-    expect(calls).toEqual([expect.objectContaining({ generate: false }), { ...(calls[0] as object), generate: true }])
+    if (!['forged', 'supported'].includes(status)) {
+      const source = page.locator('.reading > article a')
+      await expect(source).toBeVisible()
+      await source.click()
+      await expect(page.locator('iframe')).toHaveAttribute('src', /#page=/)
+    }
+    expect(calls).toEqual([expect.objectContaining({ generate: true, rewrite: false })])
   })
 }
 

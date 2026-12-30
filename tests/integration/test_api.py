@@ -273,3 +273,28 @@ def test_failed_reader_releases_build():
             raise RuntimeError("search failed")
     assert bundles.detach("demo") is entry
     assert bundles.get("demo") is None
+
+
+def test_marked_pdf_preserves_original_and_rejects_other_pages(lexical_bundle, toy_counter):
+    import pymupdf
+
+    with local_client(create_app({"demo": lexical_bundle})) as client:
+        run = client.post("/search", json={"bundle_alias": "demo", "query": "generator reads"}).json()
+        hit = next(h for h in run["results"] if "plain text" in h["text"])
+        path = f"/search/pdf/demo/{run['bundle_id']}/{hit['passage_id']}/2"
+        original = "/" + hit["locator"]["source_link"].split("#")[0]
+        source = client.get(original).content
+        assert client.get(path + "?original=true").content == source
+        result = client.get(path)
+        assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+        with pymupdf.open(stream=result.content, filetype="pdf") as marked, pymupdf.open(stream=source, filetype="pdf") as pdf:
+            assert [page.get_text() for page in marked] == [page.get_text() for page in pdf]
+            assert marked[0].first_annot is None
+            page = marked[1]
+            highlight, = page.annots()
+            assert highlight.type[1] == "Highlight"
+            assert hit["text"] in page.get_textbox(highlight.rect)
+        assert client.get(original).content == source
+        assert client.get(path[:-1] + "1").status_code == 404
+        assert client.get(path.replace(run["bundle_id"], "stale")).status_code == 409
+        assert client.get(path.replace(hit["passage_id"], "unknown")).status_code == 404

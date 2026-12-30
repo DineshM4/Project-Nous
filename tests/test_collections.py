@@ -1091,3 +1091,29 @@ def test_qdrant_failure_boundary(monkeypatch):
         raise ConnectionError()
     with pytest.raises(TypeError), qdrant_index._service():
         raise TypeError()
+
+
+def test_private_quote_uses_only_verified_member_and_requested_slice(private, monkeypatch):
+    import pymupdf
+
+    root, key, doc = private
+    with catalog(root) as lib:
+        inspection = _inspection(lib.member(key, doc), "Retrieval timing and unit",
+                                 "The fixture retrieves one passage at the start of every query.")
+    monkeypatch.setattr(docling_parser, "inspect_document", lambda *args: inspection)
+    with local_client(create_app({}, library_root=root)) as api:
+        assert api.post(f"/collections/{key}/build", json={}).status_code == 200
+        run = api.post("/search", json={"bundle_alias": "u_" + key, "query": "fixture"}).json()
+        hit = run["results"][0]
+        url = f"/search/pdf/u_{key}/{run['bundle_id']}/{hit['passage_id']}/1"
+        start = hit["text"].index("one passage")
+        response = api.get(url, params={"start": start, "end": start + len("one passage")})
+        assert response.status_code == 200
+        with pymupdf.open(stream=response.content, filetype="pdf") as pdf:
+            page = pdf[0]
+            annotation, = page.annots()
+            assert page.get_textbox(annotation.rect).strip() == "one passage"
+        assert api.get(url + "?end=1000000").status_code == 404
+        assert api.get(url.replace("u_" + key, "u_" + "0" * 32)).status_code == 409
+        assert api.delete(f"/collections/{key}/documents/{doc}").status_code == 200
+        assert api.get(url).status_code == 409

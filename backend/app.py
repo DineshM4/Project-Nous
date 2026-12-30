@@ -15,6 +15,7 @@ from ingestion.ingest_papers import DEMO_ROOT, FIXTURE, pdf_manifest
 from .api.collections import collections_router
 from .api.errors import invalid_search
 from .api.middleware import identify
+from .api.passages import passage_router
 from .api.search import search_router
 from .registry import BundleRegistry
 
@@ -24,6 +25,7 @@ def create_app(bundles: dict[str, Path] | None = None, *, library_root: Path | N
     api = FastAPI(title="Nous Retrieval Lab", lifespan=registry.lifespan)
     api.include_router(collections_router(registry))
     api.include_router(search_router(registry))
+    api.include_router(passage_router(registry))
     api.add_exception_handler(RequestValidationError, invalid_search)
     api.middleware("http")(identify)
 

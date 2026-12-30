@@ -90,3 +90,16 @@ def test_background_failure(launch, monkeypatch):
     monkeypatch.setattr(start.subprocess, "Popen", Mock(return_value=process))
     with pytest.raises(SystemExit, match="exited during startup.*nous.log"):
         start.main(background=True)
+
+
+def test_launcher_reads_only_gemini_key_and_respects_explicit_override(launch, tmp_path, monkeypatch):
+    pytest.importorskip("dotenv")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.delenv("OTHER_SETTING", raising=False)
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=fake-test-key\nOTHER_SETTING=ignored\n")
+    start.main()
+    assert start.os.environ["GEMINI_API_KEY"] == ""
+    monkeypatch.delenv("GEMINI_API_KEY")
+    start.main()
+    assert start.os.environ["GEMINI_API_KEY"] == "fake-test-key"
+    assert "OTHER_SETTING" not in start.os.environ

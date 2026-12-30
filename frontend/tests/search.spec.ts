@@ -19,6 +19,8 @@ async function submit(page: Page, query: string): Promise<Run> {
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
+  await page.getByRole('button', { name: 'Lab', exact: true }).click()
+  await page.getByLabel('Collection', { exact: true }).selectOption('fixture')
 })
 
 test('compare the real trace at two budgets, then filter by paper and follow a rank change', async ({ page }) => {
@@ -38,11 +40,13 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(page.locator('.evidence article').first()).toContainText(first.results[0].text)
   const source = hits.first().getByRole('link', { name: /Open PDF at page 2/ })
   await source.focus()
-  const opened = page.waitForEvent('popup')
   await page.keyboard.press('Enter')
-  const pdf = await opened
-  await expect(pdf).toHaveURL(/\/tests\/fixtures\/corpus\/synthetic\.pdf#page=2$/)
-  await pdf.close()
+  const reader = page.getByRole('complementary', { name: 'PDF reader' })
+  await expect(reader.locator('iframe')).toHaveAttribute('src', /\/search\/pdf\/fixture\/.+\/2#page=2/)
+  expect(page.context().pages()).toHaveLength(1)
+  await page.getByRole('button', { name: 'Close PDF' }).click()
+  await expect(reader).toHaveCount(0)
+  await expect(source).toBeFocused()
 
   await verifyExport(page, first)
   expect(first.config).toMatchObject(walkthrough)
@@ -86,8 +90,8 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(page.locator('.dropped')).toContainText('Absent from current candidate lists')
   await expect(page.locator('.dropped')).not.toContainText('after fusion')
   const alpha = hits.first().getByRole('link', { name: /Open PDF at page 1/ })
-  const alphaPath = '/tests/fixtures/search/synthetic-alpha-v1.pdf#page=1'
-  await expect(alpha).toHaveAttribute('href', alphaPath)
+  const alphaPath = `/search/pdf/fixture/${filtered.bundle_id}/${filtered.results[0].passage_id}/1#page=1`
+  expect(await alpha.getAttribute('href')).toContain(alphaPath)
   const sourceResponse = await page.request.get(alphaPath)
   expect(sourceResponse.ok()).toBe(true)
   expect(sourceResponse.headers()['content-type']).toBe('application/pdf')
@@ -97,7 +101,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(hits.first().locator('blockquote')).toHaveText(filtered.results[0].text)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Retrieval Lab' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Explore' })).toBeVisible()
   await expect(page.getByRole('searchbox')).toBeVisible()
 })
 
@@ -127,20 +131,27 @@ test('each budget bar uses its own successful run, including with Settings close
   await expect(third.locator('.delta')).toBeVisible()
 })
 
-test('an Explore example keeps the paper filter and invalidates consent on edit', async ({ page }) => {
-  await page.getByRole('button', { name: 'Explore', exact: true }).click()
-  await page.getByLabel('Collection', { exact: true }).selectOption(walkthrough.bundle_alias)
+test('Explore opens on a direct quote without lab controls or a cloud prompt', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 })
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Explore' })).toBeVisible()
+  const collection = page.getByLabel('Collection', { exact: true })
+  if (await collection.locator('option[value=papers]').count()) await expect(collection).toHaveValue('papers')
+  await collection.selectOption('fixture')
+  await expect(page.locator('#coverage')).toContainText('fictional')
   await page.getByLabel('Paper', { exact: true }).selectOption('synthetic-alpha-v1')
   const response = page.waitForResponse('**/search')
-  await page.getByRole('button', { name: walkthrough.query }).click()
+  await page.getByRole('button', { name: /How long are/ }).click()
   const run = await (await response).json()
   expect(run.config).toMatchObject({ bundle_alias: 'fixture', document_ids: ['synthetic-alpha-v1'],
-    k: 5, context_tokens: 1024, expansion: 'parent', generate: false })
-  const consent = page.getByRole('button', { name: 'Send to Google and answer' })
-  await expect(consent).toBeVisible()
-  await page.getByRole('searchbox').fill('A different query')
-  await expect(consent).toHaveCount(0)
-  await expect(page.locator('.run-query')).toHaveText('“' + walkthrough.query + '”')
+    k: 5, context_tokens: 1024, expansion: 'parent', generate: false, rewrite: false })
+  await expect(page.locator('.reading > article')).toContainText('one hundred words')
+  await expect(page.locator('.reading > article a')).toHaveAttribute('href', /\/1#page=1/)
+  await expect(page.locator('input[type=checkbox], .advanced, .preset, .source-info, .run-meta, .evidence')).toHaveCount(0)
+  await expect(page.getByText('Send to Google and answer')).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.getByText('Inspect in Lab →').click()
+  await expect(page.locator('.run-details')).toContainText(run.request_id)
 })
 
 test('distinguish no hits, empty context, and a failed rerun', async ({ page }) => {
@@ -320,7 +331,7 @@ test('run the offline MiniLM modes against the local fixture when installed', as
 
 test('keyboard guide, collection coverage and example search fit a narrow screen', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 })
-  await page.keyboard.press('Tab')
+  await page.getByRole('button', { name: 'Lab guide' }).focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByRole('dialog')).toContainText('same build')
@@ -365,7 +376,8 @@ test('explore approved excerpts and SciFact records separately', async ({ page }
   await verifyExport(page, filtered)
   expect(filtered.results.every(h => h.document_id === '2112.04426v3')).toBe(true)
   const first = page.locator('.hit').first()
-  await expect(first.getByRole('link')).toHaveAttribute('href', 'https://arxiv.org/pdf/2112.04426v3#page=4')
+  await expect(first.getByRole('link')).toHaveAttribute('href', /\/search\/pdf\/papers\/.+\/4#page=4/)
+  await expect(first.locator('.source-info a')).toHaveAttribute('href', /original=true#page=4$/)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await collection.selectOption('scifact')
   await expect(paper).toHaveCount(0)
@@ -392,6 +404,30 @@ test('MMR reorders packing without changing matches', async ({ page }) => {
   expect(diverse.mmr).toHaveLength(5)
   expect(diverse.context.supplied_ids).toEqual(diverse.mmr!.slice(0, 3))
   await verifyExport(page, diverse)
+})
+
+test('Explore links to the precise quote in a real paper and labels abstract-only results', async ({ page }) => {
+  const available = await page.locator('option[value=papers], option[value=scifact]').count()
+  test.skip(available !== 2, 'Requires both research collections')
+  await page.getByRole('button', { name: 'Explore', exact: true }).click()
+  const collection = page.getByLabel('Collection', { exact: true })
+  await collection.selectOption('papers')
+  await page.getByText('Why does RETRO precompute its nearest neighbors?').click()
+  const quote = page.locator('.reading > article')
+  await expect(quote).toContainText('too slow to keep up')
+  await expect(quote.getByRole('link')).toHaveAttribute('href', /\/4\?start=\d+&end=\d+#page=4/)
+  await quote.getByRole('link').click()
+  await expect(page.locator('iframe')).toHaveAttribute('src', /#page=4/)
+  expect(await page.locator('.workspace-content').evaluate(el => el.clientWidth)).toBeCloseTo(page.viewportSize()!.width / 2, -1)
+  await page.setViewportSize({ width: 390, height: 820 })
+  await expect(page.locator('iframe')).toHaveAttribute('src', /zoom=46,/)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await collection.selectOption('scifact')
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await expect(page.locator('#coverage')).toContainText('no full PDFs')
+  await page.getByRole('button', { name: /How does sleep/ }).click()
+  await expect(quote).toContainText('Abstract')
+  await expect(page.locator('.reading a')).toHaveCount(0)
 })
 
 test('an approved neighbor fits at the exact cap and disappears one token below', async ({ page }) => {
@@ -487,7 +523,7 @@ test('clear the prior result and explain a stale response even before catalog ch
   await expect(page.locator('.hit')).toHaveCount(0)
 })
 
-test('rewrite consent, signed answer reuse and transfer to a local Lab comparison', async ({ page }) => {
+test('Lab-only rewrite consent and signed answer reuse', async ({ page }) => {
   const [fixture] = await (await page.request.get('/search/catalog')).json()
   const privateId = 'u_' + 'a'.repeat(32)
   await page.route('**/search/catalog', route => route.fulfill({ json: [
@@ -512,10 +548,9 @@ test('rewrite consent, signed answer reuse and transfer to a local Lab compariso
   })
   await page.reload()
   const toggle = page.getByLabel('Query rewriting')
+  await expect(toggle).toHaveCount(0)
+  await page.getByRole('button', { name: 'Lab', exact: true }).click()
   await settings(page).click()
-  await expect(toggle).not.toBeChecked()
-  await page.getByRole('button', { name: 'Explore', exact: true }).click()
-  await page.locator('.preset summary').click()
   await expect(toggle).not.toBeChecked()
   await toggle.check()
   await expect(page.locator('.local')).toContainText('Gemini')
@@ -524,7 +559,7 @@ test('rewrite consent, signed answer reuse and transfer to a local Lab compariso
   await expect(page.locator('.rewrite input')).not.toBeChecked()
   await collection.selectOption(fixture.bundle_alias)
   await expect(page.locator('.rewrite input')).not.toBeChecked()
-  await page.locator('.preset summary').click()
+  await settings(page).click()
   await toggle.check()
   const field = page.getByRole('searchbox')
   await field.fill(query)
@@ -532,7 +567,7 @@ test('rewrite consent, signed answer reuse and transfer to a local Lab compariso
   const reply = page.waitForResponse('**/search')
   await field.press('Enter')
   const first = await (await reply).json()
-  await page.getByText('Gemini query details').click()
+  await page.locator('.run-details > summary').click()
   await expect(page.getByText(/Retrieval query ·/)).toContainText(effective)
   await expect(field).toHaveValue(query)
   const answer = page.waitForResponse('**/search')
@@ -540,12 +575,9 @@ test('rewrite consent, signed answer reuse and transfer to a local Lab compariso
   const answered = await (await answer).json()
   await expect(page.locator('.answer')).toContainText('Insufficient evidence')
   expect(requests[1]).toEqual({ ...requests[0], generate: true, reuse: first.rewrite })
-  await page.getByText('Inspect in Lab →').click()
   await expect(field).toHaveValue(query)
-  await settings(page).click()
-  await expect(toggle).not.toBeChecked()
+  await toggle.uncheck()
   await expect(page.locator('.results > .run-details')).toContainText(effective)
-  await expect(page.getByLabel('Evidence expansion')).toHaveValue('parent')
   await verifyExport(page, answered)
   expect(requests).toHaveLength(2)
   await submit(page, query)
@@ -569,20 +601,20 @@ test('rewrite consent, signed answer reuse and transfer to a local Lab compariso
   await expect(page.locator('.results > .run-details')).toContainText('Query rewriting · Off')
 })
 
-test('Explore and Lab submit local searches by default even with Gemini configured', async ({ page }) => {
+test('Only Explore requests answers by default when Gemini is configured', async ({ page }) => {
   const catalog = await (await page.request.get('/search/catalog')).json()
   await page.route('**/search/catalog', route => route.fulfill({
     json: [{ ...catalog[0], rewrite_available: true }],
   }))
   await page.reload()
   for (const view of ['Lab', 'Explore']) {
-    if (view === 'Explore') await page.getByRole('button', { name: view, exact: true }).click()
+    await page.getByRole('button', { name: view, exact: true }).click()
     const field = page.getByRole('searchbox')
     await field.fill('retrieval')
     const reply = page.waitForResponse('**/search')
     await field.press('Enter')
     const response = await reply
-    expect(response.request().postDataJSON()).toMatchObject({ rewrite: false, generate: false })
+    expect(response.request().postDataJSON()).toMatchObject({ rewrite: false, generate: view === 'Explore' })
     expect((await response.json()).rewrite).toMatchObject({ requested: false, status: 'disabled' })
   }
 })

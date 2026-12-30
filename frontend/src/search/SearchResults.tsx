@@ -1,10 +1,11 @@
 import type { Hit, Run } from '../api/search'
 import { Answer, Evidence } from './Evidence'
 import { membership, type Decision } from './labels'
-import { Budget, candidateOutcomes, RewriteDetails, Summary } from './RunDetails'
-import { Source } from './Source'
+import { Budget, candidateOutcomes, Summary } from './RunDetails'
+import { PassageLinks, Source } from './Source'
 
-function Passage({ hit, trace, previous, comparing, branches, before, block }: {
+function Passage({ run, hit, trace, previous, comparing, branches, before, block }: {
+  run: Run
   block: number
   branches: Run['branches']
   before?: number
@@ -22,7 +23,8 @@ function Passage({ hit, trace, previous, comparing, branches, before, block }: {
       <p>{hit.locator.kind === 'dataset_record' && hit.title && hit.text.startsWith(hit.title + '\n')
         ? hit.text.slice(hit.title.length).trimStart() : hit.text}</p>
     </div>
-    <Source hit={hit}>
+    <PassageLinks hit={hit} run={run} />
+    <Source run={run} hit={hit}>
       <code title={'Score ' + hit.score}>{before ? 'From #' + before + ' · Logit' : 'Score'} {Number(hit.score.toPrecision(6))}</code>
       {branches.lexical && branches.dense && <div className="components">
         {Object.entries(branches).map(([name, list]) => {
@@ -46,25 +48,6 @@ function Passage({ hit, trace, previous, comparing, branches, before, block }: {
       {trace.evidence_id && <small>Supplied in block [{block}] · Evidence {trace.evidence_id}</small>}
     </Source>
   </li>
-}
-
-export function ExploreResult({ run, inspect }: { run: Run; inspect: (run: Run) => void }) {
-  return <>
-    <div className="results-title"><h2>Evidence</h2>
-      <button className="save-run" onClick={() => inspect(run)}>Inspect in Lab →</button></div>
-    <p className="run-query">“{run.config.query}”</p>
-    <p className="run-meta">{run.results.length} matches · {run.context.evidence.length} evidence blocks · {
-      run.context.used_tokens ?? 'unknown'} / {run.context.cap_tokens} tokens</p>
-    {run.rewrite.requested && <details>
-      <summary>{run.rewrite.reason ? 'Rewrite unavailable · original used' : 'Gemini query details'}</summary>
-      <RewriteDetails run={run} />
-    </details>}
-    <Answer run={run} />
-    {run.context.evidence.length ? <section className="evidence"><Evidence run={run} /></section>
-      : <p className="notice">{!run.results.length ? 'No matching passages. Try another question or filter.' :
-        run.context.status === 'counter_unavailable' ? 'Ranking only. Install the pinned MiniLM tokenizer to assemble evidence.' :
-        'No passage fits the budget. Inspect in Lab to adjust it.'}</p>}
-  </>
 }
 
 export function Ranking({ run, previous }: { run: Run; previous?: Run }) {
@@ -106,7 +89,7 @@ export function Ranking({ run, previous }: { run: Run; previous?: Run }) {
       <Evidence run={run} />
     </details>}
     <ol className="hits">{run.results.map((hit, i) =>
-      <Passage key={hit.rank} branches={run.branches} hit={hit} trace={run.context.decisions[i]}
+      <Passage run={run} key={hit.rank} branches={run.branches} hit={hit} trace={run.context.decisions[i]}
         block={run.context.evidence.findIndex(e => e.id === run.context.decisions[i].evidence_id) + 1}
         before={run.reranker?.movements.find(m => m.passage_id === hit.passage_id)?.before_rank}
         previous={old.get(hit.passage_id)} comparing={!!previous} />)}</ol>

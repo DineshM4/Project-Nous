@@ -1,5 +1,5 @@
 import type { Run } from '../api/search'
-import { Source } from './Source'
+import { Source, PassageLinks } from './Source'
 
 export function Evidence({ run }: { run: Run }) {
   return run.context.evidence.map((e, i) => {
@@ -16,9 +16,10 @@ export function Evidence({ run }: { run: Run }) {
       {hits.map(h => <div key={h.passage_id}>
         <p className="hint">Matched passage #{h.rank}</p>
         <blockquote>{h.text}</blockquote>
+        <PassageLinks hit={h} run={run} />
       </div>)}
       {e.context_only.length > 0 && <><p className="hint">Supplied with expanded context</p><blockquote>{e.text}</blockquote></>}
-      <Source expanded hit={{ ...first, locator: e.locator, text: e.text }} />
+      <Source run={run} expanded hit={{ ...first, locator: e.locator, text: e.text }} />
       <details><summary>Evidence mapping</summary>
         <small>Evidence {e.id}</small>
         <small>Revision {e.revision} · Extraction {e.extraction_id}</small>

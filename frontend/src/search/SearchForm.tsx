@@ -2,17 +2,18 @@ import limits from '../limits.json'
 import { useEffect, useState, type FormEvent, type RefObject } from 'react'
 import type { Bundle, Run } from '../api/search'
 import { candidatePool, vectorMessages } from '../api/shared'
-import { datasetNames } from '../collectionNames'
+import { datasetNames, descriptions, paperTitle } from '../collectionNames'
 import { Icon } from '../Icon'
 import { engines, modeNames, type Engine } from './labels'
 
 const examples: Record<string, string[]> = {
   'nous-fixture': ['training inference plain text passages', 'Which method retrieves evidence before generation?', 'inference time'],
-  'nous-approved-papers': ['Why does RETRO precompute its nearest neighbors?', 'When should a model retrieve more evidence?', 'Adaptive retrieval for complex questions'],
+  'nous-approved-papers': ['Why does RETRO precompute its nearest neighbors?', 'How fast can RETRO search its database?', 'How does soft context compression reduce cost?'],
   'beir-scifact': ['How does sleep affect memory?', 'Physical activity and cardiovascular health', 'What factors influence cell growth?'],
 }
 
-function coverage(b: Bundle) {
+function coverage(b: Bundle, explore: boolean) {
+  if (explore) return descriptions.get(b.bundle_alias) ?? 'Search the PDFs you added to this collection.'
   const n = b.passage_count.toLocaleString('en-US')
   if (b.dataset_id === 'beir-scifact') return b.document_count.toLocaleString('en-US') + ' titles and abstracts only'
   if (b.dataset_id === 'nous-approved-papers') {
@@ -24,11 +25,14 @@ function coverage(b: Bundle) {
   return n + ' passages from ' + b.document_count + ' synthetic PDFs'
 }
 
-export function Examples({ corpus, choose }: { corpus: Bundle; choose: (query: string) => void }) {
-  if (corpus.bundle_alias.startsWith('u_')) return <p>Enter a query to search {corpus.name}.</p>
+export function Examples({ corpus, choose, explore }: { corpus: Bundle; explore: boolean; choose: (query: string) => void }) {
+  if (corpus.bundle_alias.startsWith('u_')) return <p>Ask a question about {corpus.name}.</p>
+  const questions = explore && corpus.dataset_id === 'nous-fixture'
+    ? ['How long are the passages Alpha retrieves?', 'When does Beta retrieve information?', 'How does Alpha train its retriever?']
+    : examples[corpus.dataset_id] ?? []
   return <section className="examples" aria-labelledby="examples">
     <h2 id="examples">Examples</h2>
-    {(examples[corpus.dataset_id] ?? []).map((q, i) =>
+    {questions.map((q, i) =>
       <button className="example" key={q} onClick={() => choose(q)}>
         <Icon name={(['book', 'layers', 'nodes'] as const)[i]} />{q}<Icon name="open" />
       </button>)}
@@ -41,7 +45,7 @@ type FormProps = {
   select: (alias: string) => void
   explore: boolean
   initial?: Run
-  onRewrite: (enabled: boolean) => void
+  onGemini: (enabled: boolean) => void
   input: RefObject<HTMLInputElement | null>
   hasRun: boolean
   pending: boolean
@@ -50,16 +54,16 @@ type FormProps = {
   execute: (config: Run['config']) => Promise<void>
 }
 
-export function SearchForm({ catalog, corpus, select, explore, initial, onRewrite, input, hasRun,
+export function SearchForm({ catalog, corpus, select, explore, initial, onGemini, input, hasRun,
   pending, onEdit, reject, execute }: FormProps) {
   const hybrid = explore && corpus.modes.includes('hybrid') && corpus.dense_backends.includes('qdrant-exact')
   // A transferred run describes past consent. New searches start local in each view and collection.
   const [consent, setConsent] = useState(false)
-  const rewrite = !!corpus.rewrite_available && consent
+  const rewrite = !explore && !!corpus.rewrite_available && consent
   useEffect(() => {
-    onRewrite(rewrite)
-    return () => onRewrite(false)
-  }, [rewrite, onRewrite])
+    onGemini(explore ? !!corpus.rewrite_available : rewrite)
+    return () => onGemini(false)
+  }, [explore, corpus.rewrite_available, rewrite, onGemini])
   const initialMode = initial?.config.mode
   const [selected, setMode] = useState<Run['config']['mode']>(
     initialMode && corpus.modes.includes(initialMode) && (!initial?.config.dense_backend ||
@@ -109,26 +113,23 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
       component_depth: mode === 'hybrid' ? depth : null,
       rrf_constant: mode === 'hybrid' ? (explore ? limits.defaultRrf : Number(form.get('constant'))) : null,
       document_ids: paper ? [String(paper)] : null,
-      expansion: explore ? 'parent' : form.get('expansion') as Run['config']['expansion'],
+      expansion: explore ? (corpus.rewrite_available ? 'flat' : 'parent') : form.get('expansion') as Run['config']['expansion'],
       mmr_relevance: form.get('mmrRelevance') === 'cross_encoder' ? 'cross_encoder' : 'cosine',
       mmr_pool: mmrPool, mmr_lambda: mmr ? Number(mmr) : null,
       k, rerank, context_tokens: explore ? limits.defaultContext : Number(form.get('budget')),
-      generate: false, rewrite,
+      generate: explore && !!corpus.rewrite_available, rewrite,
     })
   }
 
   const toggle = <div className="rewrite">
     <label><input type="checkbox" checked={rewrite} disabled={!corpus.rewrite_available}
-      aria-describedby="rewrite-info" onChange={e => {
-        if (explore) onEdit() // Only Explore renders this toggle outside the form.
-        setConsent(e.target.checked)
-      }} />Query rewriting</label>
+      aria-describedby="rewrite-info" onChange={e => setConsent(e.target.checked)} />Query rewriting</label>
     <p className="hint" id="rewrite-info">{corpus.rewrite_available
       ? 'Rewriting sends only your question to Gemini for searches in this view and collection. Keep sensitive information off the free tier.'
       : 'Gemini is unavailable. Searches stay local.'}</p>
   </div>
   const action = <button className="run-search" type="submit">
-    {pending ? 'Searching…' : explore ? 'Search' : hasRun ? 'Run again' : 'Run search'}<Icon name="arrow" />
+    {pending ? (explore && corpus.rewrite_available ? 'Answering…' : 'Searching…') : explore ? 'Search' : hasRun ? 'Run again' : 'Run search'}<Icon name="arrow" />
   </button>
   return <>
     <form className="search" onSubmit={submit} onChange={onEdit}>
@@ -139,7 +140,7 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
         {!explore && action}
       </div>
       <div className="filters">
-        <label className="filter" title={coverage(corpus)}>
+        <label className="filter" title={coverage(corpus, explore)}>
           <Icon name="folder" />
           <select aria-label="Collection" aria-describedby="coverage" value={corpus.bundle_alias} onChange={e => select(e.target.value)}>
             {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{b.name ?? datasetNames.get(b.dataset_id) ?? b.bundle_alias}</option>)}
@@ -149,15 +150,10 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
           <Icon name="file" />
           <select aria-label="Paper" name="paper" defaultValue={initial?.config.document_ids?.[0]}>
             <option value="">All papers</option>
-            {corpus.papers.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+            {corpus.papers.map(p => <option key={p.id} value={p.id}>{paperTitle(p.id, p.title)}</option>)}
           </select><Icon name="down" />
         </label>}
-        {explore ? <>
-          <span className="mode">{hybrid ? 'Hybrid' : 'Lexical · BM25'}
-            {hybrid && <span className={corpus.bundle_alias.startsWith('u_') ? '' : 'sr-only'}> · Qdrant exact</span>}
-          </span>
-          {action}
-        </> : <label className="filter">
+        {explore ? action : <label className="filter">
           <Icon name="layers" />
           <select aria-label="Retrieval mode" disabled={corpus.modes.length === 1 && !unavailable} value={mode}
             onChange={e => setMode(e.target.value as Run['config']['mode'])}>
@@ -170,7 +166,7 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
       {!explore && <details className="advanced" onInvalidCapture={e => { e.currentTarget.open = true }}>
         <summary><Icon name="settings" />Settings</summary>
         <div className="method">
-          {hasRun && <p className="hint" id="coverage">{coverage(corpus)}</p>}
+          {hasRun && <p className="hint" id="coverage">{coverage(corpus, explore)}</p>}
           <p className="hint">{corpus.modes.length === 1 ? 'Dense and hybrid search require a verified Qdrant build.' :
             { lexical: 'BM25 ranks matches to your search terms.', dense: 'The selected encoder ranks passages by cosine similarity.',
               hybrid: 'Combine lexical and dense ranks. Depth must be at least Top k.' }[mode]}</p>
@@ -219,11 +215,9 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onRewrit
         </div>
       </details>}
     </form>
-    {corpus.vector_error && <p className="hint">Lexical search only. {vectorMessages[corpus.vector_error]}</p>}
-    {explore ? <details className="preset">
-      <summary title="Collection coverage and query rewriting">Top 5 · 1,024 tokens · Parent expansion</summary>
-      <p id="coverage">{coverage(corpus)}{hybrid && ' · Qdrant exact'}</p>
-      {toggle}
-    </details> : !hasRun && <p className="hint" id="coverage">{coverage(corpus)}</p>}
+    {!explore && corpus.vector_error && <p className="hint">Lexical search only. {vectorMessages[corpus.vector_error]}</p>}
+    {(explore || !hasRun) && <p className="hint" id="coverage">{coverage(corpus, explore)}
+      {explore && corpus.rewrite_available && <span className="sharing">Gemini receives your question and selected passages{corpus.bundle_alias.startsWith('u_') ? ' from this private collection' : ''}. The PDF stays local.</span>}
+    </p>}
   </>
 }

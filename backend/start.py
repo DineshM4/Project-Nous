@@ -86,6 +86,19 @@ def start_background(launch):
     sys.exit(f"Nous exited during startup (code {server.returncode}). Check {log}.")
 
 
+def configure_gemini():
+    """Only load the provider key, and respect an explicit empty shell override."""
+    if "GEMINI_API_KEY" in os.environ or not Path(".env").is_file():
+        return
+    try:
+        from dotenv import dotenv_values
+    except ImportError:
+        return  # Optional provider dependencies are not installed.
+    key = dotenv_values(".env", interpolate=False).get("GEMINI_API_KEY")
+    if key and key.strip():
+        os.environ["GEMINI_API_KEY"] = key.strip()
+
+
 def main(*, background=False):
     Path("work").mkdir(exist_ok=True)
     # Keep the launch lock until Uvicorn exits, including the pre-listen startup window.
@@ -105,6 +118,7 @@ def main(*, background=False):
             with owner.open("rb") as library:
                 if locked(library):
                     sys.exit("The Nous library is busy. Wait for the current operation to finish.")
+        configure_gemini()
         if background:
             start_background(launch)
         else:

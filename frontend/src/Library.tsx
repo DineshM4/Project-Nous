@@ -4,7 +4,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { vectorMessages } from './api/shared'
 import { change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './api/library'
 import { Icon } from './Icon'
-import { collectionNames } from './collectionNames'
+import { PdfLink, useResetReader } from './PdfReader'
+import { collectionNames, descriptions, paperTitle } from './collectionNames'
 
 const isPrivate = (c: Collection) => c.bundle_alias === 'u_' + c.id
 
@@ -91,7 +92,7 @@ function Document({ c, doc, remove }: { c: Collection; doc: Member; remove?: () 
   return <article className="document">
     <div className="actions">
       <h3><Icon name="pdf" />{doc.title || doc.reference}</h3>
-      <a target="_blank" rel="noreferrer" href={'/collections/' + c.id + '/documents/' + doc.document_id + '/source'}>Open PDF ↗</a>
+      <PdfLink title={doc.reference} href={'/collections/' + c.id + '/documents/' + doc.document_id + '/source'}>Open PDF</PdfLink>
       {remove && <button aria-expanded={open} onClick={() => { show(!open); fail(''); set(undefined) }}>
         {open ? 'Close structure' : 'Inspect structure'}
       </button>}
@@ -122,6 +123,7 @@ export function Library({ alias, select, explore }: {
   const [version, refresh] = useState(0)
   const c = selection(items, alias)
   const path = c ? '/' + c.id : ''
+  useResetReader(c?.id + '/' + version)
   const editable = c && !c.read_only && c.status !== 'building'
   const description = c && [c.passage_count + ' chunks', c.preset, c.model, ...c.modes, ...c.dense_backends].filter(Boolean).join(' · ')
 
@@ -208,7 +210,8 @@ export function Library({ alias, select, explore }: {
             </Dialog>}
             {c.status === 'ready' && <button className="run-search" onClick={() => explore(c.bundle_alias)}>Explore collection →</button>}
           </div>
-          <p className="collection-meta">{isPrivate(c) ? 'Private' : 'Read-only benchmark'}<span>·</span>{c.member_count} document{c.member_count !== 1 && 's'}</p>
+          <p className="collection-meta">{isPrivate(c) ? 'Private' : 'Read only'}<span>·</span>{c.member_count} document{c.member_count !== 1 && 's'}</p>
+          {!isPrivate(c) && <p className="hint">{descriptions.get(c.id)}</p>}
           {c.status !== 'building' && (editable || docs.length > 0 || !!c.members?.length) && <div className="results-title papers">
             <h3>Papers</h3>
             {editable && <Dialog label="Import paper" action="outline">
@@ -222,7 +225,7 @@ export function Library({ alias, select, explore }: {
               </form>
             </Dialog>}
           </div>}
-          {!isPrivate(c) && c.members?.map(p => <div className="document" key={p.id}>{p.title}<small>{p.id}</small></div>)}
+          {!isPrivate(c) && c.members?.map(p => <div className="document" key={p.id}>{paperTitle(p.id, p.title)}</div>)}
           {isPrivate(c) && c.status !== 'building' && docs.map(doc => <Document key={doc.document_id} doc={doc} c={c}
             remove={editable ? () => apply('Remove ' + doc.reference + '?', path + '/documents/' + doc.document_id) : undefined} />)}
           <div className="index">

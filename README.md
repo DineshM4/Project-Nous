@@ -228,7 +228,7 @@ Example queries use the current paper filter. Private collections accept your ow
 
 Use the hybrid setup above and include `rerank` in the model download. MMR balances relevance against similarity to passages already selected.
 
-In **Lab**, choose **Hybrid search (RRF)** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. These settings enable **MMR pool**. Enter a valid pool size to enable **MMR relevance**. Run a query twice, changing only **MMR pool**.
+In **Lab**, choose **Hybrid search (RRF)** and open **Settings**. Only this mode shows **MMR pool** and **MMR relevance**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. These settings enable **MMR pool**. Enter a valid pool size to enable **MMR relevance**. Run a query twice, changing only **MMR pool**.
 
 - **Blank** keeps the first five cross-encoder matches. MMR orders them for context packing.
 - **10** lets MMR select and order five passages from the first ten cross-encoder matches. Only those five enter packing. Open **Search diagnostics** to compare the original cross-encoder ranks and scores with the final selection.

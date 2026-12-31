@@ -434,7 +434,7 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('Lab shows both MMR controls and explains how to enable them', async ({ page }) => {
+test('Lab shows MMR pool and relevance only in hybrid mode and explains how to enable them', async ({ page }) => {
   const [fixture] = await (await page.request.get('/search/catalog')).json()
   await page.route('**/search/catalog', route => route.fulfill({ json: [{ ...fixture,
     modes: ['lexical', 'dense', 'hybrid'], dense_backends: ['qdrant-exact'],
@@ -448,14 +448,25 @@ test('Lab shows both MMR controls and explains how to enable them', async ({ pag
   const pool = page.getByLabel('MMR pool')
   const relevance = page.getByLabel('MMR relevance')
   const k = page.getByLabel('Top k')
+  for (const method of ['lexical', 'dense']) {
+    await mode.selectOption(method)
+    await expect(weight).toBeVisible()
+    const columnWidth = await page.getByLabel('Evidence expansion').evaluate(el => el.offsetWidth)
+    await expect(rerank).toHaveJSProperty('offsetWidth', columnWidth)
+    await expect(weight).toHaveJSProperty('offsetWidth', columnWidth)
+    const row = await page.locator('.method input:not([type=checkbox]), .method select')
+      .evaluateAll(fields => fields.map(field => Math.round(field.getBoundingClientRect().top)))
+    expect(new Set(row).size).toBe(1)
+    await expect(pool).toHaveCount(0)
+    await expect(relevance).toHaveCount(0)
+  }
+  await mode.selectOption('hybrid')
   await expect(pool).toBeVisible()
   await expect(relevance).toBeVisible()
   await expect(pool).toBeDisabled()
   await expect(relevance).toBeDisabled()
-  await expect(pool).toHaveAccessibleDescription(/Hybrid search.*reranking.*MMR weight/)
+  await expect(pool).toHaveAccessibleDescription(/Reranking.*MMR weight/)
   await expect(relevance).toHaveAccessibleDescription(/Enable MMR pool.*above Top k/)
-  await mode.selectOption('hybrid')
-  await expect(pool).toBeDisabled()
   await rerank.selectOption('on')
   await expect(pool).toHaveAccessibleDescription(/MMR weight from 0 to 1/)
   await weight.fill('1.2')
@@ -483,15 +494,12 @@ test('Lab shows both MMR controls and explains how to enable them', async ({ pag
   await expect(relevance).toBeDisabled()
   await pool.fill('20')
   await expect(relevance).toBeEnabled()
-  for (const disable of [
-    () => weight.fill(''), () => rerank.selectOption('off'), () => mode.selectOption('dense'),
-  ]) {
+  for (const disable of [() => weight.fill(''), () => rerank.selectOption('off')]) {
     await disable()
     await expect(pool).toBeDisabled()
     await expect(relevance).toBeDisabled()
     await expect(pool).toBeVisible()
     await expect(relevance).toBeVisible()
-    await mode.selectOption('hybrid')
     await rerank.selectOption('on')
     await weight.fill('0.5')
     await expect(relevance).toBeEnabled()
@@ -1008,6 +1016,17 @@ test('MMR selects five of ten reranked passages before packing', async ({ page }
   expect(cross.mmr![0]).toBe(eligible[0])
   await expect(page.locator('.results > .run-details')).toContainText('cross-encoder scores scaled')
   await verifyExport(page, cross)
+  const mode = page.getByLabel('Retrieval mode')
+  for (const method of ['lexical', 'dense']) {
+    await mode.selectOption(method)
+    await expect(pool).toHaveCount(0)
+    await expect(page.getByLabel('MMR relevance')).toHaveCount(0)
+    const single = await submit(page, walkthrough.query)
+    expect(single.config).toMatchObject({ mode: method, mmr_pool: null, mmr_relevance: 'cosine', mmr_lambda: 0.5 })
+  }
+  await mode.selectOption('hybrid')
+  await expect(pool).toHaveValue('10')
+  await expect(page.getByLabel('MMR relevance')).toHaveValue('cross_encoder')
   await page.getByLabel('Reranking').selectOption('off')
   const disabled = await submit(page, walkthrough.query)
   expect(disabled.config).toMatchObject({ rerank: false, mmr_pool: null, mmr_relevance: 'cosine', mmr_lambda: 0.5 })

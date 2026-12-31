@@ -88,12 +88,12 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
   const [rerank, setRerank] = useState(false)
   const [mmr, setMmr] = useState('')
   const [poolSize, setPoolSize] = useState('')
+  const [relevance, setRelevance] = useState('cosine')
   const [topK, setTopK] = useState('5')
   const k = explore ? 5 : Number(topK)
   const pool = Number(poolSize)
   const validWeight = mmr !== '' && Number(mmr) >= 0 && Number(mmr) <= 1
   const poolRequirement = !corpus.modes.includes('hybrid') ? 'Choose a collection with Hybrid search available.'
-    : mode !== 'hybrid' ? 'Choose Hybrid search, turn on reranking and set MMR weight.'
     : !rerank ? 'Select MiniLM cross-encoder under Reranking and set MMR weight.'
     : !validWeight ? 'Enter an MMR weight from 0 to 1.'
     : !Number.isInteger(k) || k < 1 || k >= limits.rerankPool ? 'Set Top k between 1 and ' + (limits.rerankPool - 1) + '.'
@@ -197,7 +197,7 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
       </div>
       {!explore && <details className="advanced" onInvalidCapture={e => { e.currentTarget.open = true }}>
         <summary><Icon name="settings" />Settings</summary>
-        <div className="method">
+        <div className="method" data-mode={mode}>
           {hasRun && <p className="hint" id="coverage">{scope}</p>}
           <p className="hint">{corpus.modes.length === 1 ? 'Semantic and hybrid search require a verified Qdrant index.' :
             modeHelp[mode]}</p>
@@ -214,13 +214,10 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
             <option value="neighbors">Adjacent passages</option>
             <option value="parent">Parent with fallback</option>
           </select></label>
-          <div>
-            <div className="limits">
-              <label>Top k<input name="k" type="number" min="1" max={limits.topK} required
-                value={topK} onChange={e => setTopK(e.target.value)} /></label>
-              <label>Token budget<input name="budget" type="number" min={limits.minContext} max={limits.maxContext} required defaultValue={limits.defaultContext} /></label>
-            </div>
-            <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
+          <div className="limits">
+            <label>Top k<input name="k" type="number" min="1" max={limits.topK} required
+              value={topK} onChange={e => setTopK(e.target.value)} /></label>
+            <label>Token budget<input name="budget" type="number" min={limits.minContext} max={limits.maxContext} required defaultValue={limits.defaultContext} /></label>
           </div>
           <div className="ranking-options">
             <label>Reranking<select name="rerank" value={rerank ? 'on' : 'off'}
@@ -231,26 +228,30 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
             {(corpus.modes.includes('dense') || mmr) && <label>MMR weight (optional)
               <input name="mmr" type="number" value={mmr} onChange={e => setMmr(e.target.value)} min="0" max="1" step="any" placeholder="Off · 0 to 1" />
             </label>}
-            <div>
-              <label>MMR pool (optional)
-                <input name="mmrPool" type="number" min="2" max={limits.rerankPool} placeholder="Top k"
-                  disabled={!!poolRequirement} aria-describedby="pool-info"
-                  value={poolSize} onChange={e => setPoolSize(e.target.value)} />
-              </label>
-              <p className="hint" id="pool-info">{poolRequirement ||
-                'Leave blank to keep the top matches, or enter a larger pool for MMR to choose from.'}</p>
-            </div>
-            <div>
-              <label>MMR relevance
-                <select name="mmrRelevance" defaultValue="cosine" disabled={!!relevanceRequirement} aria-describedby="relevance-info">
-                  <option value="cosine">Query cosine similarity</option>
-                  <option value="cross_encoder">Cross-encoder score</option>
-                </select>
-              </label>
-              <p className="hint" id="relevance-info">{relevanceRequirement ||
-                'Choose how MMR scores each passage against your question.'}</p>
-            </div>
+            {mode === 'hybrid' && <>
+              <div>
+                <label>MMR pool (optional)
+                  <input name="mmrPool" type="number" min="2" max={limits.rerankPool} placeholder="Top k"
+                    disabled={!!poolRequirement} aria-describedby="pool-info"
+                    value={poolSize} onChange={e => setPoolSize(e.target.value)} />
+                </label>
+                <p className="hint" id="pool-info">{poolRequirement ||
+                  'Leave blank to keep the top matches, or enter a larger pool for MMR to choose from.'}</p>
+              </div>
+              <div>
+                <label>MMR relevance
+                  <select name="mmrRelevance" value={relevance} onChange={e => setRelevance(e.target.value)}
+                    disabled={!!relevanceRequirement} aria-describedby="relevance-info">
+                    <option value="cosine">Query cosine similarity</option>
+                    <option value="cross_encoder">Cross-encoder score</option>
+                  </select>
+                </label>
+                <p className="hint" id="relevance-info">{relevanceRequirement ||
+                  'Choose how MMR scores each passage against your question.'}</p>
+              </div>
+            </>}
           </div>
+          <p className="hint">Top k limits the number of matches. The token budget limits how much evidence fits.</p>
           {toggle}
         </div>
       </details>}

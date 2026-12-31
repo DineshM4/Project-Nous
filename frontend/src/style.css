@@ -170,7 +170,7 @@ summary { width: fit-content; padding-block: 8px; }
   .workspace:not(.split) .lab .filter .icon:not(.down) { display: none; }
 }
 .filter .icon.layers { color: #afe2ef; }
-.advanced { margin-top: -44px; }
+.advanced { margin-top: -44px; container-type: inline-size; }
 .advanced > summary { display: flex; align-items: center; gap: .8em; padding: 0; margin-left: auto; height: 44px; font-size: 1.06rem; }
 .advanced .settings { color: #dbbdf6; }
 .method { background: var(--surface); border-radius: 12px; padding: var(--gap); margin-top: 18px; align-items: start; }
@@ -265,8 +265,18 @@ form[name=build] .run-search { min-height: 2.6rem; }
   width: 100%; min-width: 0; min-height: 44px; padding: 7px 10px; font-size: 16px;
   background: var(--raised); border: 1px solid #777088; border-radius: 8px;
 }
-.limits, .method, .ranking-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 14px; }
-.rewrite { grid-column: 1/-1; }
+.limits, .method, .ranking-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 14px; }
+/* Keep ranking controls in the same row when the full set of fields fits. */
+@container (min-width: 920px) {
+  .method[data-mode="lexical"] .ranking-options { display: contents; }
+}
+@container (min-width: 1100px) {
+  .method[data-mode="dense"] { grid-template-columns: 1.15fr repeat(4, 1fr); }
+  .method[data-mode="dense"] .limits { grid-template-columns: 1fr 2fr; }
+  .method[data-mode="dense"] .ranking-options { display: contents; }
+}
+.rewrite { grid-column: 1/-1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.rewrite .hint { margin: 0; }
 .shelf .lexical-only, .rewrite label { display: flex; align-items: center; width: fit-content; }
 .shelf .lexical-only input, .rewrite input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--accent); }
 

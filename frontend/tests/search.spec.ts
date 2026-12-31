@@ -393,11 +393,19 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
     'Keyword search (BM25)', 'Semantic search (Cosine)', 'Hybrid search (RRF)',
     'Search diagnostics', 'Evidence for AI', 'Match details',
   ])
-  await panel.getByText('Advanced terms').click()
-  await expect(panel.locator('details dt')).toHaveText([
+  const options = panel.locator('details').filter({ hasText: 'Search settings' })
+  await options.locator('summary').click()
+  await expect(options.locator('dt:visible')).toHaveText([
+    'Top k', 'Token budget', 'Evidence expansion', 'Depth', 'RRF constant',
+  ])
+  await expect(options.locator('dd:visible')).toHaveCount(5)
+  await expect(options).toContainText('20 keyword matches and 20 semantic matches')
+  const advanced = panel.locator('details').filter({ hasText: 'Advanced terms' })
+  await advanced.locator('summary').click()
+  await expect(advanced.locator('dt:visible')).toHaveText([
     'Reciprocal rank fusion (RRF)', 'Cross-encoder reranking', 'Maximal marginal relevance (MMR)',
   ])
-  await expect(panel.locator('dd:visible')).toHaveCount(9)
+  await expect(advanced.locator('dd:visible')).toHaveCount(3)
   expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await page.keyboard.press('Escape')
   await expect(glossary).toBeFocused()

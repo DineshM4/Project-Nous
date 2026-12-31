@@ -81,7 +81,7 @@ uvicorn.run("backend.app:app", host="127.0.0.1", port=8000)'
 
 ## Try it
 
-Each tab has a **guide** in the upper right. Open it for a walkthrough, then press Escape to return to your work. The **Lab guide** walks you through comparing two searches. Open **Lab glossary** beside it for one-sentence explanations of the search methods and results. Expand **Advanced terms** for RRF, cross-encoder reranking and MMR.
+Each tab has a **guide** in the upper right. Open it for a walkthrough, then press Escape to return to your work. The **Lab guide** walks you through comparing two searches. Open **Lab glossary** beside it for one-sentence explanations of the search methods and results. Expand **Search settings** for Top k, Token budget, Evidence expansion and the two hybrid controls, Depth and RRF constant. **Advanced terms** covers RRF, cross-encoder reranking and MMR.
 
 ### Check a citation in Explore
 

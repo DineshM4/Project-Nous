@@ -18,7 +18,7 @@ const steps: Record<View, [string, ReactNode][]> = {
     ['Follow up', <>If one paper lacks evidence, try <strong>Search all papers</strong>. Choose <strong>Inspect in Lab</strong> to see how Nous ranked the matches.</>],
   ],
   Lab: [
-    ['Choose what to search', <>Pick a collection. Keep <strong>All papers</strong> or choose one title, then select a search method. Open <strong>Lab glossary</strong> to compare the methods.</>],
+    ['Choose what to search', <>Pick a collection. Keep <strong>All papers</strong> or choose one title, then select a search method. Open <strong>Lab glossary</strong> for help with search methods and settings.</>],
     ['Run a search', <>Enter a question and select <strong>Run search</strong>. Open <strong>Match details</strong> on a result to see why it was selected or skipped. Follow its page link to check the original PDF.</>],
     ['Adjust one setting', <>Open <strong>Evidence for AI</strong> to see what fits. In <strong>Settings</strong>, lower the <strong>Token budget</strong> to allow less text. Keep <strong>Top k</strong>, the maximum number of matches, unchanged.</>],
     ['Compare two runs', <>Select <strong>Run again</strong>. Compare the budget bars, then open <strong>Previous run</strong> to see which passages changed. Expand <strong>Search diagnostics</strong> to check settings or export results.</>],
@@ -42,6 +42,21 @@ function LabGlossary() {
       <dt>Match details</dt>
       <dd>Read the full passage and see why it was selected or skipped.</dd>
     </dl>
+    <details>
+      <summary>Search settings</summary>
+      <dl>
+        <dt>Top k</dt>
+        <dd>Limits the final list to the best matches, so a value of 5 shows up to five passages.</dd>
+        <dt>Token budget</dt>
+        <dd>Limits how much evidence fits in an AI request, measured in tokens (words or parts of words).</dd>
+        <dt>Evidence expansion</dt>
+        <dd>Choose whether to keep just the matches, add neighboring passages or try the larger passage they came from if space allows.</dd>
+        <dt>Depth</dt>
+        <dd>In hybrid search, a depth of 20 considers up to 20 keyword matches and 20 semantic matches before combining the lists.</dd>
+        <dt>RRF constant</dt>
+        <dd>In hybrid search, lower values favor top ranks, while higher values give more weight to appearing in both lists.</dd>
+      </dl>
+    </details>
     <details>
       <summary>Advanced terms</summary>
       <dl>

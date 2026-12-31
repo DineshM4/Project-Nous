@@ -81,7 +81,7 @@ uvicorn.run("backend.app:app", host="127.0.0.1", port=8000)'
 
 ## Try it
 
-Each tab has a **guide** in the upper right. Open it for a walkthrough, then press Escape to return to your work. The **Lab guide** walks you through comparing two searches. Open **Lab glossary** beside it for one-sentence explanations of the search methods and results. Expand **Search settings** for Top k, Token budget, Evidence expansion and the two hybrid controls, Depth and RRF constant. **Advanced terms** covers RRF, cross-encoder reranking and MMR.
+Each tab has a **guide** in the upper right. Open it for a walkthrough, then press Escape to return to your work. The **Lab guide** walks you through comparing two searches. Open **Lab glossary** beside it for one-sentence explanations of the search methods and results. Expand **Search settings** to see how each control affects the search, including what query rewriting sends to Gemini and how to enable the MMR options. **Advanced terms** covers RRF, cross-encoder reranking and MMR.
 
 ### Check a citation in Explore
 
@@ -228,7 +228,7 @@ Example queries use the current paper filter. Private collections accept your ow
 
 Use the hybrid setup above and include `rerank` in the model download. MMR balances relevance against similarity to passages already selected.
 
-In **Lab**, choose **Hybrid search (RRF)** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. Run a query twice, changing only **MMR pool**.
+In **Lab**, choose **Hybrid search (RRF)** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. These settings enable **MMR pool**. Enter a valid pool size to enable **MMR relevance**. Run a query twice, changing only **MMR pool**.
 
 - **Blank** keeps the first five cross-encoder matches. MMR orders them for context packing.
 - **10** lets MMR select and order five passages from the first ten cross-encoder matches. Only those five enter packing. Open **Search diagnostics** to compare the original cross-encoder ranks and scores with the final selection.

@@ -44,17 +44,36 @@ function LabGlossary() {
     </dl>
     <details>
       <summary>Search settings</summary>
+      <h3>Question and evidence</h3>
       <dl>
+        <dt>Query rewriting</dt>
+        <dd>When enabled, Nous sends only your question to Gemini to rephrase it before searching your papers locally.</dd>
         <dt>Top k</dt>
         <dd>Limits the final list to the best matches, so a value of 5 shows up to five passages.</dd>
         <dt>Token budget</dt>
         <dd>Limits how much evidence fits in an AI request, measured in tokens (words or parts of words).</dd>
         <dt>Evidence expansion</dt>
         <dd>Choose whether to keep just the matches, add neighboring passages or try the larger passage they came from if space allows.</dd>
+      </dl>
+      <h3>Semantic and hybrid search</h3>
+      <dl>
+        <dt>Semantic search backend</dt>
+        <dd>Qdrant exact checks every eligible passage, while Qdrant approximate can run faster but may miss a close match.</dd>
         <dt>Depth</dt>
         <dd>In hybrid search, a depth of 20 considers up to 20 keyword matches and 20 semantic matches before combining the lists.</dd>
         <dt>RRF constant</dt>
         <dd>In hybrid search, lower values favor top ranks, while higher values give more weight to appearing in both lists.</dd>
+      </dl>
+      <h3>Ranking and variety</h3>
+      <dl>
+        <dt>Reranking</dt>
+        <dd>MiniLM reads your question alongside each candidate passage to put the most relevant matches first.</dd>
+        <dt>MMR weight</dt>
+        <dd>Leave this blank to turn MMR off, or choose a value near 1 for relevance or near 0 for more variety.</dd>
+        <dt>MMR pool</dt>
+        <dd>In hybrid search with reranking and MMR on, enter a number larger than Top k to let MMR choose from more matches.</dd>
+        <dt>MMR relevance</dt>
+        <dd>With a pool set, choose whether MMR judges relevance by similarity to your question or by the MiniLM reranking score.</dd>
       </dl>
     </details>
     <details>

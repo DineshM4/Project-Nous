@@ -396,9 +396,14 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   const options = panel.locator('details').filter({ hasText: 'Search settings' })
   await options.locator('summary').click()
   await expect(options.locator('dt:visible')).toHaveText([
-    'Top k', 'Token budget', 'Evidence expansion', 'Depth', 'RRF constant',
+    'Query rewriting', 'Top k', 'Token budget', 'Evidence expansion',
+    'Semantic search backend', 'Depth', 'RRF constant',
+    'Reranking', 'MMR weight', 'MMR pool', 'MMR relevance',
   ])
-  await expect(options.locator('dd:visible')).toHaveCount(5)
+  await expect(options.locator('dd:visible')).toHaveCount(11)
+  await expect(options).toContainText('only your question to Gemini')
+  await expect(options).toContainText('Qdrant approximate')
+  await expect(options).toContainText('near 1 for relevance or near 0 for more variety')
   await expect(options).toContainText('20 keyword matches and 20 semantic matches')
   const advanced = panel.locator('details').filter({ hasText: 'Advanced terms' })
   await advanced.locator('summary').click()
@@ -427,6 +432,94 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: 'Save run JSON' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('Lab shows both MMR controls and explains how to enable them', async ({ page }) => {
+  const [fixture] = await (await page.request.get('/search/catalog')).json()
+  await page.route('**/search/catalog', route => route.fulfill({ json: [{ ...fixture,
+    modes: ['lexical', 'dense', 'hybrid'], dense_backends: ['qdrant-exact'],
+  }] }))
+  await page.reload()
+  await page.getByRole('button', { name: 'Lab', exact: true }).click()
+  await settings(page).click()
+  const mode = page.getByLabel('Retrieval mode')
+  const rerank = page.getByLabel('Reranking')
+  const weight = page.getByLabel('MMR weight')
+  const pool = page.getByLabel('MMR pool')
+  const relevance = page.getByLabel('MMR relevance')
+  const k = page.getByLabel('Top k')
+  await expect(pool).toBeVisible()
+  await expect(relevance).toBeVisible()
+  await expect(pool).toBeDisabled()
+  await expect(relevance).toBeDisabled()
+  await expect(pool).toHaveAccessibleDescription(/Hybrid search.*reranking.*MMR weight/)
+  await expect(relevance).toHaveAccessibleDescription(/Enable MMR pool.*above Top k/)
+  await mode.selectOption('hybrid')
+  await expect(pool).toBeDisabled()
+  await rerank.selectOption('on')
+  await expect(pool).toHaveAccessibleDescription(/MMR weight from 0 to 1/)
+  await weight.fill('1.2')
+  await expect(pool).toBeDisabled()
+  await weight.fill('0')
+  await expect(pool).toBeEnabled()
+  await expect(relevance).toBeDisabled()
+  await expect(relevance).toHaveAccessibleDescription(/from 6 to 20 in MMR pool/)
+  for (const invalid of ['5', '5.5', '21']) {
+    await pool.fill(invalid)
+    await expect(relevance).toBeDisabled()
+  }
+  await pool.fill('10')
+  await expect(relevance).toBeEnabled()
+  await relevance.selectOption('cross_encoder')
+  await k.fill('10')
+  await expect(relevance).toBeDisabled()
+  await expect(relevance).toHaveAccessibleDescription(/from 11 to 20 in MMR pool/)
+  await k.fill('20')
+  await expect(pool).toBeDisabled()
+  await expect(pool).toHaveAccessibleDescription(/Top k between 1 and 19/)
+  await k.fill('5')
+  await expect(relevance).toBeEnabled()
+  await pool.fill('')
+  await expect(relevance).toBeDisabled()
+  await pool.fill('20')
+  await expect(relevance).toBeEnabled()
+  for (const disable of [
+    () => weight.fill(''), () => rerank.selectOption('off'), () => mode.selectOption('dense'),
+  ]) {
+    await disable()
+    await expect(pool).toBeDisabled()
+    await expect(relevance).toBeDisabled()
+    await expect(pool).toBeVisible()
+    await expect(relevance).toBeVisible()
+    await mode.selectOption('hybrid')
+    await rerank.selectOption('on')
+    await weight.fill('0.5')
+    await expect(relevance).toBeEnabled()
+  }
+})
+
+test('Lab glossary covers every setting including conditional hybrid controls', async ({ page }) => {
+  const [fixture] = await (await page.request.get('/search/catalog')).json()
+  await page.route('**/search/catalog', route => route.fulfill({ json: [{ ...fixture,
+    modes: ['lexical', 'dense', 'hybrid'], dense_backends: ['qdrant-exact', 'qdrant'], rewrite_available: true,
+  }] }))
+  await page.reload()
+  await page.getByRole('button', { name: 'Lab', exact: true }).click()
+  await page.getByLabel('Retrieval mode').selectOption('hybrid')
+  await settings(page).click()
+  await page.getByLabel('Reranking').selectOption('on')
+  await page.getByLabel('MMR weight').fill('0.5')
+  await page.getByLabel('MMR pool').fill('10')
+  await expect(page.getByLabel('MMR relevance')).toBeVisible()
+  const controls = page.locator('.advanced')
+  await page.getByRole('button', { name: 'Lab glossary' }).click()
+  const panel = page.getByRole('dialog', { name: 'Lab glossary' })
+  await panel.getByText('Search settings', { exact: true }).click()
+  const terms = await panel.locator('details dt:visible').allTextContents()
+  await expect(controls.locator('input, select')).toHaveCount(terms.length)
+  for (const term of terms) await expect(controls.getByLabel(term)).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(page.getByLabel('MMR pool')).toHaveValue('10')
 })
 
 test('Lab keeps the collection and method readable with a long paper title', async ({ page }) => {
@@ -915,6 +1008,11 @@ test('MMR selects five of ten reranked passages before packing', async ({ page }
   expect(cross.mmr![0]).toBe(eligible[0])
   await expect(page.locator('.results > .run-details')).toContainText('cross-encoder scores scaled')
   await verifyExport(page, cross)
+  await page.getByLabel('Reranking').selectOption('off')
+  const disabled = await submit(page, walkthrough.query)
+  expect(disabled.config).toMatchObject({ rerank: false, mmr_pool: null, mmr_relevance: 'cosine', mmr_lambda: 0.5 })
+  await page.getByLabel('Reranking').selectOption('on')
+  await expect(page.getByLabel('MMR relevance')).toHaveValue('cross_encoder')
   // The previous cosine response belongs to a different request.
   await page.route('**/search', route => {
     return route.fulfill({ json: run })

@@ -88,6 +88,20 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
   const [rerank, setRerank] = useState(false)
   const [mmr, setMmr] = useState('')
   const [poolSize, setPoolSize] = useState('')
+  const [topK, setTopK] = useState('5')
+  const k = explore ? 5 : Number(topK)
+  const pool = Number(poolSize)
+  const validWeight = mmr !== '' && Number(mmr) >= 0 && Number(mmr) <= 1
+  const poolRequirement = !corpus.modes.includes('hybrid') ? 'Choose a collection with Hybrid search available.'
+    : mode !== 'hybrid' ? 'Choose Hybrid search, turn on reranking and set MMR weight.'
+    : !rerank ? 'Select MiniLM cross-encoder under Reranking and set MMR weight.'
+    : !validWeight ? 'Enter an MMR weight from 0 to 1.'
+    : !Number.isInteger(k) || k < 1 || k >= limits.rerankPool ? 'Set Top k between 1 and ' + (limits.rerankPool - 1) + '.'
+    : ''
+  const relevanceRequirement = poolRequirement ? 'Enable MMR pool and set it above Top k.'
+    : !Number.isInteger(pool) || pool <= k || pool > limits.rerankPool
+      ? 'Enter a whole number from ' + (k + 1) + ' to ' + limits.rerankPool + ' in MMR pool.'
+      : ''
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -107,7 +121,6 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
       setPaper('')
       onEdit()
     }
-    const k = explore ? 5 : Number(form.get('k'))
     const depth = explore ? 20 : Number(form.get('depth'))
     if (mode === 'hybrid' && depth < candidatePool(k, rerank)) {
       reject(rerank ? 'Reranking requires depth of at least ' + candidatePool(k, rerank) + '.' :
@@ -201,33 +214,42 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
             <option value="neighbors">Adjacent passages</option>
             <option value="parent">Parent with fallback</option>
           </select></label>
-          {(corpus.modes.includes('dense') || mmr) && <label>MMR weight (optional)
-            <input name="mmr" type="number" value={mmr} onChange={e => setMmr(e.target.value)} min="0" max="1" step="any" placeholder="Off · 0 to 1" />
-          </label>}
-          <label>Reranking<select name="rerank" value={rerank ? 'on' : 'off'}
-            onChange={e => setRerank(e.target.value === 'on')}>
-            <option value="off">Off</option>
-            <option value="on">MiniLM cross-encoder</option>
-          </select></label>
-          {mode === 'hybrid' && rerank && mmr && <div>
-            <label>MMR pool (optional)
-              <input name="mmrPool" type="number" min="2" max={limits.rerankPool} placeholder="Top k"
-                value={poolSize} onChange={e => setPoolSize(e.target.value)} />
-            </label>
-            <p className="hint">Enter 10 to let MMR choose from the first 10 reranked passages. Leave blank to reorder packing only.</p>
-            {poolSize && <label>MMR relevance
-              <select name="mmrRelevance" defaultValue="cosine">
-                <option value="cosine">Query cosine similarity</option>
-                <option value="cross_encoder">Cross-encoder score</option>
-              </select>
-            </label>}
-          </div>}
           <div>
             <div className="limits">
-              <label>Top k<input name="k" type="number" min="1" max={limits.topK} required defaultValue="5" /></label>
+              <label>Top k<input name="k" type="number" min="1" max={limits.topK} required
+                value={topK} onChange={e => setTopK(e.target.value)} /></label>
               <label>Token budget<input name="budget" type="number" min={limits.minContext} max={limits.maxContext} required defaultValue={limits.defaultContext} /></label>
             </div>
             <p className="hint">Top k limits the ranking. The budget limits what fits in context.</p>
+          </div>
+          <div className="ranking-options">
+            <label>Reranking<select name="rerank" value={rerank ? 'on' : 'off'}
+              onChange={e => setRerank(e.target.value === 'on')}>
+              <option value="off">Off</option>
+              <option value="on">MiniLM cross-encoder</option>
+            </select></label>
+            {(corpus.modes.includes('dense') || mmr) && <label>MMR weight (optional)
+              <input name="mmr" type="number" value={mmr} onChange={e => setMmr(e.target.value)} min="0" max="1" step="any" placeholder="Off · 0 to 1" />
+            </label>}
+            <div>
+              <label>MMR pool (optional)
+                <input name="mmrPool" type="number" min="2" max={limits.rerankPool} placeholder="Top k"
+                  disabled={!!poolRequirement} aria-describedby="pool-info"
+                  value={poolSize} onChange={e => setPoolSize(e.target.value)} />
+              </label>
+              <p className="hint" id="pool-info">{poolRequirement ||
+                'Leave blank to keep the top matches, or enter a larger pool for MMR to choose from.'}</p>
+            </div>
+            <div>
+              <label>MMR relevance
+                <select name="mmrRelevance" defaultValue="cosine" disabled={!!relevanceRequirement} aria-describedby="relevance-info">
+                  <option value="cosine">Query cosine similarity</option>
+                  <option value="cross_encoder">Cross-encoder score</option>
+                </select>
+              </label>
+              <p className="hint" id="relevance-info">{relevanceRequirement ||
+                'Choose how MMR scores each passage against your question.'}</p>
+            </div>
           </div>
           {toggle}
         </div>

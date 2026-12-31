@@ -130,7 +130,7 @@ def migrate(source, target, *, dry_run, library=None, key=None):
                 _unchanged(original, legacy)
                 return _report(original, source, old, "verified", old["bundle_id"])
             target = source.parent
-        elif (old["source"]["dataset_id"] not in (ingest_papers.FIXTURE, ingest_papers.PAPERS, scifact.DATASET)
+        elif (old["source"]["dataset_id"] not in (ingest_papers.FIXTURE, ingest_papers.FULL_PAPERS, scifact.DATASET)
               or old["source"].get("transform") == "private-pdf-v1" or target.is_symlink()
               or source.resolve() in target.resolve().parents or target.resolve() == source.resolve()):
             raise ValueError("use a known built-in source and a distinct output, or use library migrate")

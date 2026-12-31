@@ -57,7 +57,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await page.getByLabel('Token budget').fill(String(cap))
   await expect(page.locator('.results .previous')).toHaveCount(0)
   const next = await submit(page, query)
-  await expect(page.getByText('Previous run', { exact: true })).toBeVisible()
+  await expect(page.locator('.previous > summary').getByText('Previous run', { exact: true })).toBeVisible()
   await expect(page.locator('.previous > summary').getByText('372 / 1,024 tokens', { exact: true })).toBeVisible()
   await page.locator('.previous > summary').click()
   await expect(page.locator('.previous')).toContainText('Same build only')
@@ -138,7 +138,7 @@ test('Explore opens on a direct quote without lab controls or a cloud prompt', a
   const collection = page.getByLabel('Collection', { exact: true })
   if (await collection.locator('option[value=papers]').count()) await expect(collection).toHaveValue('papers')
   await collection.selectOption('fixture')
-  await expect(page.locator('#coverage')).toContainText('fictional')
+  await expect(page.locator('#coverage')).toHaveCount(0)
   await page.getByLabel('Paper', { exact: true }).selectOption('synthetic-alpha-v1')
   const response = page.waitForResponse('**/search')
   await page.getByRole('button', { name: /How long are/ }).click()
@@ -329,13 +329,42 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   await expect(page.getByRole('alert')).toContainText('did not match')
 })
 
+test('each workspace has its own guide, including on a narrow screen', async ({ page }) => {
+  const header = page.getByRole('banner')
+  for (const [view, step] of [['Library', 'Add papers'], ['Explore', 'Check the source'], ['Lab', 'Compare two runs']]) {
+    await header.getByRole('button', { name: view, exact: true }).click()
+    const name = view + ' guide'
+    const trigger = header.getByRole('button', { name, exact: true })
+    await expect(header.getByRole('button', { name: /guide$/ })).toHaveCount(1)
+    await expect(header).not.toContainText(/Local search|Gemini on/)
+    for (const width of [1280, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 510 : 800 })
+      await trigger.click()
+      const guide = page.getByRole('dialog', { name, exact: true })
+      await expect(guide.getByRole('heading', { name: step })).toBeVisible()
+      await expect(guide.getByRole('listitem')).toHaveCount(4)
+      expect(await guide.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      if (width === 320) {
+        await guide.evaluate(el => { el.scrollTop = el.scrollHeight })
+        const close = guide.getByRole('button', { name: 'Close guide' })
+        await expect(close).toBeInViewport()
+        await close.click()
+      } else await page.mouse.click(5, 5)
+      await expect(guide).toBeHidden()
+      await expect(trigger).toBeFocused()
+    }
+  }
+})
+
 test('keyboard guide, collection coverage and example search fit a narrow screen', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 })
   await page.getByRole('button', { name: 'Lab guide' }).focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByRole('dialog')).toContainText('same build')
-  await expect(page.getByRole('dialog')).toContainText('100 passages')
+  await page.getByRole('dialog').getByText('Try a budget comparison', { exact: false }).click()
+  await expect(page.getByRole('dialog').getByText(/100 passages/)).toBeVisible()
   await page.keyboard.press('Escape')
   for (const name of ['Library', 'Explore', 'Lab']) {
     await page.keyboard.press('Tab')
@@ -357,27 +386,58 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('explore approved excerpts and SciFact records separately', async ({ page }) => {
+test('Lab keeps the collection and method readable with a long paper title', async ({ page }) => {
+  const catalog = await (await page.request.get('/search/catalog')).json()
+  const papers = catalog.find((b: { bundle_alias: string }) => b.bundle_alias === 'papers')
+  test.skip(!papers, 'Requires the AI research papers collection')
+  // Exercise a split index and the mode selector even on lexical-only test machines.
+  await page.route('**/search/catalog', route => route.fulfill({ json: [{ ...papers, passage_count: 1500,
+    modes: ['lexical', 'dense', 'hybrid'], dense_backends: ['qdrant-exact'] }] }))
+  await page.reload()
+  await page.getByRole('button', { name: 'Lab', exact: true }).click()
+  const paper = page.getByLabel('Paper', { exact: true })
+  const coverage = page.locator('#coverage')
+  const widths = () => page.locator('.filters select:not([name=paper])').evaluateAll(els => els.map(el => el.clientWidth))
+  for (const width of [761, 1280, 1838]) {
+    await page.setViewportSize({ width, height: 900 })
+    await paper.selectOption('')
+    await expect(coverage).toHaveText('Searching the full text of 8 papers (1,500 searchable passages).')
+    const original = await widths()
+    await paper.selectOption('2403.14403v2')
+    await expect(paper).toHaveAttribute('title', /^Adaptive-RAG:/)
+    await expect(coverage).toContainText('this paper only')
+    await expect(coverage).not.toContainText('1,500')
+    expect(await widths()).toEqual(original)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+})
+
+test('search a full-paper appendix and SciFact records separately', async ({ page }) => {
   const collection = page.getByRole('combobox', { name: 'Collection', exact: true })
   const entries = await (await page.request.get('/search/catalog')).json()
   const aliases = entries.map((b: { bundle_alias: string }) => b.bundle_alias)
   expect(new Set(aliases).size).toBe(aliases.length)
   test.skip(!aliases.includes('papers') || !aliases.includes('scifact'), 'Requires both research collections')
   await page.setViewportSize({ width: 375, height: 812 })
-  await collection.selectOption('papers')
-  await expect(page.getByText('57 approved excerpts from 8 papers')).toBeVisible()
+  await page.reload()
+  await expect(collection).toHaveValue('papers')
+  await expect(page.getByLabel('Paper', { exact: true })).toHaveValue('')
+  await page.getByRole('button', { name: 'Lab', exact: true }).click()
+  await expect(collection).toHaveValue('papers')
   const papers = entries.find((b: { bundle_alias: string }) => b.bundle_alias === 'papers')
-  expect(papers.approved_count).toBe(57)
-  if (papers.passage_count > 57) await expect(page.getByText('· ' + papers.passage_count + ' passages')).toBeVisible()
+  expect(papers.dataset_id).toBe('nous-full-papers')
+  expect(papers).not.toHaveProperty('approved_count')
+  expect(entries.some((b: { dataset_id: string }) => b.dataset_id === 'nous-approved-papers')).toBe(false)
+  await expect(page.locator('#coverage')).toContainText('full text of 8 papers')
   const paper = page.getByRole('combobox', { name: 'Paper', exact: true })
   await paper.selectOption('2112.04426v3')
-  const filtered = await submit(page, 'retrofit frozen language model')
+  const filtered = await submit(page, 'Sharing embeddings')
   await expect(page.locator('.results-title')).toBeInViewport()
   await verifyExport(page, filtered)
   expect(filtered.results.every(h => h.document_id === '2112.04426v3')).toBe(true)
   const first = page.locator('.hit').first()
-  await expect(first.getByRole('link')).toHaveAttribute('href', /\/search\/pdf\/papers\/.+\/4#page=4/)
-  await expect(first.locator('.source-info a')).toHaveAttribute('href', /original=true#page=4$/)
+  await expect(first.getByRole('link')).toHaveAttribute('href', /\/search\/pdf\/papers\/.+\/30#page=30/)
+  await expect(first.locator('.source-info a')).toHaveAttribute('href', /original=true#page=30$/)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await collection.selectOption('scifact')
   await expect(paper).toHaveCount(0)
@@ -406,17 +466,83 @@ test('MMR reorders packing without changing matches', async ({ page }) => {
   await verifyExport(page, diverse)
 })
 
+test('Explore keeps long titles clear of Search and widens a single-paper search only on request', async ({ page }) => {
+  const catalog = await (await page.request.get('/search/catalog')).json()
+  const papers = catalog.find((b: { bundle_alias: string }) => b.bundle_alias === 'papers')
+  test.skip(!papers, 'Requires the AI research papers collection')
+  await page.route('**/search/catalog', route => route.fulfill({ json: [{ ...papers, rewrite_available: true }] }))
+  const scopes: (string[] | null)[] = []
+  await page.route('**/search', async route => {
+    const body = route.request().postDataJSON()
+    scopes.push(body.document_ids)
+    const data = await (await route.fetch({ postData: { ...body, generate: false } })).json()
+    data.config.generate = true
+    data.answer = { status: 'insufficient', claims: [], model: 'mock',
+      prompt_version: 'test', estimated_input_tokens: 400, input_tokens: null, output_tokens: null }
+    await route.fulfill({ json: data })
+  })
+  await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Firefox/145.0' }))
+  await page.goto('/')
+  const paper = page.getByLabel('Paper', { exact: true })
+  await paper.selectOption('2310.11511v1')
+  await expect(page.locator('#coverage')).toContainText('this paper only')
+  await expect(page.locator('.examples')).not.toContainText('RETRO')
+  await expect(page.locator('.examples')).toContainText('Self-RAG')
+  const button = page.getByRole('button', { name: 'Search', exact: true })
+  for (const width of [390, 900, 1470, 1838]) {
+    await page.setViewportSize({ width, height: 900 })
+    expect(await button.evaluate(el => {
+      const label = document.createRange()
+      label.selectNodeContents(el.firstChild!)
+      return label.getClientRects().length === 1 && el.scrollWidth <= el.clientWidth &&
+        document.documentElement.scrollWidth <= innerWidth
+    })).toBe(true)
+  }
+  await page.getByRole('searchbox').fill('Why does RETRO precompute its nearest neighbors?')
+  const response = page.waitForResponse('**/search')
+  await button.click()
+  const first = (await (await response).json()).results[0]
+  const notice = page.locator('.reading .notice')
+  await expect(notice).toContainText('Only one paper was searched. Try again with All papers.')
+  await expect(notice.getByRole('button', { name: 'Search all papers' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Top search match' })).toBeVisible()
+  await expect(page.locator('.reading > article blockquote')).toHaveText(first.text)
+  await expect(page.locator('.reading > article a')).toHaveAttribute('href', new RegExp('/' + first.locator.value + '#page=' + first.locator.value + '$'))
+  await page.locator('.reading > article a').click()
+  await expect(page.locator('iframe')).toHaveAttribute('src', new RegExp('#page=' + first.locator.value + '&pagemode=none&zoom=page-fit$'))
+  await page.getByRole('button', { name: 'Close PDF' }).click()
+  expect(scopes).toEqual([['2310.11511v1']])
+  await page.getByRole('button', { name: 'Search all papers' }).click()
+  await expect(paper).toHaveValue('')
+  await expect(page.locator('#coverage')).toHaveText('Gemini receives your question and selected passages. The PDF stays local.')
+  await expect(page.locator('.reading')).toContainText('too slow to keep up')
+  await expect(notice).toHaveText('Gemini couldn’t find enough evidence to answer.')
+  await expect(page.getByRole('button', { name: 'Search all papers' })).toHaveCount(0)
+  expect(scopes).toEqual([['2310.11511v1'], null])
+
+  await paper.selectOption('2310.11511v1')
+  await button.click()
+  await expect(notice).toContainText('Only one paper was searched')
+  await page.getByRole('button', { name: 'Inspect in Lab →' }).click()
+  await expect(page.locator('.answer')).toContainText('Only one paper was searched. Choose All papers')
+})
+
 test('Explore links to the precise quote in a real paper and labels abstract-only results', async ({ page }) => {
   const available = await page.locator('option[value=papers], option[value=scifact]').count()
   test.skip(available !== 2, 'Requires both research collections')
   await page.getByRole('button', { name: 'Explore', exact: true }).click()
   const collection = page.getByLabel('Collection', { exact: true })
   await collection.selectOption('papers')
+  await expect(page.locator('#coverage')).toHaveCount(0)
+  await expect(collection).not.toHaveAttribute('aria-describedby')
   await page.getByText('Why does RETRO precompute its nearest neighbors?').click()
   const quote = page.locator('.reading > article')
   await expect(quote).toContainText('too slow to keep up')
   await expect(quote.getByRole('link')).toHaveAttribute('href', /\/4\?start=\d+&end=\d+#page=4/)
   await quote.getByRole('link').click()
+  await page.getByRole('button', { name: 'Explore guide' }).click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toBeHidden()
   await expect(page.locator('iframe')).toHaveAttribute('src', /#page=4/)
   expect(await page.locator('.workspace-content').evaluate(el => el.clientWidth)).toBeCloseTo(page.viewportSize()!.width / 2, -1)
   await page.setViewportSize({ width: 390, height: 820 })
@@ -424,22 +550,22 @@ test('Explore links to the precise quote in a real paper and labels abstract-onl
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await collection.selectOption('scifact')
   await expect(page.locator('iframe')).toHaveCount(0)
-  await expect(page.locator('#coverage')).toContainText('no full PDFs')
+  await expect(page.locator('#coverage')).toHaveCount(0)
   await page.getByRole('button', { name: /How does sleep/ }).click()
   await expect(quote).toContainText('Abstract')
   await expect(page.locator('.reading a')).toHaveCount(0)
 })
 
-test('an approved neighbor fits at the exact cap and disappears one token below', async ({ page }) => {
+test('a full-paper neighbor fits at the exact cap and disappears one token below', async ({ page }) => {
   const entries = await (await page.request.get('/search/catalog')).json()
-  test.skip(!entries.some((b: { bundle_alias: string; passage_count: number }) =>
-    b.bundle_alias === 'papers' && b.passage_count > 57), 'requires the split approved-paper index')
+  test.skip(!entries.some((b: { bundle_alias: string; dense_backends: string[] }) =>
+    b.bundle_alias === 'papers' && b.dense_backends.length), 'requires the split full-paper index')
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('papers')
   await page.getByRole('combobox', { name: 'Paper', exact: true }).selectOption('2403.14403v2')
   await settings(page).click()
   await page.getByLabel('Top k').fill('1')
   await page.getByRole('combobox', { name: 'Evidence expansion' }).selectOption('neighbors')
-  await page.getByLabel('Token budget').fill('302')
+  await page.getByLabel('Token budget').fill('303')
   const wide = await submit(page, 'architecture parameters adaption')
   const [block] = wide.context.evidence
   expect(block.text).toContain('tailored strategies')
@@ -448,12 +574,12 @@ test('an approved neighbor fits at the exact cap and disappears one token below'
   await page.locator('.evidence > summary').click()
   await expect(page.locator('.evidence article > blockquote')).toHaveText(block.text)
   await expect(page.locator('.evidence article > div blockquote')).toHaveText(wide.results[0].text)
-  await page.getByLabel('Token budget').fill('301')
+  await page.getByLabel('Token budget').fill('302')
   const tight = await submit(page, wide.config.query)
   expect(tight.results).toEqual(wide.results)
   expect(tight.context.evidence[0].text).toBe(tight.results[0].text)
   expect(tight.context.decisions[0].attempts).toContainEqual(expect.objectContaining({
-    proposal: 'previous', reason: 'over_budget', trial_tokens: 302,
+    proposal: 'previous', reason: 'over_budget', trial_tokens: 303,
   }))
 })
 
@@ -553,7 +679,7 @@ test('Lab-only rewrite consent and signed answer reuse', async ({ page }) => {
   await settings(page).click()
   await expect(toggle).not.toBeChecked()
   await toggle.check()
-  await expect(page.locator('.local')).toContainText('Gemini')
+  await expect(page.locator('.sharing')).toContainText('Gemini will rewrite')
   const collection = page.getByLabel('Collection', { exact: true })
   await collection.selectOption(privateId)
   await expect(page.locator('.rewrite input')).not.toBeChecked()
@@ -574,6 +700,7 @@ test('Lab-only rewrite consent and signed answer reuse', async ({ page }) => {
   await page.getByText('Send to Google and answer').click()
   const answered = await (await answer).json()
   await expect(page.locator('.answer')).toContainText('Insufficient evidence')
+  await expect(page.locator('.answer')).not.toContainText('Only one paper')
   expect(requests[1]).toEqual({ ...requests[0], generate: true, reuse: first.rewrite })
   await expect(field).toHaveValue(query)
   await toggle.uncheck()
@@ -597,7 +724,7 @@ test('Lab-only rewrite consent and signed answer reuse', async ({ page }) => {
   await toggle.uncheck()
   release()
   await page.unrouteAll({ behavior: 'wait' })
-  await expect(page.locator('.local')).toContainText('Local search')
+  await expect(page.locator('.sharing')).toHaveCount(0)
   await expect(page.locator('.results > .run-details')).toContainText('Query rewriting · Off')
 })
 

@@ -1,35 +1,49 @@
 import limits from '../limits.json'
-import { useEffect, useState, type FormEvent, type RefObject } from 'react'
+import { useState, type FormEvent, type RefObject } from 'react'
 import type { Bundle, Run } from '../api/search'
 import { candidatePool, vectorMessages } from '../api/shared'
-import { datasetNames, descriptions, paperTitle } from '../collectionNames'
+import { datasetNames, paperTitle } from '../collectionNames'
 import { Icon } from '../Icon'
 import { engines, modeNames, type Engine } from './labels'
 
+const paperExamples: Record<string, string[]> = {
+  'synthetic-alpha-v1': ['How long are the passages Alpha retrieves?', 'How does Alpha train its retriever?'],
+  'synthetic-beta-v1': ['When does Beta retrieve information?'],
+  '2112.04426v3': ['Why does RETRO precompute its nearest neighbors?', 'How fast can RETRO search its database?'],
+  '2310.11511v1': ['How does Self-RAG decide when to retrieve information?', 'What does the critic model do?'],
+  '2609.05152v2': ['How does soft context compression reduce cost?'],
+}
+
 const examples: Record<string, string[]> = {
   'nous-fixture': ['training inference plain text passages', 'Which method retrieves evidence before generation?', 'inference time'],
-  'nous-approved-papers': ['Why does RETRO precompute its nearest neighbors?', 'How fast can RETRO search its database?', 'How does soft context compression reduce cost?'],
+  'nous-full-papers': [...paperExamples['2112.04426v3'], ...paperExamples['2609.05152v2']],
   'beir-scifact': ['How does sleep affect memory?', 'Physical activity and cardiovascular health', 'What factors influence cell growth?'],
 }
 
-function coverage(b: Bundle, explore: boolean) {
-  if (explore) return descriptions.get(b.bundle_alias) ?? 'Search the PDFs you added to this collection.'
+function coverage(b: Bundle, explore: boolean, paper: string) {
+  if (paper) return b.dataset_id === 'nous-full-papers'
+    ? 'Searching the full text of this paper only. Choose All papers to search the full collection.'
+    : 'Searching this paper only. Choose All papers to search the full collection.'
+  if (explore) return b.bundle_alias.startsWith('u_') ? 'Search the PDFs you added to this collection.' : undefined
   const n = b.passage_count.toLocaleString('en-US')
   if (b.dataset_id === 'beir-scifact') return b.document_count.toLocaleString('en-US') + ' titles and abstracts only'
-  if (b.dataset_id === 'nous-approved-papers') {
-    const excerpts = b.approved_count ?? b.passage_count
-    return excerpts + ' approved excerpts from ' + b.document_count + ' papers' +
-      (excerpts === b.passage_count ? '' : ' · ' + n + ' passages')
+  if (b.dataset_id === 'nous-full-papers') {
+    return `Searching the full text of ${b.document_count} papers (${n} searchable passages).`
   }
   if (b.bundle_alias.startsWith('u_')) return n + ' private passages · ' + (b.encoder ?? 'Lexical')
   return n + ' passages from ' + b.document_count + ' synthetic PDFs'
 }
 
-export function Examples({ corpus, choose, explore }: { corpus: Bundle; explore: boolean; choose: (query: string) => void }) {
+export function Examples({ corpus, choose, explore, paper }: {
+  corpus: Bundle; explore: boolean; choose: (query: string) => void; paper: string
+}) {
   if (corpus.bundle_alias.startsWith('u_')) return <p>Ask a question about {corpus.name}.</p>
-  const questions = explore && corpus.dataset_id === 'nous-fixture'
-    ? ['How long are the passages Alpha retrieves?', 'When does Beta retrieve information?', 'How does Alpha train its retriever?']
-    : examples[corpus.dataset_id] ?? []
+  let questions = examples[corpus.dataset_id] ?? []
+  if (explore && corpus.dataset_id === 'nous-fixture') {
+    questions = [...paperExamples['synthetic-alpha-v1'], ...paperExamples['synthetic-beta-v1']]
+  }
+  if (paper && (explore || corpus.dataset_id === 'nous-full-papers')) questions = paperExamples[paper] ?? []
+  if (!questions.length) return <p>Ask a question about the selected paper.</p>
   return <section className="examples" aria-labelledby="examples">
     <h2 id="examples">Examples</h2>
     {questions.map((q, i) =>
@@ -43,9 +57,10 @@ type FormProps = {
   catalog: Bundle[]
   corpus: Bundle
   select: (alias: string) => void
+  paper: string
+  setPaper: (id: string) => void
   explore: boolean
   initial?: Run
-  onGemini: (enabled: boolean) => void
   input: RefObject<HTMLInputElement | null>
   hasRun: boolean
   pending: boolean
@@ -54,16 +69,15 @@ type FormProps = {
   execute: (config: Run['config']) => Promise<void>
 }
 
-export function SearchForm({ catalog, corpus, select, explore, initial, onGemini, input, hasRun,
+export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, initial, input, hasRun,
   pending, onEdit, reject, execute }: FormProps) {
+  const scope = coverage(corpus, explore, paper)
+  const hasCoverage = !!scope || (explore && corpus.rewrite_available)
+  const selectedPaper = corpus.papers.find(p => p.id === paper)
   const hybrid = explore && corpus.modes.includes('hybrid') && corpus.dense_backends.includes('qdrant-exact')
   // A transferred run describes past consent. New searches start local in each view and collection.
   const [consent, setConsent] = useState(false)
   const rewrite = !explore && !!corpus.rewrite_available && consent
-  useEffect(() => {
-    onGemini(explore ? !!corpus.rewrite_available : rewrite)
-    return () => onGemini(false)
-  }, [explore, corpus.rewrite_available, rewrite, onGemini])
   const initialMode = initial?.config.mode
   const [selected, setMode] = useState<Run['config']['mode']>(
     initialMode && corpus.modes.includes(initialMode) && (!initial?.config.dense_backend ||
@@ -79,7 +93,6 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onGemini
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const query = String(form.get('query')).trim()
-    const paper = form.get('paper')
     if (!query || Array.from(query).length > limits.queryLength) {
       reject('Enter a query of 1 to ' + limits.queryLength.toLocaleString('en-US') + ' characters.')
       input.current?.focus()
@@ -88,6 +101,11 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onGemini
     if (unavailable || (mmr && !corpus.modes.includes('dense'))) {
       reject('Vector search is unavailable. Choose lexical mode and clear MMR, or retry when Qdrant recovers.')
       return
+    }
+    const allPapers = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('name') === 'all-papers'
+    if (allPapers) {
+      setPaper('')
+      onEdit()
     }
     const k = explore ? 5 : Number(form.get('k'))
     const depth = explore ? 20 : Number(form.get('depth'))
@@ -112,7 +130,7 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onGemini
       dense_backend: mode === 'lexical' ? null : explore ? 'qdrant-exact' : engine,
       component_depth: mode === 'hybrid' ? depth : null,
       rrf_constant: mode === 'hybrid' ? (explore ? limits.defaultRrf : Number(form.get('constant'))) : null,
-      document_ids: paper ? [String(paper)] : null,
+      document_ids: paper && !allPapers ? [paper] : null,
       expansion: explore ? (corpus.rewrite_available ? 'flat' : 'parent') : form.get('expansion') as Run['config']['expansion'],
       mmr_relevance: form.get('mmrRelevance') === 'cross_encoder' ? 'cross_encoder' : 'cosine',
       mmr_pool: mmrPool, mmr_lambda: mmr ? Number(mmr) : null,
@@ -132,7 +150,7 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onGemini
     {pending ? (explore && corpus.rewrite_available ? 'Answering…' : 'Searching…') : explore ? 'Search' : hasRun ? 'Run again' : 'Run search'}<Icon name="arrow" />
   </button>
   return <>
-    <form className="search" onSubmit={submit} onChange={onEdit}>
+    <form id="search-form" className="search" onSubmit={submit} onChange={onEdit}>
       <div className="query">
         {!explore && <Icon name="search" />}
         <input type="search" name="query" defaultValue={initial?.config.query} ref={input} required
@@ -140,15 +158,16 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onGemini
         {!explore && action}
       </div>
       <div className="filters">
-        <label className="filter" title={coverage(corpus, explore)}>
+        <label className="filter" title={scope}>
           <Icon name="folder" />
-          <select aria-label="Collection" aria-describedby="coverage" value={corpus.bundle_alias} onChange={e => select(e.target.value)}>
+          <select aria-label="Collection" aria-describedby={hasCoverage ? 'coverage' : undefined} value={corpus.bundle_alias} onChange={e => select(e.target.value)}>
             {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{b.name ?? datasetNames.get(b.dataset_id) ?? b.bundle_alias}</option>)}
           </select><Icon name="down" />
         </label>
         {corpus.papers.length > 0 && <label className="filter">
           <Icon name="file" />
-          <select aria-label="Paper" name="paper" defaultValue={initial?.config.document_ids?.[0]}>
+          <select aria-label="Paper" name="paper" value={paper} onChange={e => setPaper(e.target.value)}
+            title={selectedPaper && paperTitle(selectedPaper.id, selectedPaper.title)}>
             <option value="">All papers</option>
             {corpus.papers.map(p => <option key={p.id} value={p.id}>{paperTitle(p.id, p.title)}</option>)}
           </select><Icon name="down" />
@@ -166,7 +185,7 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onGemini
       {!explore && <details className="advanced" onInvalidCapture={e => { e.currentTarget.open = true }}>
         <summary><Icon name="settings" />Settings</summary>
         <div className="method">
-          {hasRun && <p className="hint" id="coverage">{coverage(corpus, explore)}</p>}
+          {hasRun && <p className="hint" id="coverage">{scope}</p>}
           <p className="hint">{corpus.modes.length === 1 ? 'Dense and hybrid search require a verified Qdrant build.' :
             { lexical: 'BM25 ranks matches to your search terms.', dense: 'The selected encoder ranks passages by cosine similarity.',
               hybrid: 'Combine lexical and dense ranks. Depth must be at least Top k.' }[mode]}</p>
@@ -215,8 +234,9 @@ export function SearchForm({ catalog, corpus, select, explore, initial, onGemini
         </div>
       </details>}
     </form>
+    {rewrite && <p className="hint sharing">Gemini will rewrite your question before search.</p>}
     {!explore && corpus.vector_error && <p className="hint">Lexical search only. {vectorMessages[corpus.vector_error]}</p>}
-    {(explore || !hasRun) && <p className="hint" id="coverage">{coverage(corpus, explore)}
+    {hasCoverage && (explore || !hasRun) && <p className="hint" id="coverage">{scope}
       {explore && corpus.rewrite_available && <span className="sharing">Gemini receives your question and selected passages{corpus.bundle_alias.startsWith('u_') ? ' from this private collection' : ''}. The PDF stays local.</span>}
     </p>}
   </>

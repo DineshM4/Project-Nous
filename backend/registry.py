@@ -19,7 +19,7 @@ from .indexing import SearchIndex, open_index
 # One public alias per collection. Each dense bundle already includes the lexical index.
 DEFAULT_BUNDLES = {
     "fixture": (ingest_papers.FIXTURE, ROOT / "work/demo-dense", ROOT / "work/demo-lex"),
-    "papers": (ingest_papers.PAPERS, ROOT / "work/papers-dense", ROOT / "work/phase-b/papers-lex"),
+    "papers": (ingest_papers.FULL_PAPERS, ROOT / "work/papers-full-dense", ROOT / "work/papers-full-lex"),
     "scifact": (scifact.DATASET, ROOT / "work/scifact-dense", ROOT / "work/phase-b/scifact-lex"),
 }
 BUNDLE_ERRORS = (OSError, ValueError, TypeError, KeyError, sqlite3.Error, ImportError,
@@ -44,7 +44,6 @@ class RegisteredBundle:
     rows: dense.DenseRows | None
     encoder_ready: bool
     originals: tuple[Path, ...]
-    approved_count: int | None
 
     def vector_problem(self):
         if "dense" not in self.manifest:
@@ -100,11 +99,8 @@ def register(directory, dataset=None, expect_dense=None, *, library=None, key=No
                 qdrant_index.verify(index)
             except qdrant_index.Unavailable:
                 logging.info("Dense search unavailable. Keeping the verified SQLite snapshot.")
-        approved_count = None
-        if source["dataset_id"] == ingest_papers.PAPERS:
-            approved_count = index.db.execute("SELECT count(*) FROM elements").fetchone()[0]
         entry = RegisteredBundle(directory, index.manifest, stamps, papers, index.dense,
-                                 encoder_ready, originals, approved_count)
+                                 encoder_ready, originals)
         if not entry.ready():
             raise ValueError("snapshot changed during registration")
         return entry

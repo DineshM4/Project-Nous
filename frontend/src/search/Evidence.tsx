@@ -43,6 +43,8 @@ export function Answer({ run }: { run: Run }) {
   }[status]
   return <section className="examples answer">
     <h2>{message}</h2>
+    {(status === 'insufficient' || status === 'no_evidence') && run.config.document_ids?.length === 1 &&
+      <p>Only one paper was searched. Choose <strong>All papers</strong> and run the search again.</p>}
     {claims.length > 0 && <p className="hint">Citation IDs match supplied blocks. Read each block to check whether it supports the claim.</p>}
     {claims.map((claim, i) => <p key={i}><strong>Claim {i + 1}</strong> · {claim.text} {claim.evidence_ids.map(id =>
       <a key={id} href={'#evidence-' + id}>[{run.context.evidence.findIndex(e => e.id === id) + 1}] </a>)}</p>)}

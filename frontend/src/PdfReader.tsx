@@ -26,7 +26,12 @@ export function PdfReader({ children }: { children: ReactNode }) {
   const panel = useRef<HTMLElement>(null)
   const [width, setWidth] = useState(0)
   const scale = Math.min(100, Math.round(width / 8.5))
-  const src = doc && doc.url + (doc.url.includes('#') ? '&' : '#') + 'navpanes=0&zoom=' + scale + ',0,' + doc.top
+  // Firefox's PDF viewer measures XYZ offsets from the bottom. The index stores
+  // top-down positions without page heights, so fit the actual page in Firefox.
+  const view = navigator.userAgent.includes('Firefox/')
+    ? 'pagemode=none&zoom=page-fit'
+    : 'navpanes=0&zoom=' + scale + ',0,' + doc?.top
+  const src = doc && doc.url + (doc.url.includes('#') ? '&' : '#') + view
 
   useEffect(() => {
     if (!doc) return

@@ -49,7 +49,7 @@ def _pdf_sources(source, documents):
 
 def _check_native(source, documents, passages):
     dataset = source["dataset_id"]
-    papers = _pdf_sources(source, documents) if dataset in (ingest_papers.FIXTURE, ingest_papers.PAPERS) else None
+    papers = _pdf_sources(source, documents) if dataset in ingest_papers.PDF_DATASETS else None
     for record in passages:
         key, parent, text = record["passage_id"], record["document_id"], record["text"]
         if hashlib.sha256(text.encode()).hexdigest() != record["content_sha256"]:
@@ -73,11 +73,11 @@ def _check_native(source, documents, passages):
                 if (not text.startswith(title + "\n") or record_location.fields != fields
                         or record_location.release != source["archive_sha256"]):
                     raise ValueError("invalid SciFact release or field boundaries")
-    if dataset == ingest_papers.PAPERS:
-        approved = {(key, b.block_id): b.content_sha256 for key, p in papers.items()
-                    for b in p.public_reuse.approved_blocks}
-        if {(p["document_id"], p["passage_id"]): p["content_sha256"] for p in passages} != approved:
-            raise ValueError("indexed passages differ from approved selection")
+    if dataset == ingest_papers.FULL_PAPERS:
+        # Every physical page in these eight pinned revisions contains extractable text.
+        expected = {(doc, page) for doc, paper in papers.items() for page in range(1, paper.pdf.pin.page_count + 1)}
+        if {(p["document_id"], p["locator"]["value"]) for p in passages} != expected:
+            raise ValueError("incomplete full-paper page coverage")
 
 
 def _verify_rows(db, meta):
@@ -121,6 +121,8 @@ def _read_artifacts(directory):
                             or not isinstance(meta["dense"].get("native_windows", {}), dict)):
         raise InvalidSnapshot("invalid dense manifest")
     dataset = meta["source"].get("dataset_id")
+    if dataset == "nous-approved-papers":
+        raise InvalidSnapshot("Excerpt indexes are retired. Use the full-text index from 'build papers'.")
     if not isinstance(dataset, str) or not dataset.strip():
         raise InvalidSnapshot("missing dataset ID")
     if meta.get("mode") != "lexical" or meta.get("tokenizer") != "unicode61" or meta.get("version") not in (3, 4):
@@ -231,7 +233,7 @@ def _publish(stage, output, meta):
         dataset = meta["source"]["dataset_id"]
         if dataset == scifact.DATASET and not scifact.matches_release(meta["source"]):
             raise ValueError("unexpected SciFact release")
-        if dataset in (ingest_papers.PAPERS, ingest_papers.FIXTURE):
+        if dataset in ingest_papers.PDF_DATASETS:
             manifest = ingest_papers.pdf_manifest(dataset)
             if ingest_papers.pdf_metadata(dataset, manifest)[0] != meta["source"]:
                 raise ValueError("pinned PDF manifest changed during encoding")
@@ -261,7 +263,7 @@ def add_dense(source, output, model="minilm", *, window_profile=None, track=None
         if index.manifest["source"].get("transform") == "private-pdf-v1" and track is None:
             raise ValueError("use library build for private data")
         windows = None
-        if dataset in (ingest_papers.PAPERS, scifact.DATASET):
+        if dataset in (ingest_papers.FULL_PAPERS, scifact.DATASET):
             budget = TokenBudget.for_model(window_profile or "minilm")
             windows = {"tokenizer": budget.identity, "limit": budget.limit}
         elif window_profile is not None:

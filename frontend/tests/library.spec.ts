@@ -34,7 +34,11 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
     await expect(button('Explore collection →')).toBeVisible()
   }
   const external: string[] = []
-  page.on('request', r => { if (new URL(r.url()).origin !== origin) external.push(r.url()) })
+  // Chrome opens its built-in PDF viewer locally when the reader mounts.
+  const viewer = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'
+  page.on('request', r => {
+    if (r.url() !== viewer && new URL(r.url()).origin !== origin) external.push(r.url())
+  })
   await page.goto(origin)
   await button('Open Library').click()
   await expect(page.getByText('Import your first paper', { exact: true })).toBeVisible()
@@ -52,7 +56,11 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
     await button('Import PDF').click()
     await expect(page.getByRole('status')).toContainText(attempt === 1 ? 'Document imported' : 'Already in')
   }
+  // Import records the original. Only a verified build appears in search.
+  const catalog = () => page.request.get(origin + '/search/catalog').then(r => r.json())
+  expect(await catalog()).toEqual([])
   await build('Build index')
+  expect(await catalog()).toMatchObject([{ document_count: 1, modes: ['lexical', 'dense', 'hybrid'] }])
   await expect(page.getByText('bge-base embeddings · minilm tokenizer · Child cap 224 · Parent cap 768')).toBeVisible()
   await page.setViewportSize({ width: 320, height: 760 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -76,7 +84,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await link.click()
   const pdf = page.locator('iframe')
   await expect(pdf).toHaveAttribute('src', /\/search\/pdf\/.+#page=\d+/)
-  const url = (await pdf.getAttribute('src'))!
+  const url = new URL((await pdf.getAttribute('src'))!, page.url()).href
   expect(url).toContain('/search/pdf/' + run.config.bundle_alias + '/' + run.bundle_id)
   expect((await page.request.get(url)).headers()['content-type']).toBe('application/pdf')
   await button('Close PDF').click()

@@ -25,13 +25,14 @@ if TYPE_CHECKING:
 
 
 FIXTURE = "nous-fixture"
-PAPERS = "nous-approved-papers"
+FULL_PAPERS = "nous-full-papers"
 # The demo and the test suite share the same pinned documents and public URLs.
 DEMO_ROOT = "tests/fixtures"
 _MANIFEST_PATHS = {
     FIXTURE: f"{DEMO_ROOT}/search/manifest.json",
-    PAPERS: "corpus/manifest.json",
+    FULL_PAPERS: "corpus/manifest.json",
 }
+PDF_DATASETS = tuple(_MANIFEST_PATHS)
 MAX_PDF_BYTES = 32 * 1024 * 1024
 SOCKET_TIMEOUT_SECONDS = 10
 DOWNLOAD_TIMEOUT_SECONDS = 60
@@ -56,7 +57,7 @@ class RejectRedirects(HTTPRedirectHandler):
 
 
 def pdf_manifest(dataset: str) -> CorpusManifest:
-    """Only the two curated manifests may supply PDF records."""
+    """Load the pinned demo or full research paper manifest."""
     manifest = CorpusManifest.model_validate_json((ROOT / _MANIFEST_PATHS[dataset]).read_bytes())
     if dataset == FIXTURE:
         if manifest.kind != "fixture":
@@ -64,14 +65,6 @@ def pdf_manifest(dataset: str) -> CorpusManifest:
         return manifest
     if manifest.kind != "arxiv" or len(manifest.papers) != 8:
         raise ValueError("expected 8 arXiv papers")
-    for paper in manifest.papers:
-        reuse = paper.public_reuse
-        if reuse.bundle_text != "allowed" or reuse.displayed_excerpts != "allowed":
-            raise ValueError(f"{paper.paper_version_id}: public text and excerpt reuse must both be allowed")
-        if not paper.license.terms_url or not paper.license.evidence_url:
-            raise ValueError(f"{paper.paper_version_id}: missing license terms or version-specific evidence")
-        if not reuse.approved_blocks:
-            raise ValueError(f"{paper.paper_version_id}: no approved blocks for public use")
     return manifest
 
 
@@ -81,7 +74,8 @@ def pdf_metadata(dataset, manifest):
               "input_sha256": {"manifest.json": sha256(manifest.snapshot_bytes()).hexdigest()}}
     documents = {p.paper_version_id: {"attribution": p.attribution.model_dump(mode="json"),
                                      "license": p.license.model_dump(mode="json"),
-                                     "reuse": p.public_reuse.note} for p in manifest.papers}
+                                     "reuse": ("Local full-text index. Check the paper’s license before sharing."
+                                               if dataset == FULL_PAPERS else p.public_reuse.note)} for p in manifest.papers}
     return source, documents
 
 
@@ -227,7 +221,7 @@ def acquire_papers(manifest: CorpusManifest, root: Path, *, offline: bool = Fals
     return results
 
 
-# General-purpose originals are private. Only the curated path above uses native blocks.
+# General-purpose originals are private. The built-in PDFs use native blocks.
 MAX_PAGES = 100
 USER_WATERMARK = re.compile(
     r"^arXiv:[ \t]*((?:[0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[A-Z]{2})?/[0-9]{7})v[1-9][0-9]*)\s",

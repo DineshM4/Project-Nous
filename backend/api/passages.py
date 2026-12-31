@@ -122,7 +122,7 @@ def passage_router(registry: BundleRegistry) -> APIRouter:
                     return error(request, "not_found", 404, "No PDF passage on this page.")
                 doc, spans = match
                 dataset = entry.manifest["source"]["dataset_id"]
-                if dataset in (ingest_papers.FIXTURE, ingest_papers.PAPERS):
+                if dataset in ingest_papers.PDF_DATASETS:
                     manifest = ingest_papers.pdf_manifest(dataset)
                     paper = next(p for p in manifest.papers if p.paper_version_id == doc)
                     path = ingest_papers.pdf_cache_path(ROOT, paper)

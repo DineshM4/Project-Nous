@@ -9,6 +9,10 @@ function body(hit: Hit) {
 
 // Only score candidate sentences. Always display the original wording.
 function bestQuote(run: Run) {
+  const first = run.results[0]
+  if (!first) return
+  const passage = { hit: first, text: body(first) }
+  if (run.answer?.status === 'insufficient') return passage
   const words = (s: string) => (s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
     .map(w => w.length > 4 ? w.replace(/s$/, '') : w)
   const timing = /^when\b/i.test(run.config.query)
@@ -20,13 +24,16 @@ function bestQuote(run: Run) {
     for (const { segment } of sentences.segment(body(hit))) {
       const text = segment.trim()
       if (!text) continue
-      const matched = new Set(words(text).filter(w => terms.has(w)))
+      const tokens = words(text)
+      if (tokens.length < 4) continue
+      const matched = new Set(tokens.filter(w => terms.has(w)))
+      if (!matched.size) continue
       const temporal = timing && /\b(before|after|during|when|until|while|once)\b/i.test(text)
       const score = matched.size + Number(temporal) + Number(/[.!?]$/.test(text)) + 0.5 / hit.rank
       if (!best || score > best.score) best = { hit, text, score }
     }
   }
-  return best
+  return best ?? passage
 }
 
 function Quote({ hit, text, run }: { run: Run; hit: Hit; text: string }) {
@@ -43,7 +50,7 @@ function Quote({ hit, text, run }: { run: Run; hit: Hit; text: string }) {
 function fallback(run: Run) {
   switch (run.answer?.status) {
     case 'quota': return 'Gemini’s quota or rate limit was reached. Showing a passage from the source.'
-    case 'insufficient': return 'Gemini couldn’t support an answer from these passages.'
+    case 'insufficient': return 'Gemini couldn’t find enough evidence to answer.'
     case 'timeout': return 'Gemini timed out. Showing a passage from the source.'
     case 'missing_key':
     case 'unavailable':
@@ -55,9 +62,12 @@ function fallback(run: Run) {
   }
 }
 
-export function ExploreResult({ run, inspect }: { run: Run; inspect: (run: Run) => void }) {
+export function ExploreResult({ run, inspect, canSearchAll }: {
+  run: Run; inspect: (run: Run) => void; canSearchAll: boolean
+}) {
   const claims = run.answer?.claims ?? []
   const best = claims.length ? undefined : bestQuote(run)
+  const suggestAll = canSearchAll && (!best || run.answer?.status === 'insufficient' || run.answer?.status === 'no_evidence')
   const ids = [...new Set(claims.flatMap(c => c.evidence_ids))]
   const others = run.results.filter(h => h !== best?.hit && body(h) !== best?.text)
   return <div className="reading">
@@ -84,14 +94,22 @@ export function ExploreResult({ run, inspect }: { run: Run; inspect: (run: Run) 
         </section>
       })}
     </> : <>
-      {best && <p className="notice" role="status">{fallback(run)}</p>}
-      {best ? <>
-        <h2>From the {best.hit.locator.kind === 'dataset_record' ? 'abstract' : 'paper'}</h2>
+      <div className="notice">
+        <p role="status">
+          {best ? fallback(run) : 'No matching passages.'}
+          {suggestAll && <> Only one paper was searched. Try again with <strong>All papers</strong>.</>}
+          {!best && !suggestAll && ' Try another question or paper.'}
+        </p>
+        {suggestAll && <button className="save-run" type="submit" form="search-form" name="all-papers">Search all papers</button>}
+      </div>
+      {best && <>
+        <h2>{run.answer?.status === 'insufficient' ? 'Top search match'
+          : best.hit.locator.kind === 'dataset_record' ? 'From the abstract' : 'From the paper'}</h2>
         <Quote run={run} hit={best.hit} text={best.text} />
         {others.length > 0 && <details><summary>More matches ({others.length})</summary>
           {others.map(hit => <Quote run={run} key={hit.passage_id} hit={hit} text={body(hit)} />)}
         </details>}
-      </> : <p>No matching passages. Try another question or paper.</p>}
+      </>}
     </>}
     <button className="save-run" onClick={() => inspect(run)}>Inspect in Lab →</button>
   </div>

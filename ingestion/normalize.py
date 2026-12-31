@@ -10,7 +10,7 @@ from pathlib import Path
 import pymupdf
 
 from .contracts import MAX_BLOCK_UTF8_BYTES, ROOT, Paper, ParserConfig, SourceSpan, digest
-from .ingest_papers import PAPERS, AcquisitionError, open_verified_pdf, pdf_cache_path, pdf_manifest, pdf_metadata
+from .ingest_papers import FULL_PAPERS, AcquisitionError, open_verified_pdf, pdf_cache_path, pdf_manifest, pdf_metadata
 
 
 OPTIONS_VERSION = "page-blocks-v1"
@@ -19,6 +19,7 @@ ADAPTIVE_CORRECTIONS_VERSION = "adaptive-columns-v1"
 ADAPTIVE_REVISION = "2403.14403v2"
 ADAPTIVE_PDF_SHA256 = "12d262c682626c26a98bdafc7ec5dc6af3fae8247d26d4f2c712b1599dafce62"
 ADAPTIVE_CORRECTED_PAGES = (8, 14)
+SHORT_BLOCK_BYTES = 320
 WORD = re.compile(r"\S+")
 
 
@@ -31,14 +32,7 @@ def pdf_records(dataset):
     validate_parser(manifest.parser)
     passages = []
     for paper in manifest.papers:
-        rows = normalize_paper(ROOT, paper, manifest.parser)
-        if dataset == PAPERS:
-            approved = {b.block_id: b.content_sha256 for b in paper.public_reuse.approved_blocks}
-            rows = [row for row in rows if row["passage_id"] in approved]
-            if len(rows) != len(approved):
-                raise ValueError(f"{paper.paper_version_id}: approved block missing")
-            if any(row["content_sha256"] != approved[row["passage_id"]] for row in rows):
-                raise ValueError(f"{paper.paper_version_id}: approved text hash differs")
+        rows = normalize_paper(ROOT, paper, manifest.parser, full_text=dataset == FULL_PAPERS)
         passages.extend(rows)
     return *pdf_metadata(dataset, manifest), passages
 
@@ -146,7 +140,32 @@ def bounded_groups(
             yield normalize_text(span_text(piece, native)), [piece]
 
 
-def normalize_paper(root: Path, paper: Paper, parser: ParserConfig) -> list[dict]:
+def full_page_groups(groups: list[list[SourceSpan]], native: dict[int, NativeBlock]) -> list[list[SourceSpan]]:
+    """Keep short labels, equations and table cells with their page context."""
+    result = []
+    size = 0
+    for i, group in enumerate(groups):
+        text = " ".join(normalize_text(span_text(s, native)) for s in group)
+        # Some PDF font fragments contain only controls or private-use glyphs.
+        if not any(c.isprintable() and not c.isspace() for c in text):
+            continue
+        length = len(text.encode("utf-8"))
+        # Keep partial column spans at the edges so the PDF reader can
+        # still find the quote as one contiguous sequence of glyphs.
+        previous = result[-1][-1] if result else None
+        short_tail = i == len(groups) - 1 and length < SHORT_BLOCK_BYTES
+        if (previous and (size < SHORT_BLOCK_BYTES or short_tail)
+                and size + 1 + length <= MAX_BLOCK_UTF8_BYTES
+                and group[0].start == 0 and previous.end == native[previous.native_block].span.end):
+            result[-1].extend(group)
+            size += 1 + length
+        else:
+            result.append(list(group))
+            size = length
+    return result
+
+
+def normalize_paper(root: Path, paper: Paper, parser: ParserConfig, *, full_text=False) -> list[dict]:
     pin = paper.pdf.pin
     apply_adaptive_corrections = (
         paper.paper_version_id == ADAPTIVE_REVISION
@@ -158,6 +177,8 @@ def normalize_paper(root: Path, paper: Paper, parser: ParserConfig) -> list[dict
         paper.paper_version_id, pin.sha256, parser.model_dump(mode="json"),
         unicodedata.unidata_version, MAX_BLOCK_UTF8_BYTES,
     ]
+    if full_text:
+        identity.append(FULL_PAPERS)
     source_url = str(paper.pdf.versioned_url or paper.pdf.path)
     passages = []
 
@@ -170,9 +191,10 @@ def normalize_paper(root: Path, paper: Paper, parser: ParserConfig) -> list[dict
                 else:
                     groups = [[block.span] for block in native.values()]
 
+                if full_text:
+                    groups = full_page_groups(groups, native)
                 for group in groups:
                     for text, spans in bounded_groups(group, native):
-                        # The ordinal includes unapproved blocks, so changing selection never renumbers IDs.
                         passages.append({
                             "passage_id": digest([*identity, len(passages)]),
                             "document_id": paper.paper_version_id,

@@ -6,10 +6,12 @@ After hybrid setup, use `nous start` for a detached server logging to `work/nous
 
 ## Follow a paper through the app
 
-1. [Ingestion](../../ingestion/library.py) records each library document and its originals. [Docling](../../ingestion/docling_parser.py) extracts content and page locations.
-2. [Chunking](../../backend/chunking.py) defines passage boundaries. [Indexing](../../backend/indexing.py) stores text and relationships in SQLite. Dense builds also store aligned vectors in Qdrant.
+1. **Import.** [Library](../../ingestion/library.py) saves the original PDF locally, checks for duplicates and records its metadata in the SQLite catalog. Changing the document list takes the previous build out of search until you rebuild.
+2. **Build index.** [Collection operations](../../backend/collections.py) use [Docling](../../ingestion/docling_parser.py) to extract text and locations, then [split the text](../../backend/chunking.py) into passages. [Indexing](../../backend/indexing.py) writes the passages, page locations and keyword index to SQLite. Semantic search also stores vectors keyed by passage ID in Qdrant. The registry activates the verified build.
 3. [The search route](../../backend/api/search.py) selects a verified build. [Search execution](../../backend/search_service.py) handles optional rewriting and answers. [Retrieval](../../backend/retrieval.py) ranks passages and [context packing](../../backend/context.py) selects the evidence that fits the token budget.
 4. [FastAPI](../../backend/app.py) serves the API and the built React app from `frontend/dist/`. Edit `frontend/src/` and run `npm --prefix frontend run build` to refresh the served UI.
+
+The built-in research collection is read-only. Its [offline builder](../../ingestion/normalize.py) uses PyMuPDF to group text on each page of the eight pinned PDFs. Both import paths produce the same searchable SQLite format and use the same Qdrant integration. Explore and Lab query one selected collection at a time. Opening a citation reads the original PDF to highlight the matched text.
 
 MiniLM is the default encoder. BGE-base supports shared short passages and native boundaries. Keep retired BGE-M3 and Qwen collections read-only. Follow the [migration and recovery steps](../operations/migration-and-recovery.md) before changing existing indexes.
 
@@ -20,6 +22,7 @@ MiniLM is the default encoder. BGE-base supports shared short passages and nativ
 | Change a request or response | [Python schemas](../../backend/api/schemas.py) and [browser clients](../../frontend/src/api/). Check [cross-field validation](../../frontend/src/api/validation.ts) when changing results or citations. |
 | Handle HTTP errors or privacy headers | [Error responses](../../backend/api/errors.py) and [middleware](../../backend/api/middleware.py). Search logs use the `backend.search` logger and omit the question and evidence. |
 | Change import, inspection or rebuild behavior | [Collection routes](../../backend/api/collections.py) call [collection operations](../../backend/collections.py). [Library](../../frontend/src/Library.tsx) uses the [library client](../../frontend/src/api/library.ts). |
+| Update a tab guide | [Guide](../../frontend/src/Guide.tsx) contains the steps and the optional Lab exercise. [Header](../../frontend/src/main.tsx) selects the guide for the current tab. |
 | Update a search control or result | [SearchLab](../../frontend/src/search/SearchLab.tsx) connects [SearchForm](../../frontend/src/search/SearchForm.tsx) and [SearchResults](../../frontend/src/search/SearchResults.tsx). [Source](../../frontend/src/search/Source.tsx) renders citations. |
 | Handle catalog changes or interrupted searches | [useCatalog](../../frontend/src/search/useCatalog.ts) refreshes visible tabs. [useSearch](../../frontend/src/search/useSearch.ts) cancels obsolete requests and keeps the last two successful runs for a build. |
 
@@ -35,8 +38,8 @@ Follow [Build the optional research collections](../operations/research-collecti
 | --- | --- |
 | `work/library/` | Private catalog, originals and collection builds |
 | `work/demo-lex/`, `work/demo-dense/` | Example search indexes |
-| `work/phase-b/` | Papers and SciFact lexical indexes plus the SciFact input |
-| `work/papers-dense/`, `work/scifact-dense/` | Dense indexes for the optional collections |
+| `work/papers-full-lex/`, `work/papers-full-dense/` | Full-text paper indexes for Explore and Lab |
+| `work/phase-b/scifact-lex/`, `work/scifact-dense/` | SciFact title and abstract indexes |
 | `raw/phase0/`, `raw/phase1/` | PDFs referenced by the [paper manifest](../../corpus/manifest.json) |
 | `eval/` | Versioned evaluation results including the [frozen SciFact study](../../eval/scifact-local/test) |
 

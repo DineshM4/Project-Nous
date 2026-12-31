@@ -10,7 +10,7 @@ from uuid import uuid4
 from ingestion import scifact
 from ingestion.contracts import ROOT, MIGRATION_REQUIRED, RETIRED_ENCODERS, CollectionModel, Preset
 from ingestion.library import DEFAULT_MODEL, DEFAULT_ROOT
-from ingestion.ingest_papers import FIXTURE, PAPERS, AcquisitionError, acquire_papers, pdf_manifest
+from ingestion.ingest_papers import FIXTURE, FULL_PAPERS, AcquisitionError, acquire_papers, pdf_manifest
 
 from . import collections, dense, indexing, qdrant_index, reranker, retrieval
 from .context import DEFAULT_CONTEXT_TOKENS, search_with_context
@@ -92,7 +92,8 @@ def parse_args(argv):
     fetch.add_argument("--offline", action="store_true", help="require all manifest PDFs in the cache")
 
     build = commands.add_parser("build", help="build a lexical index from local sources")
-    build.add_argument("collection", choices=("fixture", "papers", "scifact"))
+    build.add_argument("collection", choices=("fixture", "papers", "scifact"),
+                       help="papers indexes the full text of all eight research PDFs locally")
     build.add_argument("--input", type=Path, help="pinned SciFact zip or extracted directory")
     build.add_argument("--out", type=Path, required=True)
 
@@ -202,14 +203,15 @@ def run(args):
     if args.command == "library":
         return run_library(args)
     if args.command == "fetch-papers":
-        return acquire_papers(pdf_manifest(PAPERS), ROOT, offline=args.offline)
+        return acquire_papers(pdf_manifest(FULL_PAPERS), ROOT, offline=args.offline)
     if args.command == "build":
         if args.collection == "scifact":
             records = scifact.scifact_records(args.input)
         else:
             from ingestion.normalize import pdf_records
 
-            records = pdf_records(FIXTURE if args.collection == "fixture" else PAPERS)
+            datasets = {"fixture": FIXTURE, "papers": FULL_PAPERS}
+            records = pdf_records(datasets[args.collection])
         return indexing.build_lexical(args.out, *records)
     if args.command == "migrate":
         from .migration import migrate

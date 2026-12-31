@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from backend import cli, indexing
 from ingestion import ingest_papers, normalize
 from ingestion.contracts import CorpusManifest, SourceSpan
-from ingestion.ingest_papers import FIXTURE, PAPERS
+from ingestion.ingest_papers import FIXTURE, FULL_PAPERS
 from ingestion.normalize import MAX_BLOCK_UTF8_BYTES, NativeBlock, bounded_groups, normalize_text
 
 
@@ -63,13 +63,25 @@ def test_size_cap_splits_at_raw_word_offsets():
         assert len(text.encode("utf-8")) <= MAX_BLOCK_UTF8_BYTES
 
 
+def test_full_page_groups_preserve_text_and_column_boundaries():
+    fragments = ["Heading", "\x00", "the first paragraph", "left column right column", "caption"]
+    native = {i: NativeBlock(text, SourceSpan(native_block=i, start=0, end=len(text), bbox=(0, 0, 1, 1)))
+              for i, text in enumerate(fragments)}
+    left = normalize.edit_span(native[3].span, 0, 11)
+    right = normalize.edit_span(native[3].span, 12, 24)
+    groups = [[native[0].span], [native[1].span], [native[2].span], [left], [right], [native[4].span]]
+    assert normalize.full_page_groups(groups, native) == [
+        [native[0].span, native[2].span, left], [right, native[4].span],
+    ]
+
+
 def test_cli_checks_pins_once_and_preserves_existing_index(tmp_path, monkeypatch, capsys):
     calls = []
     parse = normalize.normalize_paper
 
-    def traced(root, paper, parser):
+    def traced(root, paper, parser, **kwargs):
         calls.append(paper.paper_version_id)
-        return parse(root, paper, parser)
+        return parse(root, paper, parser, **kwargs)
 
     monkeypatch.setattr(normalize, "normalize_paper", traced)
     out = tmp_path / "fixture"
@@ -107,10 +119,11 @@ def test_incomplete_corpus_fails(tmp_path, monkeypatch):
     path.write_text(json.dumps(data))
     monkeypatch.setattr(ingest_papers, "ROOT", tmp_path)
     with pytest.raises(ValueError, match="expected 8 arXiv papers"):
-        normalize.pdf_records(PAPERS)
+        normalize.pdf_records(FULL_PAPERS)
 
 
-def test_release_build_requires_exact_approved_text_and_excludes_other_blocks(tmp_path, monkeypatch):
+@pytest.fixture
+def pinned_papers(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest_papers, "ROOT", tmp_path)
     monkeypatch.setattr(normalize, "ROOT", tmp_path)
 
@@ -136,48 +149,39 @@ def test_release_build_requires_exact_approved_text_and_excludes_other_blocks(tm
     trusted = tmp_path / "corpus/manifest.json"
     trusted.parent.mkdir()
     trusted.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="no approved blocks"):
-        normalize.pdf_records(PAPERS)
-    manifest = CorpusManifest.model_validate(data)
-    expected = [normalize.normalize_paper(tmp_path, paper, manifest.parser)[1] for paper in manifest.papers]
-    for paper, row in zip(papers, expected, strict=True):
-        assert row["document_id"] == paper["paper_version_id"]
-        paper["public_reuse"]["approved_blocks"] = [{
-            "block_id": row["passage_id"], "content_sha256": row["content_sha256"],
-        }]
-    trusted.write_text(json.dumps(data))
-    source, docs, rows = normalize.pdf_records(PAPERS)
-    assert rows == expected
-    target = tmp_path / "papers"
-    meta = indexing.build_lexical(target, source, docs, rows)
-    assert meta["passage_count"] == 8
-    with pytest.raises(ValueError, match="approved selection"):
-        indexing.build_lexical(tmp_path / "wrong", source, docs, rows[:-1])
-    assert not (tmp_path / "wrong").exists()
+    return data, trusted
 
-    for field, decision in (("bundle_text", "pending"), ("displayed_excerpts", "excluded")):
-        papers[-1]["public_reuse"][field] = decision
-        trusted.write_text(json.dumps(data))
-        with pytest.raises(ValueError, match="must both be allowed"):
-            normalize.pdf_records(PAPERS)
-        with pytest.raises(ValueError, match="must both be allowed"):
-            with indexing.open_index(target):
-                pass
-        papers[-1]["public_reuse"][field] = "allowed"
 
-    evidence_url = papers[-1]["license"].pop("evidence_url")
-    trusted.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="missing license terms or version-specific evidence"):
-        normalize.pdf_records(PAPERS)
-    papers[-1]["license"]["evidence_url"] = evidence_url
+def test_full_papers_cover_every_page_without_an_excerpt_selection(tmp_path, pinned_papers):
+    data, trusted = pinned_papers
+    full = tmp_path / "full"
+    meta = cli.run(cli.parse_args(["build", "papers", "--out", str(full)]))
+    assert meta["source"]["dataset_id"] == FULL_PAPERS
+    assert meta["document_count"] == 8
+    with indexing.open_index(full) as index:
+        for paper in data["papers"]:
+            rows = index.db.execute("""SELECT location, text FROM elements JOIN locations USING(element_id)
+                                     WHERE document_id=? ORDER BY ordinal""", (paper["paper_version_id"],))
+            pages = {json.loads(loc)["value"]: text for loc, text in rows}
+            assert "synthetic field guide" in pages[1]
+            assert "fixed retriever" in pages[2]
+    source, docs, rows = normalize.pdf_records(FULL_PAPERS)
+    with pytest.raises(ValueError, match="page coverage"):
+        indexing.build_lexical(tmp_path / "partial", source, docs, rows[:-1])
 
-    approved = papers[-1]["public_reuse"]["approved_blocks"][0]
-    for field, error in (("block_id", "approved block missing"), ("content_sha256", "approved text hash differs")):
-        original = approved[field]
-        approved[field] = "0" * 64
-        trusted.write_text(json.dumps(data))
-        with pytest.raises(ValueError, match=error):
-            normalize.pdf_records(PAPERS)
-        approved[field] = original
+    data["papers"][0]["attribution"]["title"] = "Changed attribution"
     trusted.write_text(json.dumps(data))
-    assert indexing.build_lexical(target, *normalize.pdf_records(PAPERS)) == meta
+    with pytest.raises(ValueError, match="attribution"):
+        with indexing.open_index(full):
+            pass
+
+
+def test_retired_excerpt_indexes_cannot_be_built_or_searched(tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(["build", "curated", "--out", str(tmp_path)])
+    assert exc.value.code == 2
+
+    (tmp_path / "index.sqlite").touch()
+    (tmp_path / "bundle.json").write_text(json.dumps({"source": {"dataset_id": "nous-approved-papers"}}))
+    with pytest.raises(SystemExit, match="Excerpt indexes are retired"):
+        cli.main(["search", "--bundle", str(tmp_path), "--query", "retrieval"])

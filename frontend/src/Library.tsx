@@ -5,7 +5,7 @@ import { vectorMessages } from './api/shared'
 import { change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './api/library'
 import { Icon } from './Icon'
 import { PdfLink, useResetReader } from './PdfReader'
-import { collectionNames, descriptions, paperTitle } from './collectionNames'
+import { collectionNames, paperTitle } from './collectionNames'
 
 const isPrivate = (c: Collection) => c.bundle_alias === 'u_' + c.id
 
@@ -211,7 +211,6 @@ export function Library({ alias, select, explore }: {
             {c.status === 'ready' && <button className="run-search" onClick={() => explore(c.bundle_alias)}>Explore collection →</button>}
           </div>
           <p className="collection-meta">{isPrivate(c) ? 'Private' : 'Read only'}<span>·</span>{c.member_count} document{c.member_count !== 1 && 's'}</p>
-          {!isPrivate(c) && <p className="hint">{descriptions.get(c.id)}</p>}
           {c.status !== 'building' && (editable || docs.length > 0 || !!c.members?.length) && <div className="results-title papers">
             <h3>Papers</h3>
             {editable && <Dialog label="Import paper" action="outline">

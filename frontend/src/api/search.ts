@@ -9,7 +9,6 @@ const bundle = z.object({
   dense_backends: z.array(backend), name: id.optional(), encoder: id.nullish(),
   modes: z.array(mode).min(1),
   bundle_alias: id, bundle_id: digest, dataset_id: id,
-  approved_count: z.int().positive().optional(),
   document_count: z.int().positive(), passage_count: z.int().positive(),
   papers: z.array(z.object({ id, title: id })),
 })

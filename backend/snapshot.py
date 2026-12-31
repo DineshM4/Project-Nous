@@ -41,7 +41,7 @@ def tables():
 
 
 def native(documents, passages, budget=None):
-    """Keep the original ID and locator on the whole approved element, even after slicing."""
+    """Keep the original ID and locator on the whole source element, even after slicing."""
     rows = tables()
     sections = {}
     for doc, metadata in sorted(documents.items()):

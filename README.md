@@ -1,28 +1,28 @@
 # Nous · Search scientific papers and verify answers
 
-**Why did a search miss the evidence?** Nous helps researchers ask questions about scientific PDFs and check each answer against the highlighted passage on the original page. Retrieval Lab shows which passages each search method found, how their ranks changed, and which ones fit the model’s token budget.
+**Why did a search miss the evidence?** Nous helps researchers search scientific PDFs locally, ask questions and check answers against highlighted passages on the original pages. Retrieval Lab shows which passages each method found, how their ranks changed and which ones fit the model’s token budget.
 
 [![Explore shows Gemini’s answer beside the highlighted passage on page 4 of the RETRO paper](docs/explore.png)](docs/explore.png)
 
-**Explore** · Why does RETRO precompute its nearest neighbors? Searching during training would slow it down. Clicking Gemini’s citation opens the supporting passage on page 4 beside the answer.
+**Explore** · Why does RETRO precompute its nearest neighbors? Looking them up during training would slow it down. Select Gemini’s citation to check the explanation on page 4 without leaving the answer.
 
 | Library | Retrieval Lab |
 |:---|:---|
-| [![Library lists eight AI research papers, including RETRO, Self-RAG and Adaptive-RAG](docs/library.png)](docs/library.png) | [![Retrieval Lab compares two budgets for the RETRO question. The top match links to page 4.](docs/compare.png)](docs/compare.png) |
-| Choose **Explore collection** to search selected passages from eight papers, including RETRO, Self-RAG and Adaptive-RAG. | Lowering the budget from 1,024 to 384 tokens cut the selection from four passages to two. All five matches kept their ranks. |
+| [![Library lists all eight research papers and offers an Explore collection button](docs/library.png)](docs/library.png) | [![Retrieval Lab compares five selected passages at 1,024 tokens with one at 384 tokens](docs/compare.png)](docs/compare.png) |
+| Choose **Explore collection** to search all eight papers across 203 pages, including appendices. | The same five matches kept their ranks. Lowering the budget from 1,024 to 384 tokens left room for only the first passage. |
 
 *Explore and Retrieval Lab show excerpts from Borgeaud et al., [Improving language models by retrieving from trillions of tokens](https://arxiv.org/abs/2112.04426v3) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Nous added the highlight in Explore.*
 
-[Run locally](#run-locally) · [Try the demo](#try-it) · [Engineering trade-offs](#engineering-trade-offs) · [Limits and privacy](#limits-and-privacy)
+[Run locally](#run-locally) · [Try it](#try-it) · [Engineering trade-offs](#engineering-trade-offs) · [Limits and privacy](#limits-and-privacy)
 
 ## How it works
 
 **React, TypeScript and Vite** power the interface. **FastAPI** serves the built app and exposes the same Python retrieval engine as the [CLI](backend/cli.py).
 
-1. **From PDF to index.** [Docling](ingestion/docling_parser.py) extracts text and page locations from imported PDFs. The [chunker](backend/chunking.py) splits the text into passages. SQLite stores each passage alongside its section and page references. For semantic search, MiniLM encodes passages on the CPU and [Qdrant](backend/qdrant_index.py) stores their vectors in a separate collection for each index build.
-2. **From question to ranked results.** The [React client](frontend/src/search/SearchLab.tsx) sends a question to [FastAPI](backend/api/search.py). SQLite FTS5 ranks keyword matches with BM25. Qdrant ranks semantic matches by cosine similarity. [Hybrid search](backend/retrieval.py) uses reciprocal rank fusion to combine the two lists by position, so their scores can use different scales.
-3. **Answer with sources.** The [evidence packer](backend/context.py) merges overlapping passages and counts tokens. When configured, [Gemini](backend/answers.py) receives the question and selected text. Nous rejects answers that cite passages outside that set. Without Gemini, Explore quotes a local match.
-4. **Verify the answer.** The [PDF reader](frontend/src/PdfReader.tsx) requests the cited page using the index build and passage IDs. [PyMuPDF](backend/api/passages.py) locates the text within the recorded page regions and adds a highlight in memory. The original file stays unchanged.
+1. **Build the index.** Import saves the PDF and its catalog entry. **Build index** uses [Docling](ingestion/docling_parser.py) to extract text and page locations, then [splits the text into passages](backend/chunking.py). The eight research papers use [PyMuPDF](ingestion/normalize.py) during setup. Both paths store passages and page references in SQLite. For semantic search, MiniLM encodes each passage on the CPU and [Qdrant](backend/qdrant_index.py) stores its vector.
+2. **Rank the matches.** [FastAPI](backend/api/search.py) queries the selected collection. SQLite FTS5 ranks keyword matches with BM25. Qdrant ranks semantic matches by cosine similarity. [Hybrid search](backend/retrieval.py) combines the two rankings using reciprocal rank fusion.
+3. **Select evidence.** Explore returns up to five matches. The [evidence packer](backend/context.py) selects what fits within 1,024 tokens. When configured, [Gemini](backend/answers.py) receives the question and selected passages. Nous checks that citations point to supplied passages. Without Gemini, Explore quotes a local match.
+4. **Verify the source.** The [split reader](frontend/src/PdfReader.tsx) opens the cited page. [PyMuPDF](backend/api/passages.py) locates the text in the recorded page regions and adds a highlight in memory. The original PDF stays unchanged.
 
 ## Run locally
 
@@ -81,32 +81,39 @@ uvicorn.run("backend.app:app", host="127.0.0.1", port=8000)'
 
 ## Try it
 
+Each tab has a **guide** in the upper right. Open it for a walkthrough, then press Escape to return to your work. The Lab guide includes a budget exercise you can run with the demo.
+
 ### Check a citation in Explore
 
-**Reproduce the RETRO screenshot.** Build the [AI research papers collection](docs/operations/research-collections.md#approved-papers) and enable [Gemini answers](#optional-features). In **Explore**, select **AI research papers** and **All papers**, then choose **Why does RETRO precompute its nearest neighbors?** Click the citation to check the highlighted explanation on page 4.
+**With the demo**, choose **How long are the passages Alpha retrieves?** Open page 1 to check the answer of 100 words. This works without a Gemini key.
 
-**Try the bundled demo.** Select **Demo papers** and choose **How long are the passages Alpha retrieves?** Click the citation or **Open PDF at page 1** to verify the answer of 100 words. The three included PDFs use fictional search methods and work without an API key.
+To reproduce the screenshots, [build the full research collection](docs/operations/research-collections.md#full-research-papers) with MiniLM and [enable Gemini](#optional-features) for the generated answer. When installed, **AI research papers** opens by default in Explore and Lab. Both search the same index of 1,500 passages across eight PDFs. The keyword-only build has 1,331 passages because it skips the extra splits needed by MiniLM.
 
-The answer and PDF share the tab equally on desktop and stack on narrow screens. Close the reader with **×** or Escape. **Inspect in Lab** opens the completed search without running it again.
+1. In **Explore**, keep **All papers** selected and choose **Why does RETRO precompute its nearest neighbors?**
+2. Select the citation to open page 4. The answer and PDF share the screen equally on desktop and stack on narrow screens. Close the reader with **×** or Escape.
+3. Choose **Inspect in Lab** to examine the completed search without rerunning it. Open **Run details** to compare the keyword and semantic rankings.
 
-The optional **Science abstracts** collection covers 5,183 titles and abstracts from BEIR SciFact. Its citations open the abstract because the dataset has no PDFs.
+**All papers** covers the selected collection. Choosing a title narrows the search to one paper. If the evidence is insufficient, **Search all papers** retries the same question across that collection. The optional **Science abstracts** collection links to SciFact records because it contains only titles and abstracts.
 
-### Find out why a passage was omitted
+### Reproduce the budget comparison
 
-The Lab screenshot uses the same [AI research papers collection](docs/operations/research-collections.md#approved-papers) as Explore. You can run this comparison without a Gemini key.
+The Lab screenshot uses a separate keyword search with “before training” added to the question. You can repeat it without a Gemini key on the full MiniLM index.
 
-1. Open **Lab** and select **AI research papers**, **All papers** and **Lexical · BM25**. Under **Settings**, set **Top k** to 5, **Evidence expansion** to **Matches only** and **Token budget** to **1,024**.
-2. Ask **Why does RETRO precompute its nearest neighbors?** Four of the five matches fit in **789 tokens**.
-3. Lower the budget to **384** and choose **Run again**. Only the first and fourth matches fit.
-4. Open **Source details** on the second and fourth matches. The first passage used 239 tokens. Adding the second would have brought the total to 430, over the limit. The shorter fourth passage fit, bringing the total to 315.
+1. In **Lab**, select **AI research papers**, **All papers** and **Lexical · BM25**. Under **Settings**, set **Top k** to 5, **Evidence expansion** to **Matches only** and **Token budget** to **1,024**. Leave rewriting and reranking off.
+2. Run **Why does RETRO precompute its nearest neighbors before training?** All five matches fit in **955 tokens**.
+3. Lower the budget to **384** and choose **Run again**. The passage on page 4 uses **239 tokens**. Open **Source details** on the next match to see why it exceeded the remaining budget. Compare the two budget bars, then open **Supplied evidence** to read the passage that fit.
+
+To check coverage beyond the main text, select the RETRO paper and search for `Sharing embeddings`. The result opens the appendix on page 30.
 
 ## Engineering trade-offs
+
+**Why index every page?** A fixed set of excerpts made early retrieval experiments repeatable, but a question about an omitted section could never succeed. The [full-text builder](backend/indexing.py) checks every page of the eight pinned PDFs. The old excerpt indexes are [archived](docs/operations/research-collections.md#previous-excerpt-indexes). Existing installations can rebuild from cached PDFs.
 
 **When should a PDF stay unmarked?** The same phrase can appear twice on a page, and text extraction can change spacing or ligatures. Nous normalizes the text and looks for a unique match in the recorded region. If it cannot locate the passage reliably, the reader opens the page without guessing where to highlight.
 
 **Why keep two search indexes?** SQLite retains the passages and page links even when Qdrant is unavailable. Explore can still offer BM25. Explicit hybrid and dense requests fail until the vector index passes verification, so a comparison cannot silently switch algorithms.
 
-**Why default to MiniLM?** In a study of eight papers, hybrid search with MiniLM found all the evidence needed for 14 of 20 held-out questions with known answers. BGE-base with the same passage boundaries covered 15, but median CPU latency rose from **10.1 to 24.2 ms** on an Apple M4. Both runs used five matches and a 1,024-token budget with no expansion. Nous defaults to MiniLM to keep local searches responsive.
+**Why default to MiniLM?** In an evaluation on curated excerpts from eight papers, hybrid search with MiniLM found all the evidence needed for 14 of 20 held-out questions with known answers. BGE-base with the same passage boundaries covered 15, but median CPU latency rose from **10.1 to 24.2 ms** on an Apple M4. Both runs used five matches and a 1,024-token budget with no expansion. Nous defaults to MiniLM to keep local searches responsive.
 
 **Does hybrid ranking help?** Across 300 queries in the [archived SciFact experiment](eval/scifact-local/test), hybrid search had the highest recall and ranking quality. That experiment truncated long title–abstract pairs to one vector per record. Current builds split long records, so these figures apply to the archived run.
 
@@ -207,7 +214,7 @@ Dense and hybrid default to `qdrant-exact` (cosine). Use `--dense-backend qdrant
 
 1. In **Library**, choose **New collection**, name it *Reading list* and select **Create collection**. Built-in collections are read-only.
 2. Choose **Import paper**, select [synthetic.pdf](tests/fixtures/corpus/synthetic.pdf) and click **Import PDF**. The same dialog accepts an arXiv link.
-3. Use **Inspect structure** to check the extracted text. Under **Index settings**, choose **Lexical only** if you skipped Qdrant. Select **Build index**. When the index is ready, select **Explore collection**.
+3. Use **Inspect structure** to check the extracted text. Under **Index settings**, choose **Lexical only** if you skipped Qdrant. Select **Build index**. When the index is ready, select **Explore collection**. After adding or removing a paper, build the index again. **All papers** searches the selected collection.
 4. Search for `When does the fixture retrieve a passage?` and open the private PDF at page 1. Choose **Inspect in Lab** to examine the same search without rerunning it.
 
 Example queries use the current paper filter. Private collections accept your own queries.
@@ -219,7 +226,7 @@ Example queries use the current paper filter. Private collections accept your ow
 
 Use the hybrid setup above and include `rerank` in the model download. MMR balances relevance against similarity to passages already selected.
 
-In **Lab**, choose **Hybrid** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. Run a query twice, changing only **MMR pool**.
+In **Lab**, choose **Hybrid RRF** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. Run a query twice, changing only **MMR pool**.
 
 - **Blank** keeps the first five cross-encoder matches. MMR orders them for context packing.
 - **10** lets MMR select and order five passages from the first ten cross-encoder matches. Only those five enter packing. **Run details** shows the original cross-encoder ranks and scores alongside the final selection.
@@ -271,14 +278,14 @@ docker compose up -d qdrant &&
   curl --noproxy '*' --retry 15 --retry-all-errors --retry-delay 1 -fsS "http://127.0.0.1:$NOUS_QDRANT_PORT/readyz"
 ```
 
-Continue only after the test endpoint is ready. Use the dense build under Optional features and [research collection instructions](docs/operations/research-collections.md) to build `demo-dense`, `papers-dense` and `scifact-dense` under `work/` on that endpoint. Reuse the lexical demo from the previous step and keep the API stopped. The following checks run in a subshell so an endpoint or bundle mismatch stops the run and the test flags stay local.
+Continue only after the test endpoint is ready. Use the dense build under Optional features and [research collection instructions](docs/operations/research-collections.md) to build `demo-dense`, `papers-full-dense` and `scifact-dense` under `work/` on that endpoint. Reuse the lexical demo from the previous step and keep the API stopped. The following checks run in a subshell so an endpoint or bundle mismatch stops the run and the test flags stay local.
 
 ```sh
 (
   set -eu
   test "$COMPOSE_PROJECT_NAME" = nous-test
   test "$(docker compose port qdrant 6333)" = "127.0.0.1:$NOUS_QDRANT_PORT"
-  for bundle in demo-dense papers-dense scifact-dense; do
+  for bundle in demo-dense papers-full-dense scifact-dense; do
     .venv/bin/python -m backend.cli verify --bundle "work/$bundle"
   done
   export NOUS_QDRANT_TEST=1 NOUS_PRIVATE_TEST=1 NOUS_RERANK_TEST=1
@@ -294,7 +301,7 @@ Continue only after the test endpoint is ready. Use the dense build under Option
 - **Citation accuracy.** A valid citation confirms that Gemini received the passage. Check the highlighted wording to see whether it supports the claim.
 - **Local access.** Nous is a single-user app without authentication. Keep the server on `127.0.0.1`. Private PDFs and their indexes live under `work/library/`, with vectors in a separate Qdrant volume. Back up both together and keep `work/` and `raw/` private.
 - **PDF imports.** Use PDFs with selectable text, up to 32 MiB and 100 pages each. Docling requires at least 3 GiB of available memory to start. OCR is disabled. Check tables and reading order against the original before relying on a passage.
-- **Network access.** Importing an arXiv link fetches the paper from arXiv. When Gemini is on, Explore automatically sends Google your question and selected passages, including private text. For offline searches, use Lab with rewriting off and skip **Send to Google and answer**. The PDF stays local.
+- **Network access.** Importing an arXiv link fetches the paper from arXiv. When the Gemini notice appears below the search box, Explore automatically sends Google your question and selected passages, including private text. For offline searches, use Lab with rewriting off and skip **Send to Google and answer**. The PDF stays local.
 - **Sharing results.** Under **Run details**, choose **Save run JSON (redacted)** to share settings, timings and counts without the question or passage text. **Include private text…** lets you export the full run, including the question, retrieval query and retrieved passages.
 
 ## Developer documentation
@@ -311,10 +318,11 @@ Compare `results` with `context.supplied_ids` to see which ranked passages reach
 
 | Task | Where to start |
 |---|---|
+| Update the tab guides and navigation | [Guide content](frontend/src/Guide.tsx) · [Header](frontend/src/main.tsx) · [Layout](frontend/src/style.css) |
 | Trace a request from the browser to the index | [Developer guide](docs/development/guide.md#follow-a-paper-through-the-app) · [API schemas](backend/api/schemas.py) · [Search service](backend/search_service.py) |
 | Follow a citation into the split reader | [Explore answers](frontend/src/search/ExploreResult.tsx) · [PDF links](frontend/src/search/Source.tsx) · [Highlight endpoint](backend/api/passages.py) |
 | Verify a ranking or UI change | [Local tests](#local-tests) · [Retrieval tests](tests/test_retrieval.py) · [Browser walkthrough](frontend/tests/search.spec.ts) · [CI checks](.github/workflows/checks.yml) |
-| Build the optional research indexes | [Approved papers and SciFact setup](docs/operations/research-collections.md) · [Archived evaluation](eval/scifact-local/test) |
+| Build the optional research indexes | [Full PDFs and SciFact setup](docs/operations/research-collections.md) · [Archived evaluation](eval/scifact-local/test) |
 | Back up or migrate an index | [Local data layout](docs/development/guide.md#local-data) · [Migration, verification and rollback](docs/operations/migration-and-recovery.md) |
 
 Before redistributing research data, check the [paper manifest](corpus/manifest.json) for reuse permissions and the [SciFact notices](https://github.com/allenai/scifact/blob/master/LICENSE.md). The SciFact dataset (Wadden et al., 2020) was distributed through BEIR (Thakur et al., 2021).

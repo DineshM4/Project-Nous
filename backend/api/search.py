@@ -20,7 +20,6 @@ def search_router(registry: BundleRegistry) -> APIRouter:
         available = rewriting.available()
         return [{"rewrite_available": available,
                  **({"name": entry.manifest["source"]["name"]} if "name" in entry.manifest["source"] else {}),
-                 **({"approved_count": entry.approved_count} if entry.approved_count else {}),
                  "encoder": entry.manifest.get("dense", {}).get("encoder", {}).get("key"),
                  "bundle_alias": alias, "bundle_id": entry.manifest["bundle_id"],
                  "document_count": entry.manifest["document_count"], "passage_count": entry.manifest["passage_count"],

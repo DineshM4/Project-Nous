@@ -22,9 +22,9 @@ export async function json(path: string, init: RequestInit, messages: Record<str
   if (!response.ok) {
     const problem = envelope.safeParse(body)
     if (problem.success) {
-      const { code, request_id } = problem.data.error
+      const { code } = problem.data.error
       const Failure = ['stale_bundle', 'retired_encoder'].includes(code) ? StaleBundle : ApiError
-      throw new Failure((Object.hasOwn(messages, code) ? messages[code] : 'The request failed.') + ' Request ID: ' + request_id)
+      throw new Failure(Object.hasOwn(messages, code) ? messages[code] : 'The request failed.')
     }
     throw new ApiError('The service returned HTTP ' + response.status + '. Try again.')
   }

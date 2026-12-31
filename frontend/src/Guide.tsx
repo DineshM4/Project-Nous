@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from 'react'
+import { modeHelp, modeNames } from './search/labels'
 import { Icon } from './Icon'
 
 export type View = 'Library' | 'Explore' | 'Lab'
@@ -17,39 +18,78 @@ const steps: Record<View, [string, ReactNode][]> = {
     ['Follow up', <>If one paper lacks evidence, try <strong>Search all papers</strong>. Choose <strong>Inspect in Lab</strong> to see how Nous ranked the matches.</>],
   ],
   Lab: [
-    ['Choose a search method', <>Pick a collection and a paper filter. Lexical matches words, dense finds similar meanings, and hybrid combines both when available.</>],
-    ['Run a search', <>Enter a question and choose <strong>Run search</strong>. Open a page link to check a match or <strong>Source details</strong> to see why it was included or skipped.</>],
-    ['Adjust one setting', <>Open Settings. <strong>Top k</strong> limits the number of matches. <strong>Token budget</strong> limits how much text can go into the answer.</>],
-    ['Compare two runs', <>Select <strong>Run again</strong>. Open <strong>Previous run</strong> to compare the last two searches on the same build. <strong>Supplied evidence</strong> shows which passages fit.</>],
+    ['Choose what to search', <>Pick a collection. Keep <strong>All papers</strong> or choose one title, then select a search method. Open <strong>Lab glossary</strong> to compare the methods.</>],
+    ['Run a search', <>Enter a question and select <strong>Run search</strong>. Open <strong>Match details</strong> on a result to see why it was selected or skipped. Follow its page link to check the original PDF.</>],
+    ['Adjust one setting', <>Open <strong>Evidence for AI</strong> to see what fits. In <strong>Settings</strong>, lower the <strong>Token budget</strong> to allow less text. Keep <strong>Top k</strong>, the maximum number of matches, unchanged.</>],
+    ['Compare two runs', <>Select <strong>Run again</strong>. Compare the budget bars, then open <strong>Previous run</strong> to see which passages changed. Expand <strong>Search diagnostics</strong> to check settings or export results.</>],
   ],
 }
 
-export function Guide({ view }: { view: View }) {
+function LabGlossary() {
+  return <>
+    <h3>Search methods</h3>
+    <dl>
+      <dt>{modeNames.lexical}</dt><dd>{modeHelp.lexical}</dd>
+      <dt>{modeNames.dense}</dt><dd>{modeHelp.dense}</dd>
+      <dt>{modeNames.hybrid}</dt><dd>{modeHelp.hybrid}</dd>
+    </dl>
+    <h3>Reading results</h3>
+    <dl>
+      <dt>Search diagnostics</dt>
+      <dd>See which settings were used, how passages ranked and how long the search took.</dd>
+      <dt>Evidence for AI</dt>
+      <dd>See which passages and surrounding text fit the token budget for an AI answer.</dd>
+      <dt>Match details</dt>
+      <dd>Read the full passage and see why it was selected or skipped.</dd>
+    </dl>
+    <details>
+      <summary>Advanced terms</summary>
+      <dl>
+        <dt>Reciprocal rank fusion (RRF)</dt>
+        <dd>Hybrid search gives a passage points for each list it appears in, with more points for higher ranks.</dd>
+        <dt>Cross-encoder reranking</dt>
+        <dd>A model reads your question and each passage together to reorder the matches by relevance.</dd>
+        <dt>Maximal marginal relevance (MMR)</dt>
+        <dd>MMR favors relevant passages that add information beyond what’s already been selected.</dd>
+      </dl>
+    </details>
+  </>
+}
+
+function HelpDialog({ view, kind, children }: { view: View; kind: 'guide' | 'glossary'; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const title = <><Icon name={kind === 'guide' ? 'book' : 'dictionary'} />{view} {kind}</>
   return <>
     <button className="guide" aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
-      <Icon name="book" />{view} guide
+      {title}
     </button>
-    <dialog className="guide-panel" ref={dialog} aria-labelledby="guide-title"
+    <dialog className="guide-panel" ref={dialog} aria-labelledby={kind + '-title'}
       onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close() }}>
       <div className="guide-heading">
-        <h2 id="guide-title"><Icon name="book" />{view} guide</h2>
-        <button aria-label="Close guide" onClick={() => dialog.current?.close()}>×</button>
+        <h2 id={kind + '-title'}>{title}</h2>
+        <button aria-label={'Close ' + kind} onClick={() => dialog.current?.close()}>×</button>
       </div>
-      <div className="guide-content">
-        <ol>{steps[view].map(([title, body]) =>
-          <li key={title}><h3>{title}</h3><p>{body}</p></li>
-        )}</ol>
-        {view === 'Lab' && <details>
-          <summary>Try a budget comparison with Demo papers</summary>
-          <p>Choose Demo papers, All papers and Lexical · BM25. Set Top k to 5, expansion to Matches only and the budget to 1,024 tokens.
-            Search for “training inference plain text passages” and open the PDF at rank 3.</p>
-          <p>Lower the budget to 160 and run again. Two passages fit. At 83 tokens, only one fits.
-            Check Source details at rank 3, then restore 1,024 tokens and lower Top k to 2. The third match now drops out before the budget check.</p>
-          <p>Alpha and Beta are fictional methods. Alpha retrieves passages of 100 words. Check the units before concluding it retrieves 100 passages.</p>
-          <p>Open Run details for a redacted export. Keep full exports private.</p>
-        </details>}
-      </div>
+      <div className="guide-content">{children}</div>
     </dialog>
   </>
+}
+
+export function Guide({ view }: { view: View }) {
+  return <div className="help-buttons">
+    <HelpDialog view={view} kind="guide">
+      <ol>{steps[view].map(([title, body]) =>
+        <li key={title}><h3>{title}</h3><p>{body}</p></li>
+      )}</ol>
+      {view === 'Lab' && <details>
+        <summary>Try a budget comparison with Demo papers</summary>
+        <p>Choose Demo papers, All papers and {modeNames.lexical}. Set Top k to 5, expansion to Matches only and the budget to 1,024 tokens.
+          Search for “training inference plain text passages” and open the PDF at rank 3.</p>
+        <p>Lower the budget to 160 and run again. Two passages fit. At 83 tokens, only one fits.
+          Check Match details at rank 3, then restore 1,024 tokens and lower Top k to 2. The third match now drops out before the budget check.</p>
+        <p>Alpha and Beta are fictional methods. Alpha retrieves passages of 100 words. Check the units before concluding it retrieves 100 passages.</p>
+        <p>Use a redacted export to share settings and timings. The full JSON export includes your question, source text, internal IDs and hashes.</p>
+      </details>}
+    </HelpDialog>
+    {view === 'Lab' && <HelpDialog view={view} kind="glossary"><LabGlossary /></HelpDialog>}
+  </div>
 }

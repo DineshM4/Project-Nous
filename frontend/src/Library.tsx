@@ -3,6 +3,7 @@ import limits from './limits.json'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { vectorMessages } from './api/shared'
 import { change, inspect, listCollections, members, type Collection, type Inspection, type Member } from './api/library'
+import { modeNames } from './search/labels'
 import { Icon } from './Icon'
 import { PdfLink, useResetReader } from './PdfReader'
 import { collectionNames, paperTitle } from './collectionNames'
@@ -46,21 +47,20 @@ function Settings({ collection }: { collection?: Collection }) {
 
 function Structure({ data }: { data: Inspection }) {
   const { inspection, children } = data
-  const mapped = new Map<string, string[]>()
+  const mapped = new Map<string, Set<number>>()
   for (const child of children) for (const s of child.spans) {
-    const list = mapped.get(s.element_id) ?? []
-    list.push('Chunk ' + (child.ordinal + 1) + ' [' + s.start + ', ' + s.end + ') · ' + child.passage_id)
+    const list = mapped.get(s.element_id) ?? new Set<number>()
+    list.add(child.ordinal + 1)
     mapped.set(s.element_id, list)
   }
   return <section className="structure">
     <h3>Document structure</h3>
-    <small>Extraction {inspection.extraction_id}</small>
     {inspection.warnings.map(w => <p key={w}>{w}</p>)}
     {inspection.elements.map(e => <details key={e.element_id}>
       <summary>{e.ordinal + 1} · {e.kind} · p. {e.page_range.join('–')}{!e.eligible && ' · excluded'}</summary>
       <p>{e.text}</p>
       {e.warnings.map(w => <p key={w}>{w}</p>)}
-      {mapped.get(e.element_id)?.map(s => <small key={s}>{s}</small>)}
+      {Array.from(mapped.get(e.element_id) ?? [], n => <small key={n}>Chunk {n}</small>)}
     </details>)}
   </section>
 }
@@ -97,8 +97,7 @@ function Document({ c, doc, remove }: { c: Collection; doc: Member; remove?: () 
         {open ? 'Close structure' : 'Inspect structure'}
       </button>}
       <Dialog label={'Paper details for ' + doc.reference}>
-        <p>{doc.source_kind} · {doc.revision ?? 'SHA-256 below'} · {doc.page_count} pages · {Math.ceil(doc.size_bytes / 1024)} KiB</p>
-        <small>{doc.sha256}</small>
+        <p>{doc.source_kind === 'arxiv' ? 'arXiv' : 'Uploaded PDF'} · {doc.page_count} pages · {Math.ceil(doc.size_bytes / 1024)} KiB</p>
         {remove && <button className="danger" onClick={remove}>Remove document</button>}
       </Dialog>
     </div>
@@ -125,7 +124,7 @@ export function Library({ alias, select, explore }: {
   const path = c ? '/' + c.id : ''
   useResetReader(c?.id + '/' + version)
   const editable = c && !c.read_only && c.status !== 'building'
-  const description = c && [c.passage_count + ' chunks', c.preset, c.model, ...c.modes, ...c.dense_backends].filter(Boolean).join(' · ')
+  const description = c && [c.passage_count + ' chunks', c.preset, c.model, ...c.modes.map(mode => modeNames[mode])].filter(Boolean).join(' · ')
 
   useEffect(() => {
     const request = new AbortController()
@@ -237,7 +236,7 @@ export function Library({ alias, select, explore }: {
             {c.status === 'building' && <p>Wait for the build to finish, then refresh the library.</p>}
             {c.status === 'retired' && <p>Open each PDF to save a copy. The original collection stays read-only.</p>}
             {c.last_error && <p className="error">{c.last_error}</p>}
-            {!c.last_error && c.vector_error && <p className="hint">Lexical search only. {vectorMessages[c.vector_error]}</p>}
+            {!c.last_error && c.vector_error && <p className="hint">Keyword search only. {vectorMessages[c.vector_error]}</p>}
             {c.pending && c.active_digest && <p className="hint">The last verified build remains active. Retry with the pending settings below.</p>}
             {(!editable || c.active_digest) && <p className="hint">{description}</p>}
             {c.chunking && <p className="hint">
@@ -246,7 +245,6 @@ export function Library({ alias, select, explore }: {
               {c.chunking.overlap !== null && ' · Overlap ' + c.chunking.overlap}
               {c.chunking.boundary_model && ' · Boundaries ' + c.chunking.boundary_model + ' at ' + c.chunking.threshold}
             </p>}
-            {c.active_digest && c.status !== 'retired' && <small>Active build {c.active_digest}</small>}
           </div>
           {editable && <>
             <form name="build" onSubmit={submit}>

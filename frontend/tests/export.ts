@@ -28,20 +28,15 @@ export async function verifyExport(page: Page, run: Run) {
   expect(catalog).toContainEqual(expect.objectContaining({
     bundle_alias: run.config.bundle_alias, bundle_id: run.bundle_id, dataset_id: run.dataset_id,
   }))
-  await expect(details).toContainText('Request ' + run.request_id)
-  await expect(details).toContainText('Dataset ' + run.dataset_id + ' · ' + run.config.bundle_alias)
-  await expect(details).toContainText('Bundle ' + run.bundle_id)
-  for (const [i, hit] of run.results.entries()) {
-    const row = page.locator('.hit').nth(i)
-    await expect(row).toContainText(hit.document_id + ' · Passage ' + hit.passage_id)
-    await expect(row).toContainText('Content SHA-256 ' + hit.content_sha256)
-    const loc = hit.locator
-    if (loc.kind === 'pdf_page') await expect(row).toContainText('Revision ' + loc.revision + ' · Page ' + loc.value)
-    else if (loc.kind === 'pdf_slices') await expect(row).toContainText('Revision ' + loc.revision)
-    else if (loc.release) await expect(row).toContainText('Record ' + loc.record_id + ' · Release ' + loc.release)
+  // Check all result text, including the contents of collapsed panels.
+  const text = await page.locator('.results').textContent()
+  expect(text).not.toMatch(/Evidence mapping|SHA-256|[a-f0-9]{32}/i)
+  for (const value of [run.request_id, run.bundle_id, run.dataset_id, run.context.counter_revision,
+    run.qdrant?.collection, run.encoder?.revision, run.reranker?.revision,
+    ...run.results.flatMap(h => [h.passage_id, h.content_sha256]),
+    ...run.context.evidence.flatMap(e => [e.id, e.extraction_id])]) {
+    if (value) expect(text).not.toContain(value)
   }
-  if (run.encoder) await expect(details).toContainText(run.encoder.model + ' · ' + run.encoder.revision)
-  if (run.qdrant) await expect(details).toContainText('Collection ' + run.qdrant.collection)
   await expect(details).toContainText(
     'Retrieval ' + run.retrieval_ms.toFixed(2) + ' ms · Packing ' + run.packing_ms.toFixed(2) + ' ms',
   )

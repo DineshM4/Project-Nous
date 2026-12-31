@@ -12,7 +12,7 @@ test.afterEach(async ({ request }, info) => {
     if (response.status() === 409) return false
     expect(response.ok()).toBeTruthy()
     for (const row of await response.json()) {
-      if (row.name !== info.testId || row.read_only) continue
+      if (row.name !== 'Test library ' + info.testId || row.read_only) continue
       const removed = await request.delete(origin + '/collections/' + row.id)
       if (removed.status() === 409) return false
       expect(removed.ok()).toBeTruthy()
@@ -43,7 +43,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await button('Open Library').click()
   await expect(page.getByText('Import your first paper', { exact: true })).toBeVisible()
   await button('New collection').click()
-  await page.getByLabel('Collection name').fill(test.info().testId)
+  await page.getByLabel('Collection name').fill('Test library ' + test.info().testId)
   const encoder = page.locator('select[name=model]')
   await expect(encoder).toHaveValue('minilm')
   await encoder.selectOption('bge-base')
@@ -67,6 +67,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await button('Inspect structure').click()
   await expect(page.locator('.structure details').first()).toBeVisible()
   await expect(page.locator('.structure')).toContainText('Chunk 1')
+  await expect(page.locator('.shelf')).not.toContainText(/SHA-256|[a-f0-9]{32}/i)
   await button('Explore collection →').click()
   await expect(page.locator('#coverage')).toContainText('PDFs you added')
   await page.getByRole('combobox', { name: 'Paper', exact: true }).selectOption({ index: 1 })
@@ -90,7 +91,7 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   await button('Close PDF').click()
   await button('Inspect in Lab →').click()
   await expect(page.locator('.hit').first()).toContainText(run.results[0].text)
-  await expect(page.locator('.run-details')).toContainText(run.request_id)
+  await expect(page.locator('.run-details .run-query')).toContainText(run.config.query)
   await verifyExport(page, run)
   // A plausible but shifted private citation must never replace the verified run.
   await page.route('**/search', async route => {
@@ -102,13 +103,14 @@ test('private import, citations and rebuild with bge-base', { tag: '@private' },
   }, { times: 1 })
   await page.getByRole('searchbox').press('Enter')
   await expect(page.getByRole('alert')).toContainText('did not match')
-  await expect(page.locator('.run-details')).toContainText(run.request_id)
+  await expect(page.locator('.run-details .run-query')).toContainText(run.config.query)
   await button('Library').click()
   await page.getByText('Index settings', { exact: true }).click()
   await page.locator('form[name=build] select[name=chunk_profile]').selectOption('bge-base')
   await page.locator('form[name=build] select[name=preset]').selectOption('sliding')
   await build('Rebuild')
-  await expect(page.getByText(/Active build/)).not.toContainText(run.bundle_id)
+  expect((await catalog())[0].bundle_id).not.toBe(run.bundle_id)
+  await expect(page.locator('.shelf')).not.toContainText(/[a-f0-9]{32}/i)
   await expect(page.getByText('bge-base embeddings · bge-base tokenizer · Child cap 384 · Parent cap 1152')).toBeVisible()
   const stale = await page.request.post(origin + '/search', { data: run.config })
   expect(stale.status()).toBe(409)

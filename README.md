@@ -81,7 +81,7 @@ uvicorn.run("backend.app:app", host="127.0.0.1", port=8000)'
 
 ## Try it
 
-Each tab has a **guide** in the upper right. Open it for a walkthrough, then press Escape to return to your work. The Lab guide includes a budget exercise you can run with the demo.
+Each tab has a **guide** in the upper right. Open it for a walkthrough, then press Escape to return to your work. The **Lab guide** walks you through comparing two searches. Open **Lab glossary** beside it for one-sentence explanations of the search methods and results. Expand **Advanced terms** for RRF, cross-encoder reranking and MMR.
 
 ### Check a citation in Explore
 
@@ -91,17 +91,19 @@ To reproduce the screenshots, [build the full research collection](docs/operatio
 
 1. In **Explore**, keep **All papers** selected and choose **Why does RETRO precompute its nearest neighbors?**
 2. Select the citation to open page 4. The answer and PDF share the screen equally on desktop and stack on narrow screens. Close the reader with **×** or Escape.
-3. Choose **Inspect in Lab** to examine the completed search without rerunning it. Open **Run details** to compare the keyword and semantic rankings.
+3. Choose **Inspect in Lab** to examine the completed search without rerunning it. Open **Search diagnostics** to compare the keyword and semantic rankings.
 
-**All papers** covers the selected collection. Choosing a title narrows the search to one paper. If the evidence is insufficient, **Search all papers** retries the same question across that collection. The optional **Science abstracts** collection links to SciFact records because it contains only titles and abstracts.
+**All papers** covers the selected collection. Choosing a title narrows the search to one paper. If the evidence is insufficient, **Search all papers** retries the same question across that collection. The optional **Science abstracts** collection shows SciFact titles and abstracts without PDF links.
 
 ### Reproduce the budget comparison
 
-The Lab screenshot uses a separate keyword search with “before training” added to the question. You can repeat it without a Gemini key on the full MiniLM index.
+Choose **Keyword search (BM25)** for names and exact terms, **Semantic search (Cosine)** for similar ideas in different words, or **Hybrid search (RRF)** to combine both rankings. For a hybrid result, open **Match details** to see where the passage ranked in each search.
 
-1. In **Lab**, select **AI research papers**, **All papers** and **Lexical · BM25**. Under **Settings**, set **Top k** to 5, **Evidence expansion** to **Matches only** and **Token budget** to **1,024**. Leave rewriting and reranking off.
+The Lab screenshot uses a keyword search with “before training” added to the question. You can repeat it without a Gemini key on the full MiniLM index.
+
+1. In **Lab**, select **AI research papers**, **All papers** and **Keyword search (BM25)**. Under **Settings**, set **Top k** to 5, **Evidence expansion** to **Matches only** and **Token budget** to **1,024**. Leave rewriting and reranking off.
 2. Run **Why does RETRO precompute its nearest neighbors before training?** All five matches fit in **955 tokens**.
-3. Lower the budget to **384** and choose **Run again**. The passage on page 4 uses **239 tokens**. Open **Source details** on the next match to see why it exceeded the remaining budget. Compare the two budget bars, then open **Supplied evidence** to read the passage that fit.
+3. Lower the budget to **384** and choose **Run again**. The passage on page 4 uses **239 tokens**. Open **Match details** on the next match to see why it exceeded the remaining budget. Compare the two budget bars, then open **Evidence for AI** to read the passage that fit.
 
 To check coverage beyond the main text, select the RETRO paper and search for `Sharing embeddings`. The result opens the appendix on page 30.
 
@@ -226,10 +228,10 @@ Example queries use the current paper filter. Private collections accept your ow
 
 Use the hybrid setup above and include `rerank` in the model download. MMR balances relevance against similarity to passages already selected.
 
-In **Lab**, choose **Hybrid RRF** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. Run a query twice, changing only **MMR pool**.
+In **Lab**, choose **Hybrid search (RRF)** and open **Settings**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. Run a query twice, changing only **MMR pool**.
 
 - **Blank** keeps the first five cross-encoder matches. MMR orders them for context packing.
-- **10** lets MMR select and order five passages from the first ten cross-encoder matches. Only those five enter packing. **Run details** shows the original cross-encoder ranks and scores alongside the final selection.
+- **10** lets MMR select and order five passages from the first ten cross-encoder matches. Only those five enter packing. Open **Search diagnostics** to compare the original cross-encoder ranks and scores with the final selection.
 
 The pool must exceed Top k and can be at most 20. If fewer passages are available, MMR uses all available candidates. With a pool set, **MMR relevance** defaults to **Query cosine similarity**. Choose **Cross-encoder score** to use the MiniLM logits, scaled from 0 to 1 within the pool. Equal scores tie on relevance. Both modes penalize the highest cosine similarity to an already selected passage. Higher MMR weights favor relevance. The token budget still limits what fits.
 
@@ -246,7 +248,7 @@ Add `--group provider` to the full sync command above. Set `GEMINI_API_KEY` in t
 
 **Query rewriting is available only in Lab.** Open **Settings** and select **Query rewriting** to enable it. Switching views or collections clears consent. Explore retrieves passages locally with fixed settings and uses the original question. **Inspect in Lab** opens the completed search without rerunning it.
 
-On submission, rewriting sends only your question to Gemini. Keep sensitive information off the free tier. Nous waits up to three seconds for one attempt and searches with the original question if rewriting fails. Check **Run details** in Lab to see which query was used. Rewriting adds latency and can lower the rank of relevant passages.
+On submission, rewriting sends only your question to Gemini. Keep sensitive information off the free tier. Nous waits up to three seconds for one attempt and searches with the original question if rewriting fails. Check **Search diagnostics** in Lab to see which query was used. Rewriting adds latency and can lower the rank of relevant passages.
 
 In Lab, [Gemini answers](backend/answers.py) are optional. **Send to Google and answer** reuses the retrieval query without another rewrite and sends the original question and selected evidence, including any private passages, to Google. The PDF stays local.
 
@@ -302,7 +304,7 @@ Continue only after the test endpoint is ready. Use the dense build under Option
 - **Local access.** Nous is a single-user app without authentication. Keep the server on `127.0.0.1`. Private PDFs and their indexes live under `work/library/`, with vectors in a separate Qdrant volume. Back up both together and keep `work/` and `raw/` private.
 - **PDF imports.** Use PDFs with selectable text, up to 32 MiB and 100 pages each. Docling requires at least 3 GiB of available memory to start. OCR is disabled. Check tables and reading order against the original before relying on a passage.
 - **Network access.** Importing an arXiv link fetches the paper from arXiv. When the Gemini notice appears below the search box, Explore automatically sends Google your question and selected passages, including private text. For offline searches, use Lab with rewriting off and skip **Send to Google and answer**. The PDF stays local.
-- **Sharing results.** Under **Run details**, choose **Save run JSON (redacted)** to share settings, timings and counts without the question or passage text. **Include private text…** lets you export the full run, including the question, retrieval query and retrieved passages.
+- **Sharing results.** Under **Search diagnostics**, choose **Save run JSON (redacted)** to share settings, timings and counts without the question or passage text. **Include private text…** lets you export the full run, including the question, retrieval query, retrieved passages, internal IDs and hashes.
 
 ## Developer documentation
 

@@ -51,7 +51,7 @@ function Inspector({ catalog, corpus, select, refresh, explore, initial, inspect
       {draft && runs.length > 0 && <p className="hint">Showing the last completed search for “{runs[0].config.query}”. Submit to apply your changes.</p>}
       {runs.length > 0 && (explore ? <ExploreResult run={runs[0]} inspect={inspect}
         canSearchAll={!!paper && !draft && !pending && !error} /> :
-        <Ranking key={runs[0].request_id} run={runs[0]} previous={runs[1]} />)}
+        <Ranking corpus={corpus} key={runs[0].request_id} run={runs[0]} previous={runs[1]} />)}
       {!explore && corpus.rewrite_available && !draft && runs[0]?.context.evidence.length > 0 && !runs[0].answer && <div className="notice">
         <p>Want a summary from Gemini?</p>
         <p className="hint">This repeats your search and sends your question and selected passages to Google, including private text. Your PDF stays local.</p>

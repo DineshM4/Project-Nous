@@ -13,6 +13,8 @@ After hybrid setup, use `nous start` for a detached server logging to `work/nous
 
 The built-in research collection is read-only. Its [offline builder](../../ingestion/normalize.py) uses PyMuPDF to group text on each page of the eight pinned PDFs. Both import paths produce the same searchable SQLite format and use the same Qdrant integration. Explore and Lab query one selected collection at a time. Opening a citation reads the original PDF to highlight the matched text.
 
+Lab labels the API modes `lexical`, `dense` and `hybrid` as Keyword search (BM25), Semantic search (Cosine) and Hybrid search (RRF). The interface uses paper titles, ranks and citation numbers. To trace a passage across runs, open **Search diagnostics → Include private text… → Save full text JSON** and compare the passage IDs and hashes. The file contains the original search response, including private text.
+
 MiniLM is the default encoder. BGE-base supports shared short passages and native boundaries. Keep retired BGE-M3 and Qwen collections read-only. Follow the [migration and recovery steps](../operations/migration-and-recovery.md) before changing existing indexes.
 
 ## Where to make a change
@@ -22,7 +24,7 @@ MiniLM is the default encoder. BGE-base supports shared short passages and nativ
 | Change a request or response | [Python schemas](../../backend/api/schemas.py) and [browser clients](../../frontend/src/api/). Check [cross-field validation](../../frontend/src/api/validation.ts) when changing results or citations. |
 | Handle HTTP errors or privacy headers | [Error responses](../../backend/api/errors.py) and [middleware](../../backend/api/middleware.py). Search logs use the `backend.search` logger and omit the question and evidence. |
 | Change import, inspection or rebuild behavior | [Collection routes](../../backend/api/collections.py) call [collection operations](../../backend/collections.py). [Library](../../frontend/src/Library.tsx) uses the [library client](../../frontend/src/api/library.ts). |
-| Update a tab guide | [Guide](../../frontend/src/Guide.tsx) contains the steps and the optional Lab exercise. [Header](../../frontend/src/main.tsx) selects the guide for the current tab. |
+| Update a tab guide | [Guide](../../frontend/src/Guide.tsx) contains the walkthroughs, Lab exercise and glossary. [Search labels](../../frontend/src/search/labels.ts) supplies the method descriptions shared by Settings and the glossary. [Header](../../frontend/src/main.tsx) selects the guide for the current tab. |
 | Update a search control or result | [SearchLab](../../frontend/src/search/SearchLab.tsx) connects [SearchForm](../../frontend/src/search/SearchForm.tsx) and [SearchResults](../../frontend/src/search/SearchResults.tsx). [Source](../../frontend/src/search/Source.tsx) renders citations. |
 | Handle catalog changes or interrupted searches | [useCatalog](../../frontend/src/search/useCatalog.ts) refreshes visible tabs. [useSearch](../../frontend/src/search/useSearch.ts) cancels obsolete requests and keeps the last two successful runs for a build. |
 

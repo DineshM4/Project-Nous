@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import type { Run } from '../src/api/search'
 import walkthrough from '../../tests/fixtures/search/walkthrough.json' with { type: 'json' }
 
-const settings = (page: Page) => page.getByText('Settings', { exact: true })
+const settings = (page: Page) => page.locator('#search-form').getByText('Settings', { exact: true })
 
 async function submit(page: Page, query: string): Promise<Run> {
   await page.getByRole('searchbox').fill(query)
@@ -12,7 +12,7 @@ async function submit(page: Page, query: string): Promise<Run> {
   const response = await reply
   expect(response.status()).toBe(200)
   const run = await response.json()
-  await expect(page.locator('.results > .run-details')).toContainText(run.request_id)
+  await expect(page.getByRole('button', { name: 'Run again' })).toBeVisible()
   await expect(page.locator('.results > .run-details > .run-query')).toHaveText('“' + query + '”')
   return run
 }
@@ -33,10 +33,15 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(hits).toHaveCount(5)
   expect(first.context.supplied_ids).toHaveLength(5)
   await expect(hits.nth(2)).toContainText('Alpha retrieves passages of one hundred words.')
-  await expect(hits.nth(2)).toContainText('Supplied in block [3]')
-  await page.getByText('Supplied evidence · 5 blocks').click()
+  await expect(hits.nth(2).locator('.selected')).toBeVisible()
+  const diagnostics = page.locator('.results > .run-details')
+  await expect(diagnostics.locator(':scope > summary')).toHaveText('Search diagnostics')
+  await expect(diagnostics).toHaveJSProperty('open', false)
+  await page.getByText('Evidence for AI · 5 blocks').click()
   await expect(page.getByText('· 5 blocks · flat', { exact: true })).toBeVisible()
   await expect(page.locator('.evidence article')).toHaveCount(5)
+  await expect(page.locator('.evidence article').first()).toHaveAttribute('id', 'evidence-1')
+  await expect(page.locator('.evidence')).not.toContainText('Evidence mapping')
   await expect(page.locator('.evidence article').first()).toContainText(first.results[0].text)
   const source = hits.first().getByRole('link', { name: /Open PDF at page 2/ })
   await source.focus()
@@ -60,10 +65,12 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   await expect(page.locator('.previous > summary').getByText('Previous run', { exact: true })).toBeVisible()
   await expect(page.locator('.previous > summary').getByText('372 / 1,024 tokens', { exact: true })).toBeVisible()
   await page.locator('.previous > summary').click()
-  await expect(page.locator('.previous')).toContainText('Same build only')
+  await expect(page.locator('.previous')).toContainText('same index')
+  await expect(page.locator('.previous .run-details > summary')).toHaveText('Search diagnostics')
+  await expect(page.locator('.previous .run-details')).toHaveJSProperty('open', false)
+  await expect(diagnostics).toHaveJSProperty('open', false)
   await page.locator('.previous > summary').click()
-  await expect(hits.nth(2)).toContainText('Packing · core · over budget')
-  await expect(hits.nth(2)).toContainText('155 tokens if added')
+  await expect(hits.nth(2)).toContainText('Adding this passage would use 155 tokens, over the budget of 83.')
   await expect(page.locator('.results > .run-details')).toContainText('Final #3 · Omitted')
   await expect(page.locator('.dropped')).toHaveCount(0)
   expect(next.bundle_id).toBe(first.bundle_id)
@@ -71,10 +78,9 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   expect(next.context.supplied_ids).toEqual([first.results[0].passage_id])
   for (const [i, decision] of next.context.decisions.entries()) {
     const row = hits.nth(i)
-    await expect(row).toHaveAttribute('data-passage-id', decision.passage_id)
+    await expect(row.locator('.excerpt')).toContainText(next.results[i].text)
     await expect(row.locator('.hit-head span')).toHaveText(decision.decision === 'supplied' ? 'Selected' : 'Omitted')
-    await expect(row.locator('.source-info code')).toHaveAttribute('title', 'Score ' + next.results[i].score)
-    await expect(row).toContainText(decision.attempts[0].trial_tokens + ' tokens if added')
+    await expect(row.locator('.reason')).toContainText(String(decision.attempts[0].trial_tokens))
     if (i) await expect(row).toContainText('Rank unchanged · Selected → Omitted')
   }
 
@@ -97,7 +103,7 @@ test('compare the real trace at two budgets, then filter by paper and follow a r
   expect(sourceResponse.headers()['content-type']).toBe('application/pdf')
   expect(calls).toEqual(['/search', '/search', '/search'])
   await page.setViewportSize({ width: 390, height: 844 })
-  await hits.first().getByText('Source details').click()
+  await hits.first().getByText('Match details').click()
   await expect(hits.first().locator('blockquote')).toHaveText(filtered.results[0].text)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.reload()
@@ -126,8 +132,8 @@ test('each budget bar uses its own successful run, including with Settings close
   await expect(page.locator('.hit .selected')).toHaveCount(2)
   await expect(page.locator('.hit .omitted')).toHaveCount(3)
   const third = page.locator('.hit').nth(2)
-  await third.getByText('Source details').click()
-  await expect(third.locator('.reason')).toContainText('over budget')
+  await third.getByText('Match details').click()
+  await expect(third.locator('.reason')).toContainText('over the budget of 160')
   await expect(third.locator('.delta')).toBeVisible()
 })
 
@@ -151,7 +157,7 @@ test('Explore opens on a direct quote without lab controls or a cloud prompt', a
   await expect(page.getByText('Send to Google and answer')).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.getByText('Inspect in Lab →').click()
-  await expect(page.locator('.run-details')).toContainText(run.request_id)
+  await expect(page.locator('.run-details .run-query')).toContainText(run.config.query)
 })
 
 test('distinguish no hits, empty context, and a failed rerun', async ({ page }) => {
@@ -167,7 +173,8 @@ test('distinguish no hits, empty context, and a failed rerun', async ({ page }) 
   }))
   await page.getByRole('button', { name: 'Run again' }).click()
   await expect(page.getByRole('alert')).toBeInViewport()
-  await expect(page.getByRole('alert')).toContainText('retry-id')
+  await expect(page.getByRole('alert')).toContainText('Search is unavailable')
+  await expect(page.getByRole('alert')).not.toContainText('retry-id')
   await expect(page.getByRole('alert')).toContainText('last successful run')
   await expect(page.getByText(/No passages selected/)).toBeVisible()
   const query = page.getByRole('searchbox')
@@ -243,7 +250,7 @@ test('local reranking exports the full pool and rejects inconsistent rank change
   const run = await submit(page, walkthrough.query)
   expect(run.reranker!.movements.length).toBeGreaterThan(3)
   expect(run.reranker!.movements.some(m => m.before_rank > 3 && m.after_rank <= 3)).toBeTruthy()
-  await expect(page.locator('.hit').first()).toContainText('Logit')
+  await expect(page.locator('.hit').first()).toContainText('Before reranking #')
   const details = page.locator('.results > .run-details')
   await expect(details).toContainText('Reranked #4 · below top 3')
   await expect(details).toContainText('Below cutoff')
@@ -263,7 +270,7 @@ test('select live Qdrant exact by default and switch to approximate', async ({ p
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('scifact')
   await page.getByRole('combobox', { name: 'Retrieval mode' }).selectOption('dense')
   await settings(page).click()
-  const engine = page.getByRole('combobox', { name: 'Dense backend' })
+  const engine = page.getByRole('combobox', { name: 'Semantic search backend' })
   await expect(engine).toHaveValue('qdrant-exact')
   for (const backend of ['qdrant-exact', 'qdrant']) {
     await engine.selectOption(backend)
@@ -282,7 +289,8 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   test.skip(!dense?.modes.includes('hybrid'), 'Requires the optional MiniLM fixture and model profile')
   await page.getByRole('combobox', { name: 'Collection' }).selectOption('fixture')
   const mode = page.getByRole('combobox', { name: 'Retrieval mode' })
-  await mode.selectOption('dense')
+  await expect(mode.locator('option')).toHaveText(['Keyword search (BM25)', 'Semantic search (Cosine)', 'Hybrid search (RRF)'])
+  await mode.selectOption({ label: 'Semantic search (Cosine)' })
   await settings(page).click()
   await expect(page.getByLabel('Depth')).toHaveCount(0)
   const query = 'Which method finds passages before writing an answer?'
@@ -292,7 +300,7 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   const hybrid = await submit(page, query)
   await verifyExport(page, hybrid)
   expect(hybrid.branches.dense?.slice(0, 5).map(h => h.passage_id)).toEqual(exact.results.map(h => h.passage_id))
-  await expect(page.locator('.components').first()).toContainText('RRF +')
+  await expect(page.locator('.components').first()).toContainText(/Keyword .* · Semantic /)
 
   const wide = await submit(page, walkthrough.query)
   const alpha = wide.results[2]
@@ -308,8 +316,8 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   await expect(details).toContainText('RRF adds 1 / (60 + rank)')
   const candidates = new Set([...narrow.branches.lexical!, ...narrow.branches.dense!].map(h => h.passage_id))
   await expect(details).toContainText(candidates.size + ' distinct passages')
-  await details.getByText('BM25 candidates · ' + narrow.branches.lexical!.length).click()
-  await expect(details.locator('small').filter({ hasText: alpha.passage_id }).first()).toContainText('Below top 2 after fusion')
+  await details.getByText('Keyword candidates · ' + narrow.branches.lexical!.length).click()
+  await expect(details.locator('details[open] small').nth(2)).toContainText('Below top 2 after fusion')
   await expect(page.locator('.hit')).toHaveCount(2)
   await expect(page.locator('.hits')).not.toContainText('over budget')
   await expect(page.locator('.dropped')).toContainText('Previously #3 · Selected → Below top 2 after fusion')
@@ -319,7 +327,8 @@ test('run the offline MiniLM modes against the local fixture when installed', as
   await page.getByLabel('RRF constant').fill('40')
   const custom = await submit(page, walkthrough.query)
   expect(custom.config).toMatchObject({ mode: 'hybrid', component_depth: 12, rrf_constant: 40, dense_backend: 'qdrant-exact' })
-  await expect(page.locator('.components').filter({ hasText: 'Cosine #1' }).first()).toContainText('RRF +0.024390')
+  await expect(page.locator('.components').filter({ hasText: 'Semantic #1' })).toHaveCount(1)
+  expect(custom.branches.dense![0].contribution).toBeCloseTo(1 / 41, 6)
   await page.route('**/search', async route => {
     const run = await (await route.fetch()).json()
     run.branches.dense[0].contribution = null
@@ -336,9 +345,15 @@ test('each workspace has its own guide, including on a narrow screen', async ({ 
     const name = view + ' guide'
     const trigger = header.getByRole('button', { name, exact: true })
     await expect(header.getByRole('button', { name: /guide$/ })).toHaveCount(1)
+    await expect(header.getByRole('button', { name: 'Lab glossary' })).toHaveCount(view === 'Lab' ? 1 : 0)
     await expect(header).not.toContainText(/Local search|Gemini on/)
     for (const width of [1280, 320]) {
       await page.setViewportSize({ width, height: width === 320 ? 510 : 800 })
+      if (view === 'Lab') {
+        const glossary = header.getByRole('button', { name: 'Lab glossary' })
+        await expect(glossary).toBeInViewport()
+        expect((await glossary.boundingBox())!.y).toBe((await trigger.boundingBox())!.y)
+      }
       await trigger.click()
       const guide = page.getByRole('dialog', { name, exact: true })
       await expect(guide.getByRole('heading', { name: step })).toBeVisible()
@@ -362,10 +377,30 @@ test('keyboard guide, collection coverage and example search fit a narrow screen
   await page.getByRole('button', { name: 'Lab guide' }).focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toBeVisible()
-  await expect(page.getByRole('dialog')).toContainText('same build')
+  for (const label of ['Lab glossary', 'Search diagnostics', 'Evidence for AI', 'Match details', 'full JSON export']) {
+    await expect(page.getByRole('dialog')).toContainText(label)
+  }
   await page.getByRole('dialog').getByText('Try a budget comparison', { exact: false }).click()
   await expect(page.getByRole('dialog').getByText(/100 passages/)).toBeVisible()
   await page.keyboard.press('Escape')
+  await page.keyboard.press('Tab')
+  const glossary = page.getByRole('button', { name: 'Lab glossary' })
+  await expect(glossary).toBeFocused()
+  await page.keyboard.press('Enter')
+  const panel = page.getByRole('dialog', { name: 'Lab glossary' })
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('dt:visible')).toHaveText([
+    'Keyword search (BM25)', 'Semantic search (Cosine)', 'Hybrid search (RRF)',
+    'Search diagnostics', 'Evidence for AI', 'Match details',
+  ])
+  await panel.getByText('Advanced terms').click()
+  await expect(panel.locator('details dt')).toHaveText([
+    'Reciprocal rank fusion (RRF)', 'Cross-encoder reranking', 'Maximal marginal relevance (MMR)',
+  ])
+  await expect(panel.locator('dd:visible')).toHaveCount(9)
+  expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(glossary).toBeFocused()
   for (const name of ['Library', 'Explore', 'Lab']) {
     await page.keyboard.press('Tab')
     await expect(page.getByRole('button', { name, exact: true })).toBeFocused()
@@ -402,6 +437,14 @@ test('Lab keeps the collection and method readable with a long paper title', asy
     await page.setViewportSize({ width, height: 900 })
     await paper.selectOption('')
     await expect(coverage).toHaveText('Searching the full text of 8 papers (1,500 searchable passages).')
+    await page.getByLabel('Retrieval mode').selectOption('dense')
+    // The default scope should be readable even with the longest method name.
+    expect(await paper.evaluate(el => {
+      const style = getComputedStyle(el)
+      const context = document.createElement('canvas').getContext('2d')!
+      context.font = style.font
+      return context.measureText('All papers').width + parseFloat(style.paddingRight) <= el.clientWidth + 1
+    })).toBe(true)
     const original = await widths()
     await paper.selectOption('2403.14403v2')
     await expect(paper).toHaveAttribute('title', /^Adaptive-RAG:/)
@@ -445,8 +488,9 @@ test('search a full-paper appendix and SciFact records separately', async ({ pag
   await expect(page.getByText('5,183 titles and abstracts only')).toBeVisible()
   const records = await submit(page, 'What influences memory consolidation during sleep?')
   expect(records.config.document_ids).toBeNull()
-  await first.getByText(/Open record/).click()
+  await first.getByText('Match details').click()
   await expect(first.locator('blockquote')).toHaveText(records.results[0].text)
+  await verifyExport(page, records)
   await expect(first.getByRole('link')).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
@@ -767,7 +811,7 @@ test('Inspect in Lab retains the completed run when Qdrant goes offline', async 
   await inspect.focus()
   transferred = true
   await inspect.press('Enter')
-  await expect(page.locator('.run-details')).toContainText(run.request_id)
+  await expect(page.locator('.run-details .run-query')).toContainText(run.config.query)
   await expect(page.getByText(/Local Qdrant is unavailable/)).toBeVisible()
   await expect(page.getByLabel('Retrieval mode')).toHaveValue('lexical')
   const next = await submit(page, walkthrough.query)
@@ -785,7 +829,7 @@ test('same-build service changes preserve the Lab draft, filter and last run', a
   const saved = await submit(page, walkthrough.query)
   await mode.selectOption('hybrid')
   await settings(page).click()
-  const engine = page.getByLabel('Dense backend')
+  const engine = page.getByLabel('Semantic search backend')
   await engine.selectOption('qdrant')
   await page.getByLabel('MMR weight').fill('0.7')
   const input = page.getByRole('searchbox')
@@ -802,7 +846,7 @@ test('same-build service changes preserve the Lab draft, filter and last run', a
   await expect(hint).toBeVisible()
   await expect(input).toHaveValue('a draft query')
   await expect(paper).toHaveValue(filter)
-  await expect(page.locator('.run-details')).toContainText(saved.request_id)
+  await expect(page.locator('.run-details .run-query')).toContainText(saved.config.query)
   await input.press('Enter')
   await expect(page.getByRole('alert')).toContainText('unavailable')
   offline = false

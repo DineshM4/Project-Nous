@@ -4,7 +4,7 @@ import type { Bundle, Run } from '../api/search'
 import { candidatePool, vectorMessages } from '../api/shared'
 import { datasetNames, paperTitle } from '../collectionNames'
 import { Icon } from '../Icon'
-import { engines, modeNames, type Engine } from './labels'
+import { engines, modeHelp, modeNames, type Engine } from './labels'
 
 const paperExamples: Record<string, string[]> = {
   'synthetic-alpha-v1': ['How long are the passages Alpha retrieves?', 'How does Alpha train its retriever?'],
@@ -30,7 +30,7 @@ function coverage(b: Bundle, explore: boolean, paper: string) {
   if (b.dataset_id === 'nous-full-papers') {
     return `Searching the full text of ${b.document_count} papers (${n} searchable passages).`
   }
-  if (b.bundle_alias.startsWith('u_')) return n + ' private passages · ' + (b.encoder ?? 'Lexical')
+  if (b.bundle_alias.startsWith('u_')) return n + ' private passages · ' + (b.encoder ?? 'Keyword search')
   return n + ' passages from ' + b.document_count + ' synthetic PDFs'
 }
 
@@ -99,7 +99,7 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
       return
     }
     if (unavailable || (mmr && !corpus.modes.includes('dense'))) {
-      reject('Vector search is unavailable. Choose lexical mode and clear MMR, or retry when Qdrant recovers.')
+      reject('Vector search is unavailable. Choose Keyword search and clear MMR, or retry when Qdrant recovers.')
       return
     }
     const allPapers = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('name') === 'all-papers'
@@ -161,7 +161,7 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
         <label className="filter" title={scope}>
           <Icon name="folder" />
           <select aria-label="Collection" aria-describedby={hasCoverage ? 'coverage' : undefined} value={corpus.bundle_alias} onChange={e => select(e.target.value)}>
-            {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{b.name ?? datasetNames.get(b.dataset_id) ?? b.bundle_alias}</option>)}
+            {catalog.map(b => <option key={b.bundle_alias} value={b.bundle_alias}>{b.name ?? datasetNames.get(b.dataset_id) ?? 'Collection'}</option>)}
           </select><Icon name="down" />
         </label>
         {corpus.papers.length > 0 && <label className="filter">
@@ -186,10 +186,9 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
         <summary><Icon name="settings" />Settings</summary>
         <div className="method">
           {hasRun && <p className="hint" id="coverage">{scope}</p>}
-          <p className="hint">{corpus.modes.length === 1 ? 'Dense and hybrid search require a verified Qdrant build.' :
-            { lexical: 'BM25 ranks matches to your search terms.', dense: 'The selected encoder ranks passages by cosine similarity.',
-              hybrid: 'Combine lexical and dense ranks. Depth must be at least Top k.' }[mode]}</p>
-          {mode !== 'lexical' && !unavailable && <label>Dense backend<select name="engine" value={engine}
+          <p className="hint">{corpus.modes.length === 1 ? 'Semantic and hybrid search require a verified Qdrant index.' :
+            modeHelp[mode]}</p>
+          {mode !== 'lexical' && !unavailable && <label>Semantic search backend<select name="engine" value={engine}
             onChange={e => setEngine(e.target.value as Engine)}>
             {corpus.dense_backends.map(b => <option value={b} key={b}>{engines[b]}</option>)}
           </select></label>}
@@ -235,7 +234,7 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
       </details>}
     </form>
     {rewrite && <p className="hint sharing">Gemini will rewrite your question before search.</p>}
-    {!explore && corpus.vector_error && <p className="hint">Lexical search only. {vectorMessages[corpus.vector_error]}</p>}
+    {!explore && corpus.vector_error && <p className="hint">Keyword search only. {vectorMessages[corpus.vector_error]}</p>}
     {hasCoverage && (explore || !hasRun) && <p className="hint" id="coverage">{scope}
       {explore && corpus.rewrite_available && <span className="sharing">Gemini receives your question and selected passages{corpus.bundle_alias.startsWith('u_') ? ' from this private collection' : ''}. The PDF stays local.</span>}
     </p>}

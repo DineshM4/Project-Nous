@@ -1,5 +1,5 @@
-import type { Run } from '../api/search'
-import { datasetNames } from '../collectionNames'
+import type { Bundle, Run } from '../api/search'
+import { datasetNames, paperTitle } from '../collectionNames'
 import { engines, membership, modeNames } from './labels'
 
 function saveRun(run: Run, full = false) {
@@ -51,39 +51,40 @@ export function RewriteDetails({ run }: { run: Run }) {
   const r = run.rewrite
   return <p className="run-meta">Query rewriting · {r.requested ? <>
     {r.status === 'fallback' ? 'Original used (' + r.reason!.replaceAll('_', ' ') + ')' : r.applied ? 'Applied' : 'Unchanged'}
-    {' · '}{r.latency_ms.toFixed(2)} ms · {r.model} · {r.prompt_version}
+    {' · '}{r.latency_ms.toFixed(2)} ms · {r.model}
     {r.applied && <><br />Retrieval query · “{r.effective_query}”</>}
   </> : 'Off'}</p>
 }
 
-export function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, string> }) {
+export function Summary({ run, outcomes, corpus }: { run: Run; corpus: Bundle; outcomes: Map<string, string> }) {
   const c = run.config
+  const paper = corpus.papers.find(p => p.id === c.document_ids?.[0])
+  const scope = paper ? paperTitle(paper.id, paper.title) : c.document_ids?.length ? 'Selected papers' : 'All documents'
   const kept = new Set(run.results.map(h => h.passage_id))
   return (
     <details className="run-details">
-      <summary>Run details</summary>
+      <summary>Search diagnostics</summary>
       <p className="run-query">“{c.query}”</p>
       <RewriteDetails run={run} />
       <p className="run-meta">{modeNames[c.mode]}{c.dense_backend && ' · ' + engines[c.dense_backend]}
         {c.mode === 'hybrid' && ' · depth ' + c.component_depth + ' · constant ' + c.rrf_constant}
         {run.reranker && ' · MiniLM reranked ' + run.reranker.movements.length + ' candidates'}
-        {' · '}{datasetNames.get(run.dataset_id) ?? run.dataset_id} · {c.document_ids?.[0] ?? 'All documents'}
+        {' · '}{corpus.name ?? datasetNames.get(run.dataset_id) ?? 'Collection'} · {scope}
         {' · k = '}{c.k} · {run.results.length} ranked · {run.context.supplied_ids.length} selected</p>
       <p><strong>Candidate retrieval</strong> · {outcomes.size} distinct {outcomes.size === 1 ? 'passage' : 'passages'} across the returned lists.
         {' '}A paper filter applies before retrieval.</p>
       {c.mode === 'hybrid' && <p><strong>Fusion</strong> · RRF adds 1 / ({c.rrf_constant} + rank) for each
         list containing a passage. A missing entry contributes zero.</p>}
       {Object.entries(run.branches).map(([name, rows]) => <details key={name}>
-        <summary>{name === 'lexical' ? 'BM25' : 'Cosine'} candidates · {rows.length}</summary>
-        {rows.map(h => <small key={h.passage_id}>#{h.rank} · {h.score} {h.contribution !== null && '· RRF +' + h.contribution}
-          {' · '}{outcomes.get(h.passage_id)} · {h.passage_id}</small>)}
+        <summary>{name === 'lexical' ? 'Keyword' : 'Semantic'} candidates · {rows.length}</summary>
+        {rows.map(h => <small key={h.passage_id}>#{h.rank} · {h.score.toFixed(4)} {h.contribution !== null && '· RRF +' + h.contribution.toFixed(4)}
+          {' · '}{outcomes.get(h.passage_id)}</small>)}
       </details>)}
       {run.reranker ? <>
         <p><strong>Reranking</strong> · MiniLM rescores the first {run.reranker.movements.length} candidates before the cutoff.</p>
         <p>Pool rank → reranked position · raw MiniLM logit</p>
-        <small>{run.reranker.model} · {run.reranker.revision}</small>
         {run.reranker.movements.map(m => <small key={m.passage_id}>
-          #{m.before_rank} → #{m.after_rank} · {m.score.toFixed(4)} · {kept.has(m.passage_id) ? 'Kept' : 'Below cutoff'} · {m.passage_id}
+          #{m.before_rank} → #{m.after_rank} · {m.score.toFixed(4)} · {kept.has(m.passage_id) ? 'Kept' : 'Below cutoff'}
         </small>)}
       </> : <p><strong>Reranking</strong> · Off</p>}
       {c.mmr_pool !== null && run.reranker && <p><strong>MMR selection</strong> · Chose {run.results.length} of the first{' '}
@@ -97,18 +98,12 @@ export function Summary({ run, outcomes }: { run: Run; outcomes: Map<string, str
         {run.mmr && c.mmr_pool === null && ' MMR changes the order of packing attempts while preserving ranks.'}</p>
       <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
       <p>{Object.entries(run.timings_ms).map(([stage, ms]) => stage + ' ' + ms.toFixed(2) + ' ms').join(' · ')}</p>
-      {run.encoder && <small>{run.encoder.model} · {run.encoder.revision}</small>}
-      {run.qdrant && <small>Collection {run.qdrant.collection} · {run.qdrant.exact ? 'Exact' : 'ef ' + run.qdrant.ef}</small>}
-      <small>Counter revision {run.context.counter_revision}</small>
       {run.mmr && <p>MMR λ {c.mmr_lambda} · Packing order {run.mmr.map(id =>
         '#' + run.results.find(h => h.passage_id === id)!.rank).join(', ')}</p>}
 
-      <small>Request {run.request_id}</small>
-      <small>Dataset {run.dataset_id} · {c.bundle_alias}</small>
-      <small>Bundle {run.bundle_id}</small>
       <button className="save-run" onClick={() => saveRun(run)}>Save run JSON (redacted)</button>
       <details><summary>Include private text…</summary>
-        <p>The full export contains your original and retrieval queries, paper details and retrieved text. Keep it private.</p>
+        <p>The full export includes your questions, retrieved text, source locations, internal IDs and hashes. Keep it private.</p>
         <button className="save-run" onClick={() => saveRun(run, true)}>Save full text JSON</button>
       </details>
     </details>

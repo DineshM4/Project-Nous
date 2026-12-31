@@ -11,7 +11,7 @@ export const slice = z.object({ element_id: id, start: offset, end: positive }).
 
 export const vectorMessages = {
   encoder_unavailable: 'Verify the local encoder files and restart.',
-  migration_required: 'Migrate this index to local Qdrant to enable dense and hybrid search.',
+  migration_required: 'Migrate this index to local Qdrant to enable semantic and hybrid search.',
   qdrant_unavailable: 'Local Qdrant is unavailable. Check the service and client.',
   collection_missing: 'The Qdrant collection is missing. Restore a verified backup or rebuild.',
   vector_stale: 'Qdrant verification failed. Check the build and restore or rebuild it.',

@@ -274,8 +274,16 @@ form[name=build] .run-search { min-height: 2.6rem; }
   .method[data-mode="dense"] { grid-template-columns: 1.15fr repeat(4, 1fr); }
   .method[data-mode="dense"] .limits { grid-template-columns: 1fr 2fr; }
   .method[data-mode="dense"] .ranking-options { display: contents; }
+  .method[data-mode="dense"] label { font-size: min(.9rem, 1.34cqi); letter-spacing: -.02em; }
+  .method[data-mode="dense"] .hint { font-size: min(.85rem, 1.26cqi); }
+  /* Share the hint row beneath the controls in single-method searches. */
+  .method:not([data-mode="hybrid"]) .mmr-control { display: contents; }
+  .method:not([data-mode="hybrid"]):has(.mmr-control) > .budget-hint { grid-column: 1 / -3; }
+  .method:not([data-mode="hybrid"]) #mmr-hint {
+    grid-column: -3 / -1; order: 1; margin: 0; text-align: right; text-wrap: balance;
+  }
 }
-.rewrite { grid-column: 1/-1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.rewrite { order: 2; grid-column: 1/-1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
 .rewrite .hint { margin: 0; }
 .shelf .lexical-only, .rewrite label { display: flex; align-items: center; width: fit-content; }
 .shelf .lexical-only input, .rewrite input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--accent); }

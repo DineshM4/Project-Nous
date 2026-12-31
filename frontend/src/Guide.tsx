@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from 'react'
-import { modeHelp, modeNames } from './search/labels'
+import { mmrLabel, modeHelp, modeNames } from './search/labels'
 import { Icon } from './Icon'
 
 export type View = 'Library' | 'Explore' | 'Lab'
@@ -68,8 +68,8 @@ function LabGlossary() {
       <dl>
         <dt>Reranking</dt>
         <dd>MiniLM reads your question alongside each candidate passage to put the most relevant matches first.</dd>
-        <dt>MMR weight</dt>
-        <dd>Leave this blank to turn MMR off, or choose a value near 1 for relevance or near 0 for more variety.</dd>
+        <dt>{mmrLabel}</dt>
+        <dd>Set a value near 1 to favor close matches, near 0 to favor passages that add new information, or leave it blank to disable MMR.</dd>
         <dt>MMR pool</dt>
         <dd>In hybrid search with reranking and MMR on, enter a number larger than Top k to let MMR choose from more matches.</dd>
         <dt>MMR relevance</dt>

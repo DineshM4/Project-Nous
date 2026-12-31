@@ -7,6 +7,7 @@ export function membership(d: Decision) {
 
 export const engines = { 'qdrant-exact': 'Qdrant exact', qdrant: 'Qdrant approximate' }
 export type Engine = keyof typeof engines
+export const mmrLabel = 'Relevance vs. diversity (MMR)'
 export const modeNames = {
   lexical: 'Keyword search (BM25)',
   dense: 'Semantic search (Cosine)',

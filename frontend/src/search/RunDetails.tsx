@@ -1,6 +1,6 @@
 import type { Bundle, Run } from '../api/search'
 import { datasetNames, paperTitle } from '../collectionNames'
-import { engines, membership, modeNames } from './labels'
+import { engines, membership, mmrLabel, modeNames } from './labels'
 
 function saveRun(run: Run, full = false) {
   const { request_id, bundle_id, timings_ms, retrieval_ms, packing_ms, context, config } = run
@@ -98,7 +98,7 @@ export function Summary({ run, outcomes, corpus }: { run: Run; corpus: Bundle; o
         {run.mmr && c.mmr_pool === null && ' MMR changes the order of packing attempts while preserving ranks.'}</p>
       <p>Retrieval {run.retrieval_ms.toFixed(2)} ms · Packing {run.packing_ms.toFixed(2)} ms</p>
       <p>{Object.entries(run.timings_ms).map(([stage, ms]) => stage + ' ' + ms.toFixed(2) + ' ms').join(' · ')}</p>
-      {run.mmr && <p>MMR λ {c.mmr_lambda} · Packing order {run.mmr.map(id =>
+      {run.mmr && <p>{mmrLabel} {c.mmr_lambda} · Packing order {run.mmr.map(id =>
         '#' + run.results.find(h => h.passage_id === id)!.rank).join(', ')}</p>}
 
       <button className="save-run" onClick={() => saveRun(run)}>Save run JSON (redacted)</button>

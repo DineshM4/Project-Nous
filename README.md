@@ -228,12 +228,12 @@ Example queries use the current paper filter. Private collections accept your ow
 
 Use the hybrid setup above and include `rerank` in the model download. MMR balances relevance against similarity to passages already selected.
 
-In **Lab**, choose **Hybrid search (RRF)** and open **Settings**. Only this mode shows **MMR pool** and **MMR relevance**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **MMR weight** to 0.5. These settings enable **MMR pool**. Enter a valid pool size to enable **MMR relevance**. Run a query twice, changing only **MMR pool**.
+In **Lab**, choose **Hybrid search (RRF)** and open **Settings**. Only this mode shows **MMR pool** and **MMR relevance**. Set **Reranking** to **MiniLM cross-encoder**, **Top k** to 5 and **Relevance vs. diversity (MMR)** to 0.5. These settings enable **MMR pool**. Enter a valid pool size to enable **MMR relevance**. Run a query twice, changing only **MMR pool**.
 
 - **Blank** keeps the first five cross-encoder matches. MMR orders them for context packing.
 - **10** lets MMR select and order five passages from the first ten cross-encoder matches. Only those five enter packing. Open **Search diagnostics** to compare the original cross-encoder ranks and scores with the final selection.
 
-The pool must exceed Top k and can be at most 20. If fewer passages are available, MMR uses all available candidates. With a pool set, **MMR relevance** defaults to **Query cosine similarity**. Choose **Cross-encoder score** to use the MiniLM logits, scaled from 0 to 1 within the pool. Equal scores tie on relevance. Both modes penalize the highest cosine similarity to an already selected passage. Higher MMR weights favor relevance. The token budget still limits what fits.
+The pool must exceed Top k and can be at most 20. If fewer passages are available, MMR uses all available candidates. With a pool set, **MMR relevance** defaults to **Query cosine similarity**. Choose **Cross-encoder score** to use the MiniLM logits, scaled from 0 to 1 within the pool. Equal scores tie on relevance. Both modes penalize the highest cosine similarity to an already selected passage. Higher values favor relevance and lower values favor variety. Leave the field blank to disable MMR. The token budget still limits what fits.
 
 For the same comparison in the CLI, add `--rerank --mmr-lambda 0.5` to the hybrid CLI example in the setup section, then repeat with `--mmr-pool 10`. Add `--mmr-relevance cross_encoder` for the third run. The equivalent search API fields are `mmr_pool` and `mmr_relevance` (`cosine` or `cross_encoder`).
 

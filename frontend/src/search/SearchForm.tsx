@@ -4,7 +4,7 @@ import type { Bundle, Run } from '../api/search'
 import { candidatePool, vectorMessages } from '../api/shared'
 import { datasetNames, paperTitle } from '../collectionNames'
 import { Icon } from '../Icon'
-import { engines, modeHelp, modeNames, type Engine } from './labels'
+import { engines, mmrLabel, modeHelp, modeNames, type Engine } from './labels'
 
 const paperExamples: Record<string, string[]> = {
   'synthetic-alpha-v1': ['How long are the passages Alpha retrieves?', 'How does Alpha train its retriever?'],
@@ -94,8 +94,8 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
   const pool = Number(poolSize)
   const validWeight = mmr !== '' && Number(mmr) >= 0 && Number(mmr) <= 1
   const poolRequirement = !corpus.modes.includes('hybrid') ? 'Choose a collection with Hybrid search available.'
-    : !rerank ? 'Select MiniLM cross-encoder under Reranking and set MMR weight.'
-    : !validWeight ? 'Enter an MMR weight from 0 to 1.'
+    : !rerank ? 'Select MiniLM cross-encoder under Reranking and set ' + mmrLabel + '.'
+    : !validWeight ? 'Set ' + mmrLabel + ' to a value from 0 to 1.'
     : !Number.isInteger(k) || k < 1 || k >= limits.rerankPool ? 'Set Top k between 1 and ' + (limits.rerankPool - 1) + '.'
     : ''
   const relevanceRequirement = poolRequirement ? 'Enable MMR pool and set it above Top k.'
@@ -225,9 +225,13 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
               <option value="off">Off</option>
               <option value="on">MiniLM cross-encoder</option>
             </select></label>
-            {(corpus.modes.includes('dense') || mmr) && <label>MMR weight (optional)
-              <input name="mmr" type="number" value={mmr} onChange={e => setMmr(e.target.value)} min="0" max="1" step="any" placeholder="Off · 0 to 1" />
-            </label>}
+            {(corpus.modes.includes('dense') || mmr) && <div className="mmr-control">
+              <label>{mmrLabel}
+                <input name="mmr" type="number" value={mmr} onChange={e => setMmr(e.target.value)}
+                  min="0" max="1" step="any" placeholder="Off · 0 to 1" aria-describedby="mmr-hint" />
+              </label>
+              <p className="hint" id="mmr-hint">Higher values favor relevance. Lower values favor variety. Leave blank to disable.</p>
+            </div>}
             {mode === 'hybrid' && <>
               <div>
                 <label>MMR pool (optional)
@@ -251,7 +255,7 @@ export function SearchForm({ catalog, corpus, select, paper, setPaper, explore, 
               </div>
             </>}
           </div>
-          <p className="hint">Top k limits the number of matches. The token budget limits how much evidence fits.</p>
+          <p className="hint budget-hint">Top k limits the number of matches. The token budget limits how much evidence fits.</p>
           {toggle}
         </div>
       </details>}
